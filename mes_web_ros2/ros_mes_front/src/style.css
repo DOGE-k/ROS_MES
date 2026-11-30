@@ -1,0 +1,288 @@
+/* ============================================================
+   ROS·MES 全局设计系统（现代亮色工业风）
+   - 统一设计令牌（颜色 / 圆角 / 阴影 / 字体）
+   - 覆盖 Element Plus 主题变量（必须在 element-plus/dist/index.css 之后引入）
+   - 提供全局通用页面类：.mes-page / .mes-page-header
+   ============================================================ */
+
+:root {
+  /* ---- 品牌色：工业科技蓝 ---- */
+  --mes-primary: #2563eb;
+  --mes-primary-dark: #1d4ed8;
+  --mes-primary-light: #3b82f6;
+
+  /* ---- 中性色（Slate 灰阶）---- */
+  --mes-bg: #f1f5f9;            /* 页面背景 */
+  --mes-bg-deep: #e8edf4;
+  --mes-card-bg: #ffffff;       /* 卡片背景 */
+  --mes-border: #e2e8f0;        /* 边框 */
+  --mes-border-light: #eef2f7;
+  --mes-text-title: #0f172a;    /* 标题 */
+  --mes-text-main: #334155;     /* 正文 */
+  --mes-text-sub: #64748b;      /* 次要文字 */
+  --mes-text-faint: #94a3b8;    /* 弱化文字 */
+
+  /* ---- 侧边栏（深海军蓝）---- */
+  --mes-aside-bg-1: #0b1626;
+  --mes-aside-bg-2: #12233c;
+  --mes-aside-text: #94a7c4;
+  --mes-aside-active: #ffffff;
+
+  /* ---- 语义色 ---- */
+  --mes-success: #16a34a;
+  --mes-warning: #d97706;
+  --mes-danger: #dc2626;
+
+  /* ---- 圆角 / 阴影 ---- */
+  --mes-radius-lg: 14px;
+  --mes-radius: 10px;
+  --mes-radius-sm: 8px;
+  --mes-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 16px rgba(15, 23, 42, 0.06);
+  --mes-shadow-hover: 0 2px 4px rgba(15, 23, 42, 0.06), 0 10px 28px rgba(15, 23, 42, 0.1);
+
+  /* ============ Element Plus 主题变量覆盖 ============ */
+  --el-color-primary: var(--mes-primary);
+  --el-color-primary-dark-2: var(--mes-primary-dark);
+  --el-color-primary-light-3: #6493f0;
+  --el-color-primary-light-5: #93b4f5;
+  --el-color-primary-light-7: #c1d4fa;
+  --el-color-primary-light-8: #d8e4fc;
+  --el-color-primary-light-9: #ecf2fe;
+
+  --el-color-success: var(--mes-success);
+  --el-color-warning: var(--mes-warning);
+  --el-color-danger: var(--mes-danger);
+  --el-color-error: var(--mes-danger);
+
+  --el-text-color-primary: var(--mes-text-title);
+  --el-text-color-regular: var(--mes-text-main);
+  --el-text-color-secondary: var(--mes-text-sub);
+  --el-text-color-placeholder: var(--mes-text-faint);
+
+  --el-border-color: var(--mes-border);
+  --el-border-color-light: var(--mes-border);
+  --el-border-color-lighter: var(--mes-border-light);
+  --el-border-color-extra-light: var(--mes-border-light);
+
+  --el-border-radius-base: 8px;
+  --el-border-radius-small: 6px;
+
+  --el-bg-color-page: var(--mes-bg);
+  --el-fill-color-light: #f8fafc;
+  --el-fill-color-lighter: #f8fafc;
+
+  --el-box-shadow-light: var(--mes-shadow-card);
+
+  --el-font-family: 'Inter', 'HarmonyOS Sans SC', 'MiSans', 'PingFang SC',
+    'Microsoft YaHei', system-ui, 'Segoe UI', Roboto, sans-serif;
+}
+
+/* ============ 基础重置 ============ */
+html,
+body,
+#app {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--el-font-family);
+  font-size: 14px;
+  color: var(--mes-text-main);
+  background: var(--mes-bg);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+/* 数字使用等宽数字，表格/统计对齐更好看 */
+.el-table,
+.stat-value,
+.card-value {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ============ 全局滚动条 ============ */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 8px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ============ 通用页面骨架 ============ */
+/* 用法：页面根元素加 class="mes-page"，标题区用 .mes-page-header */
+.mes-page {
+  padding: 20px 24px 28px;
+  min-height: 100%;
+}
+
+.mes-page-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.mes-page-header .mes-page-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--mes-text-title);
+  letter-spacing: 0.2px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* 标题前的品牌色竖条 */
+.mes-page-header .mes-page-title::before {
+  content: '';
+  width: 4px;
+  height: 18px;
+  border-radius: 4px;
+  background: linear-gradient(180deg, var(--mes-primary-light), var(--mes-primary-dark));
+  flex-shrink: 0;
+}
+
+.mes-page-header .mes-page-sub {
+  margin: 4px 0 0 14px;
+  font-size: 13px;
+  color: var(--mes-text-sub);
+}
+
+/* ============ Element Plus 组件统一精修 ============ */
+
+/* 卡片 */
+.el-card {
+  border-radius: var(--mes-radius-lg);
+  border: 1px solid var(--mes-border-light);
+  box-shadow: var(--mes-shadow-card);
+  --el-card-padding: 20px;
+  transition: box-shadow 0.25s ease;
+}
+.el-card.is-hover-shadow:hover {
+  box-shadow: var(--mes-shadow-hover);
+}
+
+/* 表格 */
+.el-table {
+  --el-table-header-bg-color: #f8fafc;
+  --el-table-header-text-color: var(--mes-text-sub);
+  --el-table-row-hover-bg-color: #f1f5fd;
+  --el-table-border-color: var(--mes-border-light);
+  border-radius: var(--mes-radius);
+  overflow: hidden;
+}
+.el-table th.el-table__cell {
+  font-weight: 600;
+  letter-spacing: 0.3px;
+}
+
+/* 按钮 */
+.el-button {
+  font-weight: 500;
+  transition: all 0.2s ease;
+}
+.el-button--primary:not(.is-link):not(.is-text):not(.is-plain) {
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.28);
+}
+.el-button--primary:not(.is-link):not(.is-text):not(.is-plain):hover {
+  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.38);
+  transform: translateY(-1px);
+}
+
+/* 对话框 */
+.el-dialog {
+  border-radius: var(--mes-radius-lg);
+  overflow: hidden;
+}
+.el-dialog__header {
+  margin-right: 0;
+  padding: 18px 24px 14px;
+  border-bottom: 1px solid var(--mes-border-light);
+}
+.el-dialog__title {
+  font-weight: 700;
+  font-size: 16px;
+  color: var(--mes-text-title);
+}
+.el-dialog__body {
+  padding: 20px 24px;
+}
+.el-dialog__footer {
+  padding: 12px 24px 18px;
+}
+
+/* 输入框 / 选择器 */
+.el-input__wrapper,
+.el-select__wrapper,
+.el-textarea__inner {
+  border-radius: var(--el-border-radius-base);
+}
+
+/* 标签 */
+.el-tag {
+  border-radius: 6px;
+  font-weight: 500;
+}
+
+/* 消息弹窗 */
+.el-message {
+  border-radius: 10px;
+  box-shadow: var(--mes-shadow-hover);
+}
+.el-message-box {
+  border-radius: var(--mes-radius-lg);
+}
+
+/* Tabs */
+.el-tabs__item {
+  font-weight: 600;
+}
+
+/* Descriptions */
+.el-descriptions__label {
+  color: var(--mes-text-sub);
+}
+
+/* Tree（设备树）*/
+.el-tree {
+  --el-tree-node-hover-bg-color: #f1f5fd;
+}
+.el-tree-node__content {
+  border-radius: 8px;
+  height: 32px;
+}
+.el-tree-node.is-current > .el-tree-node__content {
+  background: var(--el-color-primary-light-9);
+  color: var(--mes-primary);
+  font-weight: 600;
+}
+
+/* 页面切换过渡 */
+.fade-slide-enter-active,
+.fade-slide-leave-active {
+  transition: opacity 0.22s ease, transform 0.22s ease;
+}
+.fade-slide-enter-from {
+  opacity: 0;
+  transform: translateY(8px);
+}
+.fade-slide-leave-to {
+  opacity: 0;
+}

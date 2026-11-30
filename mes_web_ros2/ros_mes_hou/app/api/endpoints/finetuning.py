@@ -1,0 +1,121 @@
+# app/api/endpoints/finetuning.py
+
+from typing import List, Optional
+
+from fastapi import APIRouter, Depends, Query, HTTPException
+from sqlalchemy.orm import Session
+
+from app.crud import finetuning as crud
+from app.db.database import get_db
+from app.schemas import finetuning as schemas
+from app.ros import get_ros_dispatcher
+from app.ros.base import RosDispatchError, RosbridgeError
+from app.ros.rosbridge import build_axis_zero_publish_payload
+
+router = APIRouter()
+
+
+@router.post("/", response_model=schemas.FineTuningApiResponse)
+def create_record(
+    record: schemas.FineTuningCreate,
+    db: Session = Depends(get_db),
+):
+    """
+    单轴微调：
+    1. 记录 SQLite
+    2. 返回前端需要的 data 数组
+    """
+    db_record = crud.create_fine_tuning_record(
+        db=db,
+        record=record,
+        creater_id=1,
+    )
+
+    device_id = record.device_id or 0
+    position = record.position if record.position is not None else db_record.new_value
+
+    return {
+        "code": 200,
+        "message": "微调成功",
+        "data": [
+            {
+                "device_id": int(device_id),
+                "position": float(position),
+                "type": "axis",
+                "parameter_name": db_record.parameter_name,
+            },
+            {
+                "device_id": -1,
+                "position": 0.0,
+                "type": "pressure",
+            },
+        ],
+    }
+
+
+@router.get("/", response_model=List[schemas.FineTuningResponse])
+def read_records(
+    skip: int = 0,
+    limit: int = 100,
+    module_id: Optional[int] = Query(None),
+    unit_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+):
+    """
+    获取微调记录列表。
+    """
+    return crud.get_fine_tuning_records(db, skip=skip, limit=limit, module_id=module_id, unit_id=unit_id)
+
+
+@router.post("/config")
+def save_config(
+    config: schemas.FineTuningConfigCreate,
+    db: Session = Depends(get_db),
+):
+    """
+    保存机械臂当前配置快照：
+    存 SQLite
+    """
+    from app.ros.runtime_settings import runtime_settings
+    connection = runtime_settings.snapshot()
+    if config.connection_revision is not None and config.connection_revision != connection["revision"]:
+        raise HTTPException(409, "连接设置已变更，请重新确认后保存")
+    if config.drawing_source == "builtin_mock" and connection["drawing_mode"] != "mock":
+        raise HTTPException(422, "内置模拟图纸不能作为真实图纸保存")
+
+    ros_zero = None
+    if config.calibrated:
+        try:
+            zero_payload = build_axis_zero_publish_payload(config.module_id, config.unit_id)
+        except RosbridgeError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        try:
+            ros_zero = get_ros_dispatcher().dispatch("axis_zero", zero_payload)
+        except (RosbridgeError, RosDispatchError) as exc:
+            raise HTTPException(503, f"ROS 校零命令发送失败，配置未保存：{exc}") from exc
+
+    db_config = crud.save_fine_tuning_config(
+        db=db,
+        config=config,
+        creater_id=1,
+    )
+
+    data = {
+        "id": db_config.id,
+        "module_id": db_config.module_id,
+        "unit_id": db_config.unit_id,
+        "sensor_id": db_config.sensor_id,
+        "config": crud.parse_config(db_config),
+        "creater_id": db_config.creater_id,
+        "create_time": str(db_config.create_time),
+        "notes": db_config.notes,
+        "del_flag": db_config.del_flag,
+    }
+    if ros_zero is not None:
+        data["ros_zero"] = ros_zero
+
+    return {
+        "code": 200,
+        "message": "ROS 校零命令已发送，配置保存成功" if config.calibrated else "配置保存成功",
+        "data": data,
+    }

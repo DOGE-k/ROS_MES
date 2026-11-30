@@ -14,17 +14,36 @@
 
 | 目录 | 说明 | 技术栈 |
 |---|---|---|
-| `mes_web/` | 前后端总目录 | — |
-| `mes_web/docs/` | 前后端专属接口、更新记录与接入状态；入口见 `mes_web/AGENTS.md` | — |
-| `mes_web/ros_mes_front/` | Web 前端 | Vue 3 · TypeScript · Vite · Element Plus · Pinia |
-| `mes_web/ros_mes_hou/` | 业务后端 | FastAPI · SQLAlchemy · SQLite · rosbridge-websocket |
+| **`mes_web/`** | **ROS1 主线**前后端（当前主力开发） | — |
+| **`mes_web_ros2/`** | **ROS2 平行线**前后端，与 `mes_web/` 代码/库/端口独立 | — |
+| `mes_web/docs/` | ROS1 线接口、更新记录与接入状态；入口见 `mes_web/AGENTS.md` | — |
+| `mes_web_ros2/docs/` | ROS2 线文档；含 [ROS2 移植清单](mes_web_ros2/docs/ROS2_移植清单.md) 与 [数据库设计评审](mes_web_ros2/docs/ROS2_数据库设计评审.md) | — |
+| `mes_web/ros_mes_front/` | ROS1 线 Web 前端（5173） | Vue 3 · TypeScript · Vite · Element Plus · Pinia |
+| `mes_web/ros_mes_hou/` | ROS1 线业务后端（8000） | FastAPI · SQLAlchemy · SQLite · rosbridge-websocket |
+| `mes_web_ros2/ros_mes_front/` | ROS2 线 Web 前端（5174） | 同上 |
+| `mes_web_ros2/ros_mes_hou/` | ROS2 线业务后端（8001） | 同上 |
 | `robot_control_backend/` | ROS 机器人控制节点（现场运行入口） | ROS1 Noetic · Python |
 | `ros2_robot_control_backend/` | ROS2（rclpy）迁移副本，未作为现网入口；部分脚本/launch 仍保留 ROS1 写法 | ROS2 · rclpy（迁移中） |
 | `docs/` | 双方共享的接口契约、ROS/CAN 资料、跨系统报告及整仓历史归档 | — |
 | `deploy/` | 部署配置与说明（V1.1 指南见 `deploy/README_DEPLOY.md`；Ubuntu 一键安装 `install_all.sh`、自检 `check_deploy.sh`） | — |
 | `sqlite_create.py` | 首次部署的数据库初始化脚本（种子数据 + 部分建表，生成仓库根 `ros_database.db`）；表结构以 `models.py` 为准，缺失的表由后端启动时补建 | Python · SQLite |
 
-> 后端内置 ROS1/ROS2 适配层：`backend.env` 中 `ROS_VERSION=1`（默认）或 `2` 切换，协议差异集中在 `mes_web/ros_mes_hou/app/ros/profile.py`。
+### 两条前后端线
+
+ROS1 与 ROS2 的前后端已拆成两个独立目录，代码互不引用、数据库互不共用、端口互不冲突，可同时运行。
+
+| 项目 | `mes_web/`（ROS1 线） | `mes_web_ros2/`（ROS2 线） |
+|---|---|---|
+| 后端端口 | 8000 | 8001 |
+| 前端端口 | 5173 | 5174 |
+| 数据库 | 根 `ros_database.db` | 根 `ros_database_v2.db` |
+| `ROS_VERSION` | 1 | 2 |
+| `ROS_SCRIPTS_DIR` | `robot_control_backend/scripts` | `ros2_robot_control_backend/scripts` |
+| 定位 | 当前主力开发 | 并行推进，进度见移植清单 |
+
+**开发约定**：在 ROS1 线新增功能后，须登记到 [ROS2 移植清单](mes_web_ros2/docs/ROS2_移植清单.md)，建议 commit message 加 `[需移植ROS2]` 标记。
+
+> 后端内置 ROS1/ROS2 适配层：`.env` 中 `ROS_VERSION=1`（默认）或 `2` 切换，协议差异集中在各线的 `app/ros/profile.py`。ROS2 线已预置 `.env`，直接启动即走 ROS2 profile。
 
 ## 快速启动
 
@@ -70,15 +89,40 @@ npm run dev
 
 > 无 ROS 环境调试：在「个人中心 → 调试设置 → ROS 通信与微调」中选择模拟连接（`ros_mode=mock`、`drawing_mode=mock`），由后端运行期配置控制；历史 `VITE_DEBUG_NO_ROS` 已不再绕过后端。
 
+### ROS2 线启动（端口 8001 / 5174）
+
+ROS2 线的 `venv/`、`node_modules/` 未随目录复制，首次需自行安装。`.env` 与 `.env.development` 已预置好 ROS2 配置，无需改代码。
+
+```powershell
+# 后端（首次先建 venv 并装依赖）
+cd mes_web_ros2\ros_mes_hou
+py -3.12 -m venv venv
+.\venv\Scripts\python -m pip install -r requirements.txt
+.\venv\Scripts\python -m uvicorn app.main:app --reload --port 8001
+```
+
+```bash
+# 前端（另开终端）
+cd mes_web_ros2/ros_mes_front
+npm install
+npm run dev          # 起在 5174
+```
+
+两条线可同时运行，互不干扰。ROS2 线当前进度与阻塞项见 [ROS2 移植清单](mes_web_ros2/docs/ROS2_移植清单.md)。
+
 ## 文档索引
 
 | 文档 | 说明 |
 |---|---|
-| [mes_web/AGENTS.md](mes_web/AGENTS.md) | **前后端开发入口**：任务定位、维护范围、按需阅读与验证；规则只适用于前后端任务 |
+| [AGENTS.md](AGENTS.md) | **仓库级 AI/新人入口**：两条线怎么区分、改完必须登记什么、哪些目录只读 |
+| [mes_web/AGENTS.md](mes_web/AGENTS.md) | **ROS1 线开发入口**：任务定位、维护范围、按需阅读与验证 |
+| [mes_web_ros2/AGENTS.md](mes_web_ros2/AGENTS.md) | **ROS2 线开发入口**：与 ROS1 线的差异、端口/库配置、移植约定 |
+| [ROS2 移植清单](mes_web_ros2/docs/ROS2_移植清单.md) | **两线一致性主要手段**：ROS1 已做但 ROS2 未同步的功能，逐条登记与移植 |
+| [ROS2 数据库设计评审](mes_web_ros2/docs/ROS2_数据库设计评审.md) | V2 设计 CSV 的硬错误、缺失字段、与 ROS1 的命名冲突；含可直接转发 ROS 方的修正清单 |
 | [前端图纸到微调下发全流程说明](docs/前端图纸到微调下发全流程说明.md) | **推荐先读**：图纸下发 → 微调录入 → 预检 → 逐轴下发 → 完成判定的端到端流程、话题/参数与真机缺口 |
 | [前后端接口字段文档](mes_web/docs/ROS_MES_前后端接口字段文档.md) | REST、前后端 WebSocket、数据库、鉴权与页面流程 |
 | [数据库表结构](mes_web/docs/ROS_MES_数据库表结构.md) | 字段级表结构（由 `models.py` 自动生成，勿手工编辑）；改字段后重新生成 |
-| [前后端改动记录](mes_web/docs/ROS_MES_前后端改动记录.md) | 前后端更新和验证结果的唯一日志 |
+| [前后端改动记录](mes_web/docs/ROS_MES_前后端改动记录.md) | ROS1 线更新和验证结果的日志 |
 | [后端与 ROS 接口对接状态清单](mes_web/docs/后端与ROS接口对接状态清单.md) | 本侧接入/使用状态、证据、缺口；不替代共享协议 |
 | [前后端命名规范](mes_web/docs/ROS_MES_前后端命名规范.md) | 前后端新代码的兼容及命名约定 |
 | [三轴版 V2.1 共享契约](docs/ROS_MES_前后端ROS接口清单_三轴版_V2.1.md) | 双方对接的话题、消息、编号和握手约定 |
@@ -91,6 +135,6 @@ npm run dev
 
 本仓库由团队共同维护，按模块分工协作：
 
-- **前后端开发**：负责 `mes_web/ros_mes_front/` 与 `mes_web/ros_mes_hou/` 的页面交互、业务接口、数据库及与 ROS 的通信对接。
-- **机器人控制开发**：负责 `robot_control_backend/` 的 ROS 节点、机械臂控制、CAN 通信与消息定义。
-- **联调与接口约定**：双方共用根 `docs/` 的三轴版契约及 ROS/CAN 资料；前后端业务接口和本侧接入状态维护在 `mes_web/docs/`。涉及共享话题、消息字段或协议的变更，由相关模块负责人协同确认。各模块入口说明其任务范围，不替代其他团队的开发规则。
+- **前后端开发**：负责 `mes_web/`（ROS1 线）与 `mes_web_ros2/`（ROS2 线）的页面交互、业务接口、数据库及与 ROS 的通信对接。ROS1 线为当前主力，ROS2 线并行推进，两线一致性靠 [ROS2 移植清单](mes_web_ros2/docs/ROS2_移植清单.md) 维护。
+- **机器人控制开发**：负责 `robot_control_backend/`（ROS1）与 `ros2_robot_control_backend/`（ROS2）的 ROS 节点、机械臂控制、CAN 通信与消息定义。
+- **联调与接口约定**：双方共用根 `docs/` 的三轴版契约及 ROS/CAN 资料；前后端业务接口和本侧接入状态维护在各自的 `docs/`。涉及共享话题、消息字段或协议的变更，由相关模块负责人协同确认。各模块入口说明其任务范围，不替代其他团队的开发规则。
