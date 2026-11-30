@@ -88,7 +88,7 @@ class CANBusBridge(Node):
     STATUS_RESP_BASE = 0x00002060      # 状态应答基址：应答 ID = 0x00002060 + (SEG<<18)
     STATUS_RESP_MASK = 0x1FC3FFFF      # 匹配时剔除 SEG 位（bit21~18）
 
-    # 事件类型编码（写入 can_event_log.event_type）
+    # 事件类型编码（写入 Can_event_log.Event_type）
     EVT_ARRIVE, EVT_STOP, EVT_AXIS_FAULT, EVT_HOME, EVT_LIMIT = 1, 2, 3, 4, 5
     EVT_CMD_ACK, EVT_VACUUM_LOSS, EVT_WDG_WARN, EVT_NODE_FAULT, EVT_BOOT = 6, 7, 8, 9, 10
 
@@ -135,7 +135,7 @@ class CANBusBridge(Node):
         # arm(1~5) -> {gyro, accel, ts}
         self.imu_cache = {}
         # 轴号 -> (最近归档的角度, 归档时刻)：位置反馈按 1Hz 且变化才落库，
-        # 否则下位机周期帧（约 1kHz）会把 sensor_log 写爆并长期占用 SQLite 写锁
+        # 否则下位机周期帧（约 1kHz）会把 Sensor_logs 写爆并长期占用 SQLite 写锁
         self.fb_archive_cache = {}
         # 轴号 -> (最近发布的角度, 发布时刻)：位置反馈发布节流。
         # 下位机位置反馈实测可达 ~5.5kHz，逐帧 publish 会占满 ROS 侧带宽并
@@ -924,53 +924,53 @@ class CANBusBridge(Node):
         db_path = os.environ['DB_PATH']
         self.db_conn = sqlite3.connect(db_path, check_same_thread=False)
         self.db_conn.execute("PRAGMA journal_mode=WAL;")
-        # 统一归档到 sensor_log（传感器日志表，包括电机在内；与其余节点共用同一张表）
+        # 统一归档到 Sensor_logs（传感器日志表，包括电机在内）
         self.db_conn.executescript("""
-            CREATE TABLE IF NOT EXISTS sensor_log (
-                Createtime DATETIME NOT NULL,
-                creater_id INTEGER NOT NULL,
-                Work_ID INTEGER NOT NULL,
-                sensor_ID INTEGER NOT NULL,
-                isread INTEGER NOT NULL,
-                data TEXT NOT NULL,
-                del_flag BOOL DEFAULT false,
+            CREATE TABLE IF NOT EXISTS Sensor_logs (
+                Create_time DATETIME NOT NULL,
+                Creator_id INTEGER NOT NULL,
+                Work_id INTEGER NOT NULL,
+                Sensor_id INTEGER NOT NULL,
+                Is_read INTEGER NOT NULL,
+                Data TEXT NOT NULL,
+                Del_flag BOOL DEFAULT false,
                 Notes TEXT,
-                PRIMARY KEY (Createtime, sensor_ID)
+                PRIMARY KEY (Create_time, Sensor_id)
             );
 
             -- 事件日志表：到位/停止/故障/回零/限位/命令应答/失压/系统事件
-            CREATE TABLE IF NOT EXISTS can_event_log (
-                Createtime DATETIME NOT NULL,
-                module_id INTEGER NOT NULL,
-                device_id INTEGER NOT NULL,
-                event_type INTEGER NOT NULL,
-                creater_id INTEGER NOT NULL DEFAULT 1,
-                Work_ID INTEGER NOT NULL DEFAULT 1,
-                isread INTEGER NOT NULL DEFAULT 1,
-                data TEXT NOT NULL,
-                del_flag BOOL DEFAULT false,
+            CREATE TABLE IF NOT EXISTS Can_event_log (
+                Create_time DATETIME NOT NULL,
+                Module_id INTEGER NOT NULL,
+                Device_id INTEGER NOT NULL,
+                Event_type INTEGER NOT NULL,
+                Creator_id INTEGER NOT NULL DEFAULT 1,
+                Work_id INTEGER NOT NULL DEFAULT 1,
+                Is_read INTEGER NOT NULL DEFAULT 1,
+                Data TEXT NOT NULL,
+                Del_flag BOOL DEFAULT false,
                 Notes TEXT,
-                PRIMARY KEY (Createtime, device_id, event_type)
+                PRIMARY KEY (Create_time, Device_id, Event_type)
             );
-            CREATE INDEX IF NOT EXISTS idx_event_time ON can_event_log(Createtime);
-            CREATE INDEX IF NOT EXISTS idx_event_device ON can_event_log(device_id, event_type);
+            CREATE INDEX IF NOT EXISTS idx_event_time ON Can_event_log(Create_time);
+            CREATE INDEX IF NOT EXISTS idx_event_device ON Can_event_log(Device_id, Event_type);
         """)
         self.db_conn.commit()
         self.db_timer = self.create_timer(1.0, self._sync_db)
-        self.get_logger().info("🗄️ CAN 数据归档库已连接（sensor_log + can_event_log）")
+        self.get_logger().info("🗄️ CAN 数据归档库已连接（Sensor_logs + Can_event_log）")
 
     def _insert_sensor_log(self, module_id, device_id, payload, note):
-        """写入 sensor_log：isread=1（上行），具体数据以 JSON 存入 data 字段"""
+        """写入 Sensor_logs：Is_read=1（上行），具体数据以 JSON 存入 Data 字段"""
         createtime = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
         data_json = json.dumps(payload, ensure_ascii=False)
         self.db_conn.execute(
-            "INSERT INTO sensor_log (Createtime, creater_id, Work_ID, sensor_ID, isread, data, del_flag, Notes)"
+            "INSERT INTO Sensor_logs (Create_time, Creator_id, Work_id, Sensor_id, Is_read, Data, Del_flag, Notes)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (createtime, 1, 1, device_id, 1, data_json, 0, note))
         self.db_dirty = True
 
     def _archive_sensor(self, module_id, device_id, value, note):
-        """归档轴角度/压力等单值上行数据到 sensor_log；module_id 取 CAN 帧 SEG"""
+        """归档轴角度/压力等单值上行数据到 Sensor_logs；module_id 取 CAN 帧 SEG"""
         with self.db_lock:
             try:
                 self._insert_sensor_log(module_id, device_id, {
@@ -979,13 +979,13 @@ class CANBusBridge(Node):
                     "value": float(value)
                 }, note)
             except Exception as e:
-                self.get_logger().error("sensor_log 归档失败: %s" % (e,), throttle_duration_sec=10.0)
+                self.get_logger().error("Sensor_logs 归档失败: %s" % (e,), throttle_duration_sec=10.0)
 
     def _archive_axis_angle_throttled(self, module_id, device_id, angle):
         """轴角度归档节流：角度变化或距上次归档 ≥1s 才写库
 
         下位机按 DIR_PERIODIC 高频（实测 ~1kHz）上报位置，逐帧落库会让
-        sensor_log 每分钟增加数万行并长期持有 SQLite 写锁，导致后端与各
+        Sensor_logs 每分钟增加数万行并长期持有 SQLite 写锁，导致后端与各
         轴节点写库超时（database is locked）。
         """
         prev = self.fb_archive_cache.get(device_id)
@@ -996,7 +996,7 @@ class CANBusBridge(Node):
         self._archive_sensor(module_id, device_id, angle, "轴角度反馈(0.01°)")
 
     def _archive_gyro(self, module_id, device_id, m):
-        """归档 IMU（加速度+角速度，已换算物理单位）上行数据到 sensor_log"""
+        """归档 IMU（加速度+角速度，已换算物理单位）上行数据到 Sensor_logs"""
         with self.db_lock:
             try:
                 self._insert_sensor_log(module_id, device_id, {
@@ -1006,27 +1006,27 @@ class CANBusBridge(Node):
                     "gyro_x": m.gyro_x, "gyro_y": m.gyro_y, "gyro_z": m.gyro_z
                 }, "IMU惯性数据")
             except Exception as e:
-                self.get_logger().error("sensor_log 归档失败: %s" % (e,), throttle_duration_sec=10.0)
+                self.get_logger().error("Sensor_logs 归档失败: %s" % (e,), throttle_duration_sec=10.0)
 
     def _insert_event_log(self, module_id, device_id, event_type, payload, note):
-        """写入 can_event_log：isread=1（上行），事件详情以 JSON 存入 data 字段"""
+        """写入 Can_event_log：Is_read=1（上行），事件详情以 JSON 存入 Data 字段"""
         # 微秒级时间戳：同一秒内同轴可能连发多种事件（如故障+停止），秒级会触发主键冲突
         createtime = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
         data_json = json.dumps(payload, ensure_ascii=False)
         self.db_conn.execute(
-            "INSERT INTO can_event_log"
-            " (Createtime, module_id, device_id, event_type, creater_id, Work_ID, isread, data, del_flag, Notes)"
+            "INSERT INTO Can_event_log"
+            " (Create_time, Module_id, Device_id, Event_type, Creator_id, Work_id, Is_read, Data, Del_flag, Notes)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (createtime, module_id, device_id, event_type, 1, 1, 1, data_json, 0, note))
         self.db_dirty = True
 
     def _archive_event(self, module_id, device_id, event_type, payload, note):
-        """归档事件类上行数据到 can_event_log；module_id 取 CAN 帧 SEG"""
+        """归档事件类上行数据到 Can_event_log；module_id 取 CAN 帧 SEG"""
         with self.db_lock:
             try:
                 self._insert_event_log(module_id, device_id, event_type, payload, note)
             except Exception as e:
-                self.get_logger().error("can_event_log 归档失败: %s" % (e,), throttle_duration_sec=10.0)
+                self.get_logger().error("Can_event_log 归档失败: %s" % (e,), throttle_duration_sec=10.0)
 
     def _sync_db(self):
         if self.db_dirty:
