@@ -1,215 +1,141 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-反馈节点 - 硬件反馈解析与指令转发
-订阅话题：/hardware/all_feedback, /hardware/*_output
-发布话题：/hardware/*_feedback, /hardware/sensor_raw, /arm/cmd_vel
-"""
+
 import os
+
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from rclpy.qos import (
-    QoSProfile,
-    ReliabilityPolicy,
-)
+from rclpy.logging import get_logger
+from rclpy.qos import QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Header
+
 from robot_control_backend.msg import (
     RotationCmd,
+    SwingCmd,
     TelescopicCmd,
     SensorCmd,
     Feedback,
-    IntCmd
+    IntCmd,
 )
 
+
 def load_env_config(logger):
-    """从 .env 文件加载配置"""
     env_path = os.path.join(os.path.dirname(__file__), '../rob_arm.env')
     if os.path.exists(env_path):
         with open(env_path, 'r') as f:
             for line in f:
                 line = line.strip()
-                if line and not line.startswith('#'):
+                if line and not line.startswith('#') and '=' in line:
                     key, value = line.split('=', 1)
                     os.environ[key] = value
-        logger.info("✅ 已从 rob_arm.env 加载配置")
+        logger.info("✅ feedback_node 已从 rob_arm.env 加载配置")
+
 
 class FeedbackNode(Node):
     def __init__(self):
         super().__init__("feedback_node")
         load_env_config(self.get_logger())
-        self.get_logger().info("=" * 60)
-        self.get_logger().info("✅ 反馈节点已启动（带完整调试日志）")
-        self.get_logger().info("=" * 60)
+        
+        # V2：位置量为绝对角度（0.01°），不再需要编码器换算系数
+        self.angle_scale = 0.01              # 0.01° → 度
+        # 电机3 为直线位移轴：CAN 位置字段单位为 0.01mm
+        self.telescopic_scale = 0.01         # 0.01mm → mm
+        self.g_to_n = float(os.environ['PRESSURE_G_TO_N'])
+        # V2：module_id 不做静态配置，全部从接收消息透传（上行源自 CAN 帧 SEG 位域）
 
-        qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
+        # ---------- 话题（只读 rob_arm.env，无硬编码默认值）----------
+        topic_arm_cmd = os.environ['ROS_TOPIC_ARM_CMD_VEL']
+        topic_rot_fb = os.environ['ROS_TOPIC_ROTATION_FEEDBACK']
+        topic_sw_fb = os.environ['ROS_TOPIC_SWING_FEEDBACK']
+        topic_tel_fb = os.environ['ROS_TOPIC_TELESCOPE_FEEDBACK']
+        topic_sensor_fb = os.environ['ROS_TOPIC_SENSOR_FEEDBACK']
+        topic_sensor_raw = os.environ['ROS_TOPIC_SENSOR_RAW']
+        topic_rot_out = os.environ['ROS_TOPIC_ROTATION_OUTPUT']
+        topic_sw_out = os.environ['ROS_TOPIC_SWING_OUTPUT']
+        topic_tel_out = os.environ['ROS_TOPIC_TELESCOPE_OUTPUT']
+        topic_all_feedback = os.environ['ROS_TOPIC_ALL_FEEDBACK']
 
-        # ================= 常量（从环境变量读取） =================
-        self.ENC_TO_DEG = float(os.environ.get('ENC_TO_DEG', '0.01248'))
-        self.TELES_MM_PER_REV = float(os.environ.get('TELES_MM_PER_REV', '0.7'))
-        self.PRESSURE_MAX_ADC = float(os.environ.get('PRESSURE_MAX_ADC', '16777215'))
-        self.PRESSURE_MAX_KG = float(os.environ.get('PRESSURE_MAX_KG', '10.0'))
-        self.MODULE_ID = int(os.environ.get('MODULE_ID', '17'))
+        # ---------- QOS配置 ---------- #
+        qos = QoSProfile(depth = 10, reliability=ReliabilityPoilcy.RELIABLE)
+        feedback_qos = QoSProfile(depth=10, reliability=ReliabilityPoilcy.BEST_EFFOPT)
 
-        # ================= 话题名称（从环境变量读取） =================
-        TOPIC_ARM_CMD_VEL = os.environ.get('ROS_TOPIC_ARM_CMD_VEL', '/arm/cmd_vel')
-        TOPIC_ROTATION_FEEDBACK = os.environ.get('ROS_TOPIC_ROTATION_FEEDBACK', '/hardware/rotation_feedback')
-        TOPIC_SWING_FEEDBACK = os.environ.get('ROS_TOPIC_SWING_FEEDBACK', '/hardware/swing_feedback')
-        TOPIC_TELESCOPE_FEEDBACK = os.environ.get('ROS_TOPIC_TELESCOPE_FEEDBACK', '/hardware/telescope_feedback')
-        TOPIC_SENSOR_FEEDBACK = os.environ.get('ROS_TOPIC_SENSOR_FEEDBACK', '/hardware/sensor_feedback')
-        TOPIC_SENSOR_RAW = os.environ.get('ROS_TOPIC_SENSOR_RAW', '/hardware/sensor_raw')
-        TOPIC_MODULE_CMD = os.environ.get('ROS_TOPIC_MODULE_CMD', '/hardware/module_cmd')
-        TOPIC_ALL_FEEDBACK = os.environ.get('ROS_TOPIC_ALL_FEEDBACK', '/hardware/all_feedback')
-        TOPIC_ROTATION_OUTPUT = os.environ.get('ROS_TOPIC_ROTATION_OUTPUT', '/hardware/rotation_output')
-        TOPIC_SWING_OUTPUT = os.environ.get('ROS_TOPIC_SWING_OUTPUT', '/hardware/swing_output')
-        TOPIC_TELESCOPE_OUTPUT = os.environ.get('ROS_TOPIC_TELESCOPE_OUTPUT', '/hardware/telescope_output')
+        self.pub_arm_cmd = self.create_publisher(IntCmd, topic_arm_cmd, qos)
+        self.pub_rot_fb = self.create_publisher(RotationCmd, topic_rot_fb, qos)
+        self.pub_sw_fb = self.create_publisher(SwingCmd, topic_sw_fb, qos)
+        self.pub_tel_fb = self.create_publisher(TelescopicCmd, topic_tel_fb, qos)
+        self.pub_sensor_raw = self.create_publisher(SensorCmd, topic_sensor_raw, qos)
+        self.pub_sensor_fb = self.create_publisher(SensorCmd, topic_sensor_fb, qos)
 
-        # ================= 设备ID（从环境变量读取） =================
-        self.DEV_ROTATE = int(os.environ.get('DEV_ROTATE', '41'))
-        self.DEV_SWING = int(os.environ.get('DEV_SWING', '42'))
-        self.DEV_TELES = int(os.environ.get('DEV_TELES', '43'))
-        self.DEV_SENSOR = int(os.environ.get('DEV_SENSOR', '49'))
+        self.create_subscription(Feedback, topic_all_feedback, self._cb_all_feedback, feedback_qos)
 
-        # ================= 发布者 =================
-        self.pub_arm_cmd = self.create_publisher(IntCmd, TOPIC_ARM_CMD_VEL, qos)
-        self.pub_rot_fb = self.create_publisher(RotationCmd, TOPIC_ROTATION_FEEDBACK, qos)
-        self.pub_swing_fb = self.create_publisher(RotationCmd, TOPIC_SWING_FEEDBACK, qos)
-        self.pub_tel_fb = self.create_publisher(TelescopicCmd, TOPIC_TELESCOPE_FEEDBACK, qos)
-        self.pub_sensor_fb = self.create_publisher(SensorCmd, TOPIC_SENSOR_FEEDBACK, qos)
-        # 新增：压力传感器原始数据中转话题发布者
-        self.pub_sensor_raw = self.create_publisher(SensorCmd, TOPIC_SENSOR_RAW, qos)
-        self.pub_md_fb = self.create_publisher(IntCmd, TOPIC_MODULE_CMD, qos)
+        self.create_subscription(IntCmd, topic_rot_out, self._cb_forward ,qos)
+        self.create_subscription(IntCmd, topic_sw_out, self._cb_forward ,qos)
+        self.create_subscription(IntCmd, topic_tel_out, self._cb_forward ,qos)
 
-        # ================= 订阅者 =================
-        self.create_subscription(Feedback, TOPIC_ALL_FEEDBACK, self.cb_all_fb ,qos)
-        self.create_subscription(IntCmd, TOPIC_ROTATION_OUTPUT, self.cb_rot_out ,qos)
-        self.create_subscription(IntCmd, TOPIC_SWING_OUTPUT, self.cb_swing_out ,qos)
-        self.create_subscription(IntCmd, TOPIC_TELESCOPE_OUTPUT, self.cb_tel_out ,qos)
+        self.get_logger().info("✅ 反馈节点 V2 启动（0.01°→° 角度换算 + 指令汇聚）")
 
-    # ==========================
-    # 硬件原始反馈解析（带完整调试日志）
-    # ==========================
-    def cb_all_fb(self, msg):
-        module_id = msg.module_id
+    # ====================== 统一反馈按设备 ID 分发 ======================
+    def _cb_all_feedback(self, msg):
         device_id = msg.device_id
-        raw_code = msg.position[0]
+        if 1 <= device_id <= 15 and not msg.position:
+            return
+        if device_id in (1, 4, 7, 10, 13):
+            self._cb_rotation_raw(msg)
+        elif device_id in (2, 5, 8, 11, 14):
+            self._cb_swing_raw(msg)
+        elif device_id in (3, 6, 9, 12, 15):
+            self._cb_telescopic_raw(msg)
+        elif 21 <= device_id <= 25:
+            self._cb_pressure_raw(msg)
 
-        # 总入口日志
-        self.get_logger().info("[原始硬件反馈] module: %d | device: %d | 原始编码: %d" % (
-            module_id, device_id, raw_code
-        ))
+    # ====================== 角度 0.01° → 度 ======================
+    def _cb_rotation_raw(self, msg):
+        angle = int(msg.position[0]) * self.angle_scale
+        m = RotationCmd(header=Header(stamp=self.get_clock().now().to_msg()),
+                        module_id=msg.module_id, device_id=msg.device_id, position=[angle])
+        self.pub_rot_fb.publish(m)
 
-        # --- 旋转轴 ---
-        if device_id == self.DEV_ROTATE:
-            angle = raw_code * self.ENC_TO_DEG
-            self.get_logger().info("→ 旋转轴 [%d] 转换: %.4f°" % (device_id, angle))
+    def _cb_swing_raw(self, msg):
+        angle = int(msg.position[0]) * self.angle_scale
+        m = SwingCmd(header=Header(stamp=self.get_clock().now().to_msg()),
+                     module_id=msg.module_id, device_id=msg.device_id, position=[angle])
+        self.pub_sw_fb.publish(m)
 
-            m = RotationCmd()
-            m.header = Header()
-            m.module_id = self.MODULE_ID
-            m.device_id = device_id
-            m.position = [angle]
-            self.pub_rot_fb.publish(m)
-            self.get_logger().info("✅ 已发布旋转轴反馈")
+    def _cb_telescopic_raw(self, msg):
+        """伸缩轴是直线位移轴：CAN 位置字段单位为 0.01mm，换算为 mm 后发布"""
+        length_mm = int(msg.position[0]) * self.telescopic_scale
+        m = TelescopicCmd(header=Header(stamp=self.get_clock().now().to_msg()),
+                          module_id=msg.module_id, device_id=msg.device_id, position=[length_mm])
+        self.pub_tel_fb.publish(m)
 
-        # --- 摆动轴 ---
-        elif device_id == self.DEV_SWING:
-            angle = raw_code * self.ENC_TO_DEG
-            self.get_logger().info("→ 摆动轴 [%d] 转换: %.4f°" % (device_id, angle))
+    def _cb_pressure_raw(self, msg):
+        """压力 PressureRaw → N（PressureRaw 单位由嵌入式侧标定，此处按克→牛换算）"""
+        raw = msg.position[0] if msg.position else 0.0
+        newton = raw / 1000.0 * self.g_to_n
+        for pub in (self.pub_sensor_raw, self.pub_sensor_fb):
+            m = SensorCmd(header=Header(stamp=self.get_clock().now().to_msg()), id=0,
+                          module_id=msg.module_id, device_id=msg.device_id, position=[newton])
+            pub.publish(m)
 
-            m = RotationCmd()
-            m.header = Header()
-            m.module_id = self.MODULE_ID
-            m.device_id = device_id
-            m.position = [angle]
-            self.pub_swing_fb.publish(m)
-            self.get_logger().info("✅ 已发布摆动轴反馈")
-
-        # --- 伸缩轴 ---
-        elif device_id == self.DEV_TELES:
-            length = raw_code * self.ENC_TO_DEG * (self.TELES_MM_PER_REV / 360.0)
-            self.get_logger().info("→ 伸缩轴 [%d] 转换: %.4f mm" % (device_id, length))
-
-            m = TelescopicCmd()
-            m.header = Header()
-            m.module_id = self.MODULE_ID
-            m.device_id = device_id
-            m.position = [length]
-            self.pub_tel_fb.publish(m)
-            self.get_logger().info("✅ 已发布伸缩轴反馈")
-
-        # --- 压力传感器 ---
-        elif device_id == self.DEV_SENSOR:
-            kg = (raw_code / self.PRESSURE_MAX_ADC) * self.PRESSURE_MAX_KG
-            N = kg * 9.81
-            self.get_logger().info("→ 压力传感器 [%d] 转换: %.4f kg → %.4f N" % (device_id, kg, N))
-
-            # 发布到原始数据中转话题（供平均值计算节点使用）
-            m_raw = SensorCmd()
-            m_raw.header = Header()
-            m_raw.header.stamp = self.get_clock().now().to_msg()
-            m_raw.id = 0
-            m_raw.module_id = self.MODULE_ID
-            m_raw.device_id = device_id
-            m_raw.position = [N]
-            self.pub_sensor_raw.publish(m_raw)
-            self.get_logger().info("✅ 已发布传感器原始数据到中转话题")
-
-            # 同时发布到传感器反馈话题（供前端直接使用）
-            m = SensorCmd()
-            m.header = Header()
-            m.id = 0
-            m.module_id = self.MODULE_ID
-            m.device_id = device_id
-            m.position = [N]
-            self.pub_sensor_fb.publish(m)
-            self.get_logger().info("✅ 已发布传感器反馈")
-
-        # --- 模块ID 0 ---
-        elif device_id == 0:
-            self.get_logger().info("→ 模块指令 [0] 透传")
-            m = IntCmd()
-            m.header = Header()
-            m.module_id = module_id
-            m.device_id = device_id
-            m.position = [0]
-            self.pub_md_fb.publish(m)
-            self.get_logger().info("✅ 已发布模块反馈")
-
-        # 未知设备
-        else:
-            self.get_logger().warn("⚠️  未知设备ID: %d，已忽略" % device_id)
-
-    # ==========================
-    # 轴指令转发日志
-    # ==========================
-    def cb_rot_out(self, msg):
-        self.get_logger().info("[指令转发] 旋转轴 → %s | 编码: %d" % (
-            os.environ.get('ROS_TOPIC_ARM_CMD_VEL', '/arm/cmd_vel'),
-            msg.position[0]
-        ))
+    # ====================== 指令汇聚转发 ======================
+    def _cb_forward(self, msg):
         self.pub_arm_cmd.publish(msg)
 
-    def cb_swing_out(self, msg):
-        self.get_logger().info("[指令转发] 摆动轴 → %s | 编码: %d" % (
-            os.environ.get('ROS_TOPIC_ARM_CMD_VEL', '/arm/cmd_vel'),
-            msg.position[0]
-        ))
-        self.pub_arm_cmd.publish(msg)
-
-    def cb_tel_out(self, msg):
-        self.get_logger().info("[指令转发] 伸缩轴 → %s | 编码: %d" % (
-            os.environ.get('ROS_TOPIC_ARM_CMD_VEL', '/arm/cmd_vel'),
-            msg.position[0]
-        ))
-        self.pub_arm_cmd.publish(msg)
 
 if __name__ == "__main__":
     rclpy.init()
+    node = None
+    logger = get_logger("feedback")
     try:
         node = FeedbackNode()
         rclpy.spin(node)
     except (KeyboardInterrupt, ExternalShutdownException):
-        rclpy.logging.get_logger("feedback_node").info("❌ 反馈节点已停止")
+        logger.info("❌ 反馈节点已停止")
     except Exception as e:
-        rclpy.logging.get_logger("feedback_node").error("❌ 反馈节点异常: %s" % str(e))
+        logger.error("❌ 反馈节点异常: %s" % str(e))
+    finally:
+        if node is not None:
+            node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()

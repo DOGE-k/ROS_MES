@@ -1,7 +1,7 @@
-# GyroFeedback.msg —— V2 IMU 为臂级传感器（AXIS 21~25）
+# GyroFeedback.msg —— V2 臂级 IMU 六轴反馈（device_id=36~40）
 std_msgs/Header header
-uint8 module_id
-uint16 device_id        # 臂级 IMU：AXIS=21~25（臂号=device_id-20），device_id 即 axis
+uint16 module_id         # 0~14 = CAN SEG
+uint16 device_id        # IMU 36~40（臂号=device_id-35；总线 AXIS=device_id-15）
 
 # 线性加速度 (单位: m/s^2，由 hardware_node 按标定系数从 int16 换算)
 float32 accel_x
