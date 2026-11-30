@@ -286,3 +286,29 @@ body {
 .fade-slide-leave-to {
   opacity: 0;
 }
+
+/* ============ 全站通用精修工具类 ============ */
+.mes-kpi-card {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--mes-radius-lg) !important;
+  border: 1px solid var(--mes-border-light) !important;
+  transition: transform 0.2s ease, box-shadow 0.2s ease !important;
+}
+
+.mes-kpi-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--mes-shadow-hover) !important;
+}
+
+.mes-filter-card {
+  margin-bottom: 16px;
+}
+
+.mes-filter-card .el-card__body {
+  padding: 16px 20px 2px;
+}
+
+.mes-form-narrow {
+  max-width: 540px;
+}

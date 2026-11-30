@@ -5,6 +5,9 @@
         <h2 class="mes-page-title">工作流管理</h2>
         <p class="mes-page-sub">工作定义与工作流编排，支持步骤排序与复用</p>
       </div>
+      <el-button type="primary" @click="activeTab === 'work' ? openCreateWorkDialog() : openCreateWorkflowDialog()">
+        {{ activeTab === 'work' ? '新增工作' : '新建工作流' }}
+      </el-button>
     </div>
 
     <el-card class="tab-card">

@@ -10,6 +10,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.api.endpoints import control
+from app.core.config import settings
 from app.db import models
 from app.db.database import Base
 from app.ros.base import RosbridgeError
@@ -42,8 +43,15 @@ class LocalStopTest(unittest.TestCase):
         self.Session = sessionmaker(bind=self.engine)
         self.manager = StopHoldManager()
         self.dispatcher = DummyDispatcher()
+        # 控制端点的 batch_manager 是模块级单例，内部用全局 SessionLocal 开会话。
+        # 不隔离它就会连到真实库文件：本机没有那个库时用例报 no such table，
+        # 有库时又可能读到真实数据。这里统一指到内存库，让用例自包含。
+        from app.ros.finetuning_batch import batch_manager
+        self._batch_patch = patch.object(batch_manager, "sessions", self.Session)
+        self._batch_patch.start()
 
     def tearDown(self):
+        self._batch_patch.stop()
         self.engine.dispose()
 
     def _stop(self, *, scope="module", module_id=17, device_id=None):
@@ -87,7 +95,7 @@ class LocalStopTest(unittest.TestCase):
         self.assertEqual(self.dispatcher.calls, [])
 
     def test_unmapped_module_is_rejected(self):
-        with self.assertRaises(HTTPException) as ctx:
+        with patch.object(settings, "ROS_MODULE_SEG_MAP", '{"17":0}'), self.assertRaises(HTTPException) as ctx:
             self._stop(scope="module", module_id=18)
 
         self.assertEqual(ctx.exception.status_code, 422)

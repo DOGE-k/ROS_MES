@@ -1,4 +1,5 @@
 # app/api/endpoints/control.py
+import asyncio
 import logging
 from datetime import datetime
 from typing import Optional
@@ -11,6 +12,7 @@ from app.db.database import get_db
 from app.schemas import finetuning as finetuning_schemas
 from app.ros import get_ros_dispatcher
 from app.ros.base import RosDispatchError, RosbridgeError
+from app.ros.can_status import can_status_updates
 from app.ros.control_session import session_manager
 from app.ros.rosbridge import build_fine_tuning_publish_payload, resolve_arm_from_unit_id, resolve_module_seg
 from app.ros.finetuning_batch import batch_manager
@@ -364,6 +366,44 @@ async def fine_tuning_feedback_ws(websocket: WebSocket):
             await websocket.send_json(feedback)
     except WebSocketDisconnect:
         return
+
+
+@router.get("/can_status")
+def get_can_status(current_user: models.User = Depends(get_current_user)):
+    return {"code": 200, "message": "当前 CAN 连接状态", "data": get_ros_dispatcher().can_status()}
+
+
+async def _wait_for_can_status_disconnect(websocket: WebSocket):
+    while (await websocket.receive())["type"] != "websocket.disconnect":
+        continue
+
+
+@router.websocket("/can_status/ws")
+async def can_status_ws(websocket: WebSocket):
+    await websocket.accept()
+    with can_status_updates.subscribe() as changed:
+        disconnect = asyncio.create_task(_wait_for_can_status_disconnect(websocket))
+        update = asyncio.create_task(changed.wait())
+        try:
+            last_sent = get_ros_dispatcher().can_status()
+            await websocket.send_json(last_sent)
+            while True:
+                done, _ = await asyncio.wait((disconnect, update), return_when=asyncio.FIRST_COMPLETED)
+                if disconnect in done:
+                    return
+                changed.clear()
+                snapshot = get_ros_dispatcher().can_status()
+                if snapshot != last_sent:
+                    await websocket.send_json(snapshot)
+                    last_sent = snapshot
+                update = asyncio.create_task(changed.wait())
+        except WebSocketDisconnect:
+            return
+        finally:
+            disconnect.cancel()
+            update.cancel()
+            await asyncio.gather(disconnect, update, return_exceptions=True)
+
 
 @router.get("/serial_test")
 async def test_serial_connection(

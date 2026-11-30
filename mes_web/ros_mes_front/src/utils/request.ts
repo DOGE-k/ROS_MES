@@ -35,9 +35,11 @@ service.interceptors.request.use(
       config.headers["Content-Type"] = "application/json;charset=utf-8";
     }
 
-    // 批次接口要求登录，不能继承历史 /finetuning 子串白名单。
-    const isBatchApi = /^\/control\/finetuning\/batches(?:\/|\?|$)/.test(url);
-    const isWhiteApi = !isBatchApi && whiteList.some((item) => url.includes(item));
+    // 批次接口与模块 SEG 映射接口要求登录，不能继承历史 /finetuning、/module 子串白名单。
+    const requiresAuthApi =
+      /^\/control\/finetuning\/batches(?:\/|\?|$)/.test(url) ||
+      /^\/module\/seg_map(?:\/|\?|$)/.test(url);
+    const isWhiteApi = !requiresAuthApi && whiteList.some((item) => url.includes(item));
 
     if (!isWhiteApi) {
       const token = localStorage.getItem("token");

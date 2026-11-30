@@ -35,7 +35,7 @@
       </el-menu-item>
       <el-menu-item index="/ModuleManagement">
         <el-icon><document /></el-icon>
-        <span>模块管理</span>
+        <span>机械臂联调与微调</span>
       </el-menu-item>
       <el-menu-item index="/DrawingManage">
         <el-icon><PictureFilled /></el-icon>

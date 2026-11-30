@@ -6,8 +6,10 @@ import contextlib
 import json
 import logging
 import math
+import os
 import time
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from fastapi import HTTPException
@@ -46,10 +48,54 @@ logger = logging.getLogger(__name__)
 AXIS_LABELS = {"rotation": "旋转", "swing": "摆动", "telescopic": "伸缩"}
 STATUS_LABELS = {"queued": "📋 已登记", "checking": "⏳ 发送前检查", "executing": "🔄 执行中",
                  "completed": "✅ 完成", "uncertain": "⚠️ 待核实", "blocked": "🚫 受阻", "closed": "🧾 已关闭"}
+ACK_REJECTIONS = {1: "轴忙", 2: "未绑定或基准无效", 4: "轴故障", 5: "急停锁存"}
+
+
+@dataclass(frozen=True)
+class AxisMotionLimits:
+    start_timeout: float
+    stall_timeout: float
+    max_timeout: float
+    progress_threshold: float = 0.05
+
+    def __post_init__(self):
+        for field in ("start_timeout", "stall_timeout", "max_timeout", "progress_threshold"):
+            value = getattr(self, field)
+            if not number(value) or value <= 0:
+                raise ValueError(f"{field} 必须为正的有限数值")
+
+    @classmethod
+    def from_env(cls, axis, defaults):
+        prefix = f"ROS_FINETUNING_{axis.upper()}_"
+        return cls(
+            start_timeout=float(os.getenv(prefix + "START_TIMEOUT_S", defaults.start_timeout)),
+            stall_timeout=float(os.getenv(prefix + "STALL_TIMEOUT_S", defaults.stall_timeout)),
+            max_timeout=float(os.getenv(prefix + "MAX_TIMEOUT_S", defaults.max_timeout)),
+            progress_threshold=float(os.getenv(prefix + "PROGRESS_THRESHOLD", defaults.progress_threshold)),
+        )
+
+
+DEFAULT_MOTION_LIMITS = {
+    "rotation": AxisMotionLimits(6.0, 8.0, 30.0),
+    "swing": AxisMotionLimits(6.0, 8.0, 30.0),
+    "telescopic": AxisMotionLimits(10.0, 12.0, 120.0),
+}
 
 
 def axis_label(parameter_name):
     return AXIS_LABELS.get(parameter_name, parameter_name)
+
+
+def rejection_message(device_id, feedback):
+    axis = axis_label(ORDER[(device_id - 1) % 3]) + "轴"
+    result, detail = feedback["result"], feedback.get("detail")
+    raw = f"result={result}" + (f", detail={detail}" if detail is not None else "")
+    attribution = "收到可能属于当前臂的回执：" if feedback.get("module_resolution") != "resolved" else ""
+    if result == 3:
+        reason = {1: "超出上限", 2: "超出下限"}.get(detail, "参数越界")
+        return f"{attribution}{axis}目标超位（{reason}），指令已被拒绝，停止后续下发（{raw}）"
+    reason = ACK_REJECTIONS.get(result, "未知拒绝原因")
+    return f"{attribution}{axis}拒绝执行：{reason}，停止后续下发（{raw}）"
 
 
 def signed_axis_value(value, parameter_name):
@@ -88,6 +134,8 @@ def snapshot(row):
     steps = json.loads(row.progress_json)
     message = row.message
     for step in steps:
+        if row.status in {"uncertain", "closed"} and step.get("phase") in {"waiting_start", "moving"}:
+            step["phase"] = "uncertain"
         expected, requested = step.get("expected_position"), step.get("position")
         if "start_position" not in step and number(expected) and number(requested) and number(expected - requested):
             step["start_position"] = expected - requested
@@ -99,6 +147,9 @@ def snapshot(row):
             step["warning"] = relative_motion_warning(step)
             if not message.startswith("轴 ") or message.startswith(f"轴 {step.get('device_id')} "):
                 message = message.replace(old_warning, step["warning"])
+    progress = next((step for step in steps if step.get("phase") in {"waiting_start", "moving", "uncertain"}), None)
+    if progress is None:
+        progress = next((step for step in reversed(steps) if step.get("phase") == "completed"), {})
     return {
         "id": row.id, "request_id": row.request_id, "module_id": row.module_id,
         "unit_id": row.unit_id, "seg": row.seg, "status": row.status,
@@ -107,15 +158,23 @@ def snapshot(row):
         "simulated": simulated, "execution_mode": context.get("mode", "real"),
         "safety_mode": context.get("safety_mode", "real"), "connection": context,
         "finetuning_preflight_enabled": context.get("finetuning_preflight_enabled", True),
+        "phase": progress.get("phase"), "started_at": progress.get("started_at"),
+        "last_position": progress.get("last_position"),
     }
 
 
 class BatchManager:
-    def __init__(self, sessions=SessionLocal, *, state_timeout=60.0, motion_timeout=60.0, freshness=3.0,
-                 status_grace=5.0):
+    def __init__(self, sessions=SessionLocal, *, state_timeout=60.0, motion_timeout=None, freshness=3.0,
+                 status_grace=5.0, axis_limits=None):
         self.sessions = sessions
         self.state_timeout = state_timeout
+        # 既有快速测试和调用方仍可显式设置更短的总上限。
         self.motion_timeout = motion_timeout
+        overrides = axis_limits or {}
+        self.axis_limits = {
+            axis: overrides[axis] if axis in overrides else AxisMotionLimits.from_env(axis, defaults)
+            for axis, defaults in DEFAULT_MOTION_LIMITS.items()
+        }
         self.freshness = freshness
         # 轴状态帧缺失时的快速失败窗口：现场固件可能根本不上报 /hardware/axis_status，
         # 与其等满 state_timeout 再报"超时"，不如短时间内给出可执行的诊断信息。
@@ -310,9 +369,9 @@ class BatchManager:
         task.add_done_callback(lambda _: self.tasks.pop(result["id"], None))
         return result
 
-    def _save(self, batch_id, status, message, steps, *, unlock=False):
-        # 每个状态变化都打一行中文标注，测试时控制台就是完整时间线
-        logger.info("%s 批次 %s | %s", STATUS_LABELS.get(status, status), batch_id[:8], message)
+    def _save(self, batch_id, status, message, steps, *, unlock=False, log_transition=True):
+        if log_transition:
+            logger.info("%s 批次 %s | %s", STATUS_LABELS.get(status, status), batch_id[:8], message)
         with self.sessions() as db:
             row = db.get(models.FineTuningBatch, batch_id)
             row.progress_json = json.dumps(steps, ensure_ascii=False)
@@ -374,17 +433,57 @@ class BatchManager:
             if not records:
                 raise HTTPException(404, "该批次没有这条轴的微调记录")
             marked_at = datetime.now(timezone.utc)
+            context = json.loads(row.request_json).get("_execution", {})
+            simulated = context.get("mode", "real") == "mock"
             logger.info("🖊️ 批次 %s 轴（%s）人工判定 %s | 操作员 id=%s | 只改数据库，未发送运动指令",
                         batch_id[:8], axis_label(parameter_name),
                         "本次未动" if no_motion else "撤销未动，恢复已动", operator_id)
+            steps = json.loads(row.progress_json)
+            updated_step = None
+            for step in steps:
+                if step.get("parameter_name") != parameter_name:
+                    continue
+                prev_outcome = step.get("outcome") or ("moved" if step.get("status") == "completed" else "unknown")
+                step["outcome"] = outcome
+                if simulated:
+                    from app.ros.mock_client import mock_robot
+                    start = step.get("start_position")
+                    requested = step.get("position")
+                    expected = step.get("expected_position")
+                    if no_motion and prev_outcome != "no_motion" and number(start):
+                        step.setdefault("_sim_observed_angle", step.get("observed_angle"))
+                        step.setdefault("_sim_observed_delta", step.get("observed_delta"))
+                        step.setdefault("_sim_deviation", step.get("deviation"))
+                        sim_delta = step.get("_sim_observed_delta")
+                        if not number(sim_delta) and number(requested):
+                            sim_delta = requested
+                        step["observed_angle"] = round(start, 4)
+                        step["observed_delta"] = 0.0
+                        step["deviation"] = round(-requested, 4) if number(requested) else (
+                            round(start - expected, 4) if number(expected) else None
+                        )
+                        step["last_position"] = step["observed_angle"]
+                        if number(sim_delta) and step.get("device_id"):
+                            mock_robot.adjust_position(row.seg, step["device_id"], -sim_delta)
+                    elif not no_motion and prev_outcome == "no_motion" and "_sim_observed_angle" in step:
+                        step["observed_angle"] = step.pop("_sim_observed_angle")
+                        step["observed_delta"] = step.pop("_sim_observed_delta")
+                        step["deviation"] = step.pop("_sim_deviation")
+                        step["last_position"] = step["observed_angle"]
+                        restored_delta = step.get("observed_delta")
+                        if not number(restored_delta) and number(requested):
+                            restored_delta = requested
+                        if number(restored_delta) and step.get("device_id"):
+                            mock_robot.adjust_position(row.seg, step["device_id"], restored_delta)
+                updated_step = step
             for record in records:
                 record.outcome = outcome
                 record.outcome_by = operator_id
                 record.outcome_at = marked_at
-            steps = json.loads(row.progress_json)
-            for step in steps:
-                if step.get("parameter_name") == parameter_name:
-                    step["outcome"] = outcome
+                if simulated and updated_step is not None:
+                    record.observed_position = updated_step.get("observed_angle")
+                    record.observed_delta = updated_step.get("observed_delta")
+                    record.deviation = updated_step.get("deviation")
             row.progress_json = json.dumps(steps, ensure_ascii=False)
             db.commit()
             return snapshot(row)
@@ -455,7 +554,7 @@ class BatchManager:
                 if did in axes and item.get("result") not in (None, 0):
                     candidates = item.get("module_candidates", [])
                     if job["module_id"] in candidates or item.get("module_resolution") != "resolved":
-                        raise Halt(f"收到可能属于当前臂的拒绝回执（result={item.get('result')}），停止后续下发")
+                        raise Halt(rejection_message(did, item))
                 return False
             if item.get("module_id_space") != "seg" or item.get("module_id") != job["seg"]:
                 return False
@@ -476,8 +575,11 @@ class BatchManager:
                         raise Halt("轴状态缺少有效基准/状态字段，禁止继续下发")
                     return False
                 states[did] = (at, item)
-            elif kind in ENCODERS and kind == ENCODERS[(did - 1) % 3] and item.get("position_valid") is True and number(item.get("position")):
-                samples[did] = (at, item["position"])
+            elif kind in ENCODERS:
+                position = item.get("position")
+                if kind != ENCODERS[(did - 1) % 3] or item.get("position_valid") is not True or not number(position):
+                    return False
+                samples[did] = (at, position)
             return True
 
         def idle(did):
@@ -510,18 +612,27 @@ class BatchManager:
                 parts.append(f"缺少 {self.freshness:g} 秒内位置反馈的轴：{','.join(stale_sample)}")
             return "；".join(parts)
 
-        async def next_event(deadline, on_tick=None):
+        async def next_event(deadline, on_tick=None, *, expired=None):
             while True:
                 self._check(batch_id, generation)
                 remaining = deadline - time.monotonic()
-                if remaining <= 0:
+                if expired is not None and not queue.empty():
+                    # publish 可能还在等应用层回执。按接收时间处理回执等待期间缓存的运动反馈。
+                    event = queue.get_nowait()
+                elif remaining <= 0:
+                    if expired is not None:
+                        raise Halt(expired())
                     raise Halt(f"等待有效状态或运动完成超时；未自动重发（{diagnose()}）")
-                try:
-                    return await asyncio.wait_for(queue.get(), min(0.2, remaining))
-                except asyncio.TimeoutError:
-                    if on_tick is not None:
-                        on_tick()
-                    continue
+                else:
+                    try:
+                        event = await asyncio.wait_for(queue.get(), min(0.2, remaining))
+                    except asyncio.TimeoutError:
+                        if on_tick is not None:
+                            on_tick()
+                        continue
+                if expired is not None and event[0] >= deadline:
+                    raise Halt(expired())
+                return event
 
         def guard_status_frames():
             """下发前若迟迟收不到任何轴状态帧，直接说明原因，不让操作者干等满等待上限。"""
@@ -562,9 +673,8 @@ class BatchManager:
                 expected = start_position + step["position"] if start_position is not None else None
                 if expected is not None and not math.isfinite(expected):
                     raise Halt("目标位置无效，尚未发送本轴")
-                step.update(status="sent_unconfirmed", start_position=start_position, expected_position=expected,
-                            observed_delta=None, deviation=None)
-                self._save(batch_id, "executing", f"轴 {axis}：发送并等待运行、到位及空闲反馈", steps)
+                step.update(status="sent_unconfirmed", phase="waiting_start", start_position=start_position,
+                            expected_position=expected, last_position=start_position, observed_delta=None, deviation=None)
                 payload = build_fine_tuning_publish_payload(step["parameter_name"], step["position"], job["module_id"], axis, profile=client.profile)
                 with self.sessions() as db:
                     record = models.FineTuning(
@@ -583,6 +693,8 @@ class BatchManager:
                     db.commit()
                     # 记住本条记录，批次结束时按 id 回填实测值与运动结论
                     step["record_id"] = record.id
+                step["started_at"] = datetime.now(timezone.utc).timestamp()
+                self._save(batch_id, "executing", f"轴 {axis}：发送并等待运行、到位及空闲反馈", steps)
                 attempted = True
                 sent_at = time.monotonic()
                 unit = axis_unit(step["parameter_name"])
@@ -604,11 +716,51 @@ class BatchManager:
                         "⚠️ 轴 %s 指令未获控制节点 adjust_ack 确认（request_id=%s）：%s；"
                         "按既有策略不自动重发，继续等待现场反馈",
                         axis, send_result.get("request_id"), send_result.get("error"))
-                deadline = time.monotonic() + self.motion_timeout
+                limits = self.axis_limits[step["parameter_name"]]
+                max_timeout = limits.max_timeout
+                if self.motion_timeout is not None:
+                    max_timeout = min(max_timeout, self.motion_timeout)
+                hard_deadline = sent_at + max_timeout
+                last_motion_at = None
+                progress_anchor = start_position
+                last_progress_at, saved_phase, saved_position = sent_at, "waiting_start", start_position
+
+                def save_progress():
+                    nonlocal last_progress_at, saved_phase, saved_position
+                    now = time.monotonic()
+                    phase_changed = step["phase"] != saved_phase
+                    if phase_changed or (step["last_position"] != saved_position and now - last_progress_at >= 1.0):
+                        message = (f"轴 {axis}：已检测到运动，等待到位及空闲反馈" if step["phase"] == "moving"
+                                   else f"轴 {axis}：已发令，等待运行或位移反馈")
+                        self._save(batch_id, "executing", message, steps, log_transition=phase_changed)
+                        last_progress_at, saved_phase, saved_position = now, step["phase"], step["last_position"]
+
+                def motion_timeout_message():
+                    label = f"轴 {axis}（{axis_label(step['parameter_name'])}）"
+                    measured = format_axis_value(step["last_position"], unit)
+                    if timeout_kind == "start":
+                        message = f"{label}启动超时（{limits.start_timeout:g}s 内未检测到运行或位移）"
+                    elif timeout_kind == "stall":
+                        message = (f"{label}运动停滞超时（连续 {limits.stall_timeout:g}s 无有效位置变化，"
+                                   f"当前实测 {measured}）")
+                    else:
+                        message = f"{label}超过最大运动时限（{max_timeout:g}s），当前实测 {measured}"
+                    return f"{message}；未自动重发，执行结果待核实（{diagnose()}）"
+
                 # 两条证据路径：优先"运行→到位→空闲"三件套；固件不发轴状态帧时退化为"到位+正常停止"设备事件。
                 ran_at, arrived, idle_after_run, stopped = None, False, False, False
                 while not (arrived and ((ran_at is not None and idle_after_run) or stopped)):
-                    at, item = await next_event(deadline)
+                    save_progress()
+                    deadline, timeout_kind = hard_deadline, "max"
+                    if last_motion_at is None:
+                        start_deadline = sent_at + limits.start_timeout
+                        if start_deadline < deadline:
+                            deadline, timeout_kind = start_deadline, "start"
+                    elif not arrived:
+                        stall_deadline = last_motion_at + limits.stall_timeout
+                        if stall_deadline < deadline:
+                            deadline, timeout_kind = stall_deadline, "stall"
+                    at, item = await next_event(deadline, save_progress, expired=motion_timeout_message)
                     if not consume(at, item) or at < sent_at:
                         continue
                     did, kind = item.get("device_id"), item.get("data_type")
@@ -620,8 +772,21 @@ class BatchManager:
                         if item["axis_state"] == 1 or item["status_bits"] & (1 << 1):
                             ran_at = at
                             idle_after_run = False
+                            if last_motion_at is None:
+                                last_motion_at = at
+                                step["phase"] = "moving"
                         elif ran_at is not None and at >= ran_at and idle(axis):
                             idle_after_run = True
+                    elif kind in ENCODERS:
+                        position = item["position"]
+                        step["last_position"] = position
+                        if progress_anchor is None:
+                            progress_anchor = position
+                        else:
+                            difference = abs(position - progress_anchor)
+                            if difference > limits.progress_threshold and not math.isclose(difference, limits.progress_threshold):
+                                progress_anchor, last_motion_at = position, at
+                                step["phase"] = "moving"
                     elif kind == "stop_notification" and at >= sent_at:
                         # consume() 已拦截 stop_reason != 1；到这里即为正常到位的停止事件。
                         stopped = True
@@ -648,7 +813,7 @@ class BatchManager:
                             step["position_error"] = error_value
                             if (deviation is not None and abs(deviation) > tolerance) or abs(error_value) > tolerance:
                                 step["warning"] = relative_motion_warning(step)
-                step["status"] = "completed"
+                step.update(status="completed", phase="completed")
                 step["run_observed"] = ran_at is not None
                 step["idle_observed"] = idle_after_run
                 step["stop_observed"] = stopped
@@ -668,7 +833,7 @@ class BatchManager:
         except (Exception, asyncio.CancelledError) as exc:
             for step in steps:
                 if step["status"] == "sent_unconfirmed":
-                    step["status"] = "uncertain"
+                    step.update(status="uncertain", phase="uncertain")
             status = "uncertain" if attempted or self.get(batch_id)["status"] == "uncertain" else "blocked"
             logger.warning("⚠️ 批次 %s 未正常完成：%s", batch_id[:8], str(exc) or "执行中断，结果待核实")
             self._save(batch_id, status, str(exc) or "执行中断，结果待核实", steps, unlock=status == "blocked")
