@@ -79,7 +79,7 @@ class AxisMotionLimits:
 DEFAULT_MOTION_LIMITS = {
     "rotation": AxisMotionLimits(6.0, 8.0, 30.0),
     "swing": AxisMotionLimits(6.0, 8.0, 30.0),
-    "telescopic": AxisMotionLimits(10.0, 12.0, 120.0),
+    "telescopic": AxisMotionLimits(10.0, 12.0, 180.0),
 }
 
 

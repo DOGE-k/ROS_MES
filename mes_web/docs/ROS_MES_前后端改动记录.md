@@ -11,6 +11,13 @@
 
 ---
 
+## 2026-12-01（ROS1 伸缩轴自适应看门狗总上限调整为 3 分钟，已完成）
+
+- **改动**：`mes_web/ros_mes_hou/app/ros/finetuning_batch.py` 中 `DEFAULT_MOTION_LIMITS["telescopic"].max_timeout` 由 `120.0s`（2 分钟）上调至 `180.0s`（3 分钟），适配现场长行程慢速伸缩运动；同步更新 `tests/test_finetuning_batch.py` 默认阈值断言，并登记至 `mes_web_ros2/docs/ROS2_移植清单.md`（同步补齐此前已推送 ROS1 条目的提交号 `0c489f4` / `f1d2367`）。
+- **验证**：`test_finetuning_batch.py` **50/50** 通过（离线单测验证）。
+
+---
+
 ## 2026-12-01（ROS1 后端业务日志完整度增强：取消路径截断 + 补齐绑定/会话/图纸/校零/批次拦截日志，已完成）
 
 - **背景**：现场联调反馈终端与 `logs/backend.log` 路径截断（超过 34 字符被截成 `…`）看不全批次/会话 UUID 及参数，且逐台绑定、会话续接、图纸下发、保存校零及批次拦截缺少结构化业务日志。本次仅改 ROS1 后端（不改数据库字段，已全量登记进 ROS2 移植清单）。

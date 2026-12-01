@@ -130,7 +130,7 @@ class FineTuningBatchTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(manager.motion_timeout)
         self.assertEqual(AxisMotionLimits(6, 8, 30), manager.axis_limits["rotation"])
         self.assertEqual(AxisMotionLimits(6, 8, 30), manager.axis_limits["swing"])
-        self.assertEqual(AxisMotionLimits(10, 12, 120), manager.axis_limits["telescopic"])
+        self.assertEqual(AxisMotionLimits(10, 12, 180), manager.axis_limits["telescopic"])
         self.assertEqual(3, manager.freshness)
 
     def test_axis_watchdog_env_and_constructor_overrides(self):
