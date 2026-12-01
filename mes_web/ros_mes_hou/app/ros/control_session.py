@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 from threading import Lock
@@ -16,11 +17,26 @@ from typing import Any, Dict, Iterable, Optional
 
 from app.db import models
 
+logger = logging.getLogger(__name__)
+
 REASON_CLOSED = "closed"
 REASON_SUPERSEDED = "superseded"
 REASON_CONNECTION_CHANGED = "connection_changed"
 REASON_EXPIRED = "expired"
 REASON_MISSING = "missing"
+
+
+def format_bindings(bindings: Iterable[dict]) -> str:
+    """把会话绑定清单压成单行日志摘要，例如：模块17(SEG0,unit=[1,2]); 模块18(SEG1,unit=[3])。"""
+    parts = []
+    for item in bindings or []:
+        if not isinstance(item, dict):
+            continue
+        mod = item.get("module_id")
+        seg = item.get("seg")
+        units = item.get("unit_ids")
+        parts.append(f"模块{mod}(SEG{seg},unit={units})")
+    return "; ".join(parts) or "无"
 
 
 def utcnow_naive() -> datetime:
@@ -87,6 +103,7 @@ class ControlSessionManager:
             ):
                 row.invalidated_at = utcnow_naive()
                 row.invalid_reason = REASON_SUPERSEDED
+                logger.info("♻️ 旧会话被新握手取代 | session=%s | reason=%s", row.id, REASON_SUPERSEDED)
 
     def invalidate_all(self, db, reason: str = REASON_CONNECTION_CHANGED) -> int:
         with self._lock:
@@ -96,6 +113,7 @@ class ControlSessionManager:
                 row.invalid_reason = reason
             if rows:
                 db.commit()
+                logger.info("🧹 批量失效微调会话 | 数量=%s | reason=%s", len(rows), reason)
             return len(rows)
 
     def create(self, db, *, module_id: int, seg: int, unit_ids: Iterable[int],
@@ -120,7 +138,10 @@ class ControlSessionManager:
             db.add(row)
             db.commit()
             db.refresh(row)
-            return self.snapshot(row)
+            record = self.snapshot(row)
+            logger.info("📌 会话已创建 | session=%s | 绑定=%s | revision=%s",
+                        record["id"], format_bindings(record["bindings"]), connection_revision)
+            return record
 
     def append(self, db, session_id: str, *, module_id: int, seg: int, unit_ids: Iterable[int],
                device_id: Optional[int] = None, x: Optional[int] = None, y: Optional[int] = None,
@@ -147,7 +168,10 @@ class ControlSessionManager:
             row.bindings_json = json.dumps(bindings)
             db.commit()
             db.refresh(row)
-            return self.snapshot(row)
+            record = self.snapshot(row)
+            logger.info("📌 会话追加绑定 | session=%s | 绑定=%s | revision=%s",
+                        record["id"], format_bindings(record["bindings"]), current_revision)
+            return record
 
     def read(self, db, session_id: str, *, current_revision: Optional[int] = None) -> Optional[dict]:
         """读取有效会话供其他操作使用，保持续接有效期。"""
@@ -173,6 +197,8 @@ class ControlSessionManager:
         row.invalidated_at = utcnow_naive()
         row.invalid_reason = reason
         db.commit()
+        logger.info("🔒 会话已失效 | session=%s | reason=%s | 绑定=%s",
+                    row.id, reason, format_bindings(self._bindings(row)))
 
     def state(self, db, *, ttl_seconds: Optional[int] = None,
               current_revision: Optional[int] = None) -> Dict[str, Any]:

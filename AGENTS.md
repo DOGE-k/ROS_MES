@@ -51,7 +51,7 @@
 | `mes_web/` | [mes_web/docs/ROS_MES_前后端改动记录.md](mes_web/docs/ROS_MES_前后端改动记录.md) |
 | `mes_web_ros2/` | [mes_web_ros2/docs/ROS_MES_前后端改动记录.md](mes_web_ros2/docs/ROS_MES_前后端改动记录.md) |
 
-**2. 登记 ROS2 移植清单** —— 只要在 **ROS1 线**做了功能、字段、接口、页面行为的改动，就在 [ROS2 移植清单](mes_web_ros2/docs/ROS2_移植清单.md) 加一行，写清 ROS1 提交号。纯文档、纯注释、纯格式改动不登记。
+**2. 登记 ROS2 移植清单（全量登记，硬约束）** —— 只要在 **ROS1 线（`mes_web/`）**做了**任何改动——不论是功能、字段、接口、页面行为改动，还是缺陷修复、稳定性/防呆加固、配置、测试、工程或其他改动**——都必须在 [ROS2 移植清单](mes_web_ros2/docs/ROS2_移植清单.md) 加一行，交由 ROS2 侧跟进移植，并写清 ROS1 提交号（未提交时标「工作区未提交」）。
 
 commit message 末尾加 `[需移植ROS2]`，之后可一次捞全：
 

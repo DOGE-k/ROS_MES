@@ -258,7 +258,7 @@
           <el-button type="primary" :disabled="busy || !isReady || !axisBaselineLocked || !hasPendingAdjustments || hasLocalStop" @click="confirmAdjustments">确认下发三轴调整</el-button>
           <span v-if="!isDebugMode">输入为相对增量，例如 +10° 表示从当前位置再转 10°。图纸下发后需等三轴连续静止 10 秒锁定基准，锁定时「当前位置」与「应到」才有数，未锁定前按钮不可用。下发后「应到」固定为这一批的目标值，不随机械臂实际位置变化。</span>
           <span v-else>输入为本次相对增量，无图纸调试显示该次动作的实际移动量。人工归位后点亮「校准」再保存可同步复位 ROS 三轴基准并记录校零备注。</span>
-          <el-button v-if="!busy && !isReady" @click="openConfiguration">重新配置机械臂</el-button>
+          <el-button v-if="!busy && !isReady" @click="openConfiguration">返回重新绑定机械臂</el-button>
         </div>
         <div v-if="batchState" class="batch-progress">
           <el-alert
@@ -387,7 +387,7 @@
     <el-dialog
       class="initial-config-dialog"
       v-model="initDialogVisible"
-      :title="isDebugMode ? '确认调试机械臂' : dialogMode === 'initial' ? '确认机械臂并下发图纸' : '重新下发图纸'"
+      title="重新下发图纸"
       width="450px"
       :close-on-click-modal="false"
       :close-on-press-escape="false"
@@ -396,36 +396,12 @@
       <div class="dialog-intro">
         <div class="dialog-intro-icon">⌁</div>
         <div>
-          <strong>{{ dialogMode === "initial" ? "建立本次微调会话" : "重新下发作业图纸" }}</strong>
-          <p>{{ isDebugMode ? '完成机械臂确认后直接进入微调。真实或模拟由连接设置决定，当前配置不绑定图纸。' : dialogMode === "initial" ? "先确认需要参与本模块的机械臂，再统一下发目标图纸。" : "图纸下发对本次会话全部已绑定机械臂同步生效，下发后将重新观察运动并锁定固定基准。" }}</p>
+          <strong>重新下发作业图纸</strong>
+          <p>图纸下发对本次会话全部已绑定机械臂同步生效，下发后将重新观察运动并锁定固定基准。</p>
         </div>
       </div>
       <el-form label-position="top" class="config-form">
-        <template v-if="dialogMode === 'initial'">
-          <el-form-item label="目标模块">
-            <el-input :model-value="moduleDisplay" disabled />
-          </el-form-item>
-          <el-form-item label="参与机械臂" required>
-            <div class="dialog-arm-picker">
-              <div class="dialog-field-meta">
-                <span>选择本次要操作的机械臂</span>
-                <b>{{ draftInitConfig.unitRowIds.length }} / 5</b>
-              </div>
-              <el-checkbox-group
-                v-model="draftInitConfig.unitRowIds"
-                class="dialog-arm-grid"
-                :max="5"
-                :disabled="busy"
-              >
-                <el-checkbox-button v-for="item in armIdList" :key="item.id" :label="item.id" class="dialog-arm-card">
-                  <span>机械臂 {{ armNumber(item.Unit_ID) }}</span>
-                  <small>Unit_ID {{ item.Unit_ID }}</small>
-                </el-checkbox-button>
-              </el-checkbox-group>
-            </div>
-          </el-form-item>
-        </template>
-        <el-form-item v-else label="生效范围（本次会话已绑全部机械臂）">
+        <el-form-item label="生效范围（本次会话已绑全部机械臂）">
           <div class="redraw-scope-box">
             <div v-for="binding in sessionBindings" :key="binding.module_id" class="redraw-scope-row">
               <strong>
@@ -442,10 +418,8 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button :disabled="busy" @click="handleDialogCancel">
-          {{ dialogMode === "initial" ? "返回模块选择" : "取消" }}
-        </el-button>
-        <el-button type="primary" :loading="busy" :disabled="busy" @click="confirmInitConfig">{{ isDebugMode ? '确认机械臂并进入微调' : '确认并下发' }}</el-button>
+        <el-button :disabled="busy" @click="handleDialogCancel">取消</el-button>
+        <el-button type="primary" :loading="busy" :disabled="busy" @click="confirmInitConfig">确认并下发</el-button>
       </template>
     </el-dialog>
   </div>
@@ -1888,31 +1862,14 @@ const readConnectionContext = async () => {
   drawingContextRevision.value = value.revision;
 };
 
+const redirectToWorkbench = () => {
+  if (typeof router.replace === 'function') router.replace('/ModuleManagement');
+  else router.push('/ModuleManagement');
+};
+
 const openConfiguration = async () => {
   if (busy.value) return;
-  busy.value = true;
-  try {
-    await readConnectionContext();
-    const unitResult: any = await getUnitsByDeviceApi(Number(initConfig.deviceId));
-    armIdList.value = Array.isArray(unitResult) ? unitResult : Array.isArray(unitResult.data) ? unitResult.data : [];
-    const unit = armIdList.value.find(item => Number(item.id) === Number(initConfig.unitRowId)) || armIdList.value[0];
-    if (!unit) { ElMessage.warning('当前模块没有可用机械臂'); return; }
-    if (!isDebugMode.value) {
-      const result = await getFineTuningDrawingOptions();
-      drawingList.value = Array.isArray(result.data) ? result.data : [];
-      if (!drawingList.value.length) { ElMessage.warning('请先导入可用图纸'); return; }
-    }
-    dialogMode.value = 'initial';
-    draftInitConfig.unitRowIds = [Number(unit.id)];
-    draftInitConfig.unitRowId = Number(unit.id);
-    draftInitConfig.unitId = Number(unit.Unit_ID);
-    draftInitConfig.drawingId = isDebugMode.value ? 0 : Number(drawingList.value[0].drawingId);
-    initDialogVisible.value = true;
-  } catch {
-    ElMessage.error('加载新会话配置失败，请恢复连接后重试');
-  } finally {
-    busy.value = Boolean(batchState.value?.target_locked);
-  }
+  redirectToWorkbench();
 };
 
 const confirmAdjustments = async () => {
@@ -2096,7 +2053,7 @@ const handleSaveConfig = async () => {
 const goBack = () => {
   if (busy.value) return;
   persistSnapshot();
-  router.push("/moduleManagement");
+  router.push("/ModuleManagement");
 };
 
 // ========== 会话保持 ==========
@@ -2159,12 +2116,18 @@ const notifySessionUnavailable = (reason: string | null) => {
   ElMessage.warning(`上次会话不可续接：${SESSION_REASON_LABELS[reason || ""] || "已失效"}，请重新握手`);
 };
 
-const restoreSessionContext = async (session: ControlSession) => {
+const restoreSessionContext = async (session: ControlSession, expectedModuleId: number | null = null) => {
   const snapshot = sessionStore.loadSnapshot<any>(session.id);
-  moduleId.value = Number(session.module_id);
-  initConfig.deviceId = Number(session.device_id ?? session.module_id);
-  moduleX.value = session.x === null ? null : Number(session.x);
-  moduleY.value = session.y === null ? null : Number(session.y);
+  // 跨模块会话进入时，优先定位与目标模块匹配的绑定记录，不强行切到顶层最后一次绑定的模块
+  const targetBinding = (expectedModuleId !== null
+    ? session.bindings?.find(item => Number(item.module_id) === Number(expectedModuleId))
+    : null) || session.bindings?.[0] || null;
+  moduleId.value = Number(targetBinding?.module_id ?? session.module_id);
+  initConfig.deviceId = Number(targetBinding?.device_id ?? session.device_id ?? moduleId.value);
+  const rawX = targetBinding ? targetBinding.x : session.x;
+  const rawY = targetBinding ? targetBinding.y : session.y;
+  moduleX.value = rawX === null || rawX === undefined ? null : Number(rawX);
+  moduleY.value = rawY === null || rawY === undefined ? null : Number(rawY);
   moduleDisplay.value = moduleX.value !== null && moduleY.value !== null
     ? `模块 ${moduleId.value} (${moduleX.value},${moduleY.value})`
     : `模块 ${moduleId.value}`;
@@ -2181,9 +2144,14 @@ const restoreSessionContext = async (session: ControlSession) => {
       drawingList.value = [];
     }
   }
-  confirmedSeg.value = Number(session.seg);
+  const rawSeg = finiteFeedbackNumber(targetBinding?.seg ?? session.seg);
+  if (rawSeg === null || !Number.isInteger(rawSeg) || rawSeg < 0 || rawSeg > 14) {
+    ElMessage.error("会话缺少有效 SEG，请返回工作台重新绑定");
+    return false;
+  }
+  confirmedSeg.value = rawSeg;
   confirmedConnectionRevision.value = session.connection_revision ?? null;
-  confirmedUnitIds.value = session.unit_ids.map((item) => Number(item));
+  confirmedUnitIds.value = (targetBinding?.unit_ids ?? session.unit_ids).map((item) => Number(item));
   for (const key of Object.keys(drawingBaselines)) delete drawingBaselines[key];
   for (const [key, saved] of Object.entries(snapshot?.drawingBaselines ?? {})) {
     const baseline = restoreDrawingBaseline(saved);
@@ -2203,6 +2171,13 @@ const restoreSessionContext = async (session: ControlSession) => {
         (saved.excludedBatchIds !== undefined && (!Array.isArray(saved.excludedBatchIds) ||
           !saved.excludedBatchIds.every(value => typeof value === 'string')))) continue;
     tuningTotals[key] = JSON.parse(JSON.stringify(saved));
+  }
+  if (isDebugMode.value && route.query.from_workbench === '1') {
+    for (const uid of confirmedUnitIds.value) {
+      if (!tuningTotals[String(uid)]) {
+        tuningTotals[String(uid)] = { generation: 'debug', origins: [null, null, null], sent: {} };
+      }
+    }
   }
 
   const unitRes: any = await getUnitsByDeviceApi(initConfig.deviceId);
@@ -2328,7 +2303,9 @@ const restoreSessionContext = async (session: ControlSession) => {
       }
       saveActiveProfile(true);
     }
-    // 若从步骤 2 指定了某台机械臂进入，自动聚焦到该臂
+  }
+  // 若从工作台步骤 1/2 指定了某台机械臂进入，自动聚焦到该臂（含跳过图纸调试模式）
+  if (route.query.from_workbench === '1') {
     const qUnitId = Number(route.query.unit_id || 0);
     if (qUnitId > 0 && Number(initConfig.unitId) !== qUnitId) {
       const targetArm = armIdList.value.find((item: any) => Number(item.Unit_ID) === qUnitId);
@@ -2467,21 +2444,29 @@ const switchToBoundArm = async (binding: ControlSessionBinding, targetUnitId: nu
   }
 };
 
+let lastResumeNotified = false;
 const tryResumeSession = async (expectedModuleId: number | null, explicitSessionId?: string) => {
+  lastResumeNotified = false;
   const fromWorkbench = route.query.from_workbench === '1';
-  if (!sessionStore.enabled && !fromWorkbench) return false;
+  if (!sessionStore.enabled && !fromWorkbench && !explicitSessionId) return false;
+  const resumeGeneration = configurationGeneration;
   try {
     // 没有显式会话参数时先看是否有可续接记录，避免每次进页面都发两个请求
     let targetId = explicitSessionId || '';
     if (!targetId) {
       const state = (await getControlSession(sessionStore.ttlSeconds)).data;
+      if (resumeGeneration !== configurationGeneration) return false;
       if (!state.session) return false;
       targetId = state.session.id;
     }
     // 有效性以服务端判定为准，并滑动有效期（从最后一次续接起算）
     const result = (await resumeControlSession(targetId, sessionStore.ttlSeconds)).data;
+    if (resumeGeneration !== configurationGeneration) return false;
     if (!result?.valid || !result.session) {
-      if (explicitSessionId) notifySessionUnavailable(result?.reason ?? null);
+      if (explicitSessionId || fromWorkbench || sessionStore.enabled) {
+        notifySessionUnavailable(result?.reason ?? null);
+        lastResumeNotified = true;
+      }
       return false;
     }
     const session = result.session;
@@ -2489,16 +2474,26 @@ const tryResumeSession = async (expectedModuleId: number | null, explicitSession
       || Number(session.module_id) === Number(expectedModuleId)
       || Boolean(session.bindings?.some(item => Number(item.module_id) === Number(expectedModuleId)));
     if (!matchesModule) {
-      // 从模块管理改选了别的模块：必须重新握手，不能套用旧会话
+      ElMessage.warning("当前会话未绑定目标模块，请返回工作台重新绑定");
+      lastResumeNotified = true;
       return false;
     }
-    if (!(await restoreSessionContext(session))) return false;
+    if (!(await restoreSessionContext(session, expectedModuleId))) {
+      lastResumeNotified = true;
+      return false;
+    }
+    if (resumeGeneration !== configurationGeneration) return false;
     if (!fromWorkbench) {
       ElMessage.success("已续接上次微调会话，未重新握手");
     }
     return true;
-  } catch {
-    // 后端不可用时退回正常握手流程，不冒充续接成功
+  } catch (err: any) {
+    console.error("[FineTuningSession] 续接会话失败：", err?.response?.data || err);
+    const detail = err?.response?.data?.detail || err?.response?.data?.message;
+    ElMessage.warning(typeof detail === "string" && detail
+      ? `恢复绑定会话失败（${detail}），请返回工作台重新绑定`
+      : "恢复机械臂绑定会话失败，请返回工作台重新绑定");
+    lastResumeNotified = true;
     return false;
   }
 };
@@ -2532,7 +2527,7 @@ const endSession = async () => {
     oldSocket.close();
   }
   ElMessage.success("已结束本次会话，已返回机械臂绑定页");
-  router.push("/moduleManagement");
+  router.push("/ModuleManagement");
 };
 
 // ========== 局部停（分级急停） ==========
@@ -2667,78 +2662,43 @@ onMounted(async () => {
   const qSession = typeof route.query.session === 'string' ? route.query.session : undefined;
   const expectedModuleId = qModuleId ? parseInt(qModuleId as string, 10) : null;
 
-  // 会话保持开启时优先续接：不弹握手弹窗、不发送模块确认（下位机无需断电重绑）
+  // 优先恢复已绑定会话；三步工作台下不再允许未绑定直接弹出旧版 0/5 握手弹窗
   if (await tryResumeSession(expectedModuleId, qSession)) return;
 
+  // 若目标模块仍存在进行中/待核实的微调批次，允许直接恢复以供现场核实或中止
   if (qModuleId) {
-    moduleId.value = parseInt(qModuleId as string);
-  } else {
-    ElMessage.warning("未获取到模块编号，请从模块管理页面进入");
-    router.push("/moduleManagement");
-    return;
+    moduleId.value = parseInt(qModuleId as string, 10);
+    const lockedDeviceId = qDeviceId ? Number(qDeviceId) : Number(moduleId.value);
+    initConfig.deviceId = lockedDeviceId;
+    moduleX.value = qX ? Number(qX) : null;
+    moduleY.value = qY ? Number(qY) : null;
+    moduleDisplay.value = moduleX.value !== null && moduleY.value !== null
+      ? `模块 ${moduleId.value} (${moduleX.value},${moduleY.value})`
+      : `模块 ${moduleId.value}`;
+    try {
+      await readConnectionContext();
+      const unitRes: any = await getUnitsByDeviceApi(lockedDeviceId);
+      const units = Array.isArray(unitRes)
+        ? unitRes
+        : Array.isArray(unitRes?.data)
+          ? unitRes.data
+          : [];
+      const availableUnits = units.filter((item: any) => Number.isFinite(Number(item.id)));
+      armIdList.value = availableUnits;
+      for (const unit of availableUnits) {
+        const active = await getActiveFineTuningBatch(Number(moduleId.value), Number(unit.Unit_ID));
+        if (active.data) { await restoreBatch(unit, active.data); return; }
+      }
+    } catch (err: any) {
+      console.error("检查活动微调批次失败：", err?.response?.data || err);
+    }
   }
 
-  const lockedDeviceId = qDeviceId ? Number(qDeviceId) : Number(moduleId.value);
-  initConfig.deviceId = lockedDeviceId;
-  moduleX.value = qX ? Number(qX) : null;
-  moduleY.value = qY ? Number(qY) : null;
-  moduleDisplay.value = moduleX.value !== null && moduleY.value !== null
-    ? `模块 ${moduleId.value} (${moduleX.value},${moduleY.value})`
-    : `模块 ${moduleId.value}`;
-
-  try {
-    await readConnectionContext();
-    const unitRes: any = await getUnitsByDeviceApi(lockedDeviceId);
-
-    const units = Array.isArray(unitRes)
-      ? unitRes
-      : Array.isArray(unitRes.data)
-        ? unitRes.data
-        : [];
-    // 机械臂由微调页首次配置弹窗统一选择。忽略旧版本链接携带的 unit_ids，
-    // 避免历史路由参数把可选机械臂过滤为空。
-    const availableUnits = units.filter((item: any) => Number.isFinite(Number(item.id)));
-    armIdList.value = availableUnits;
-    for (const unit of availableUnits) {
-      const active = await getActiveFineTuningBatch(Number(moduleId.value), Number(unit.Unit_ID));
-      if (active.data) { await restoreBatch(unit, active.data); return; }
-    }
-    const drawingRes: any = isDebugMode.value ? { data: [] } : await getFineTuningDrawingOptions();
-    const drawings = Array.isArray(drawingRes) ? drawingRes : Array.isArray(drawingRes.data) ? drawingRes.data : [];
-    drawingList.value = drawings.filter((item: any) => Number.isFinite(Number(item.drawingId)));
-
-    if (armIdList.value.length === 0) {
-      ElMessage.warning("当前模块下没有可用机械臂，请先在设备信息管理中添加机械臂");
-      router.push("/HardWorkPage");
-      return;
-    }
-
-    if (!isDebugMode.value && drawingList.value.length === 0) {
-      ElMessage.warning("暂无可用图纸，请先在图纸管理中导入图纸");
-      router.push("/drawingManage");
-      return;
-    }
-
-    initConfig.unitRowId = Number(armIdList.value[0].id);
-    initConfig.unitId = Number(armIdList.value[0].Unit_ID);
-    initConfig.drawingId = 0;
-    selectedArmRowId.value = initConfig.unitRowId;
-    // 按 V2 轴号编码填充三轴/臂级 deviceId，并拉取压力传感器 sensor_ID
-    applyAxisEncoding(initConfig.unitId);
-    lastLoadedUnitRowId = initConfig.unitRowId;
-    await loadSensorsForUnit(initConfig.unitRowId);
-    dialogMode.value = "initial";
-    draftInitConfig.unitRowIds = [];
-    draftInitConfig.unitRowId = initConfig.unitRowId;
-    draftInitConfig.unitId = initConfig.unitId;
-    draftInitConfig.drawingId = isDebugMode.value ? 0 : Number(drawingList.value[0].drawingId);
-    armList.id = initConfig.unitId;
-    connectFeedbackSocket();
-    initDialogVisible.value = true;
-  } catch (err: any) {
-    console.error("初始化机械臂或图纸列表失败：", err.response?.data || err);
-    ElMessage.error("初始化机械臂或图纸列表失败");
+  // 无有效绑定会话且无进行中批次：统一拦截回 01 逐台绑定页，彻底收口旧版 0/5 弹窗
+  if (!lastResumeNotified) {
+    ElMessage.warning("请先在工作台完成机械臂逐台绑定后再进入微调");
   }
+  redirectToWorkbench();
 });
 
 onBeforeUnmount(() => {

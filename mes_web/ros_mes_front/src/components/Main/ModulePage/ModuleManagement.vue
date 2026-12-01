@@ -44,7 +44,7 @@
         <button
           type="button"
           class="wb-step"
-          :disabled="totalBoundArms === 0 || bindingBusy || drawingBusy || (!skipDrawingMode && !drawingDispatched && !heldSession)"
+          :disabled="totalBoundArms === 0 || !activeSessionId || bindingBusy || drawingBusy || (!skipDrawingMode && !drawingDispatched)"
           @click="enterFineTuningStep"
         >
           <span class="wb-step-num">03</span>
@@ -53,8 +53,8 @@
       </div>
     </div>
 
-    <!-- 已有可续接会话提示条 -->
-    <el-card v-if="heldSession && !sessionAdopted" shadow="never" class="session-banner">
+    <!-- 已有可续接会话提示条（仅开启「微调会话保持」时显示） -->
+    <el-card v-if="sessionStore.enabled && heldSession && !sessionAdopted" shadow="never" class="session-banner">
       <div class="session-banner-body">
         <div class="session-banner-text">
           <span class="step-kicker">SESSION HELD</span>
@@ -506,7 +506,7 @@ import {
   getFineTuningDrawingOptions,
   sendCoordination,
 } from "@/api/rosApi";
-import { getConnectionSettings } from "@/api/connectionSettings";
+import { getConnectionSettings, type ConnectionSettings } from "@/api/connectionSettings";
 import { armIndexFromUnitId } from "@/api/deviceEncoding";
 import {
   createDrawingBaseline,
@@ -521,6 +521,7 @@ import {
   closeControlSession,
   getControlSession,
   resumeControlSession,
+  SESSION_REASON_LABELS,
   type ControlSession,
   type ControlSessionBinding,
 } from "@/api/session";
@@ -727,15 +728,20 @@ const handleBindSingleArm = async () => {
     };
     const res = await createModule(payload);
     const data = res?.data || {};
-    if (data.session_id) {
-      activeSessionId.value = data.session_id;
-      sessionAdopted.value = true;
+    if (!data.session_id) {
+      const errMsg = data.session_error
+        ? `物理握手完成但会话登记失败（${data.session_error}），请重试绑定`
+        : '会话登记失败，未能生成有效绑定会话，请重试绑定';
+      lastBindError.value = errMsg;
+      ElMessage.error(errMsg);
+      return;
     }
+    activeSessionId.value = data.session_id;
+    sessionAdopted.value = true;
     if (data.session?.bindings?.length) {
       sessionBindings.value = data.session.bindings;
       heldSession.value = data.session;
     } else {
-      // 兜底合并
       const existing = sessionBindings.value.find((b) => Number(b.module_id) === Number(currentModuleId.value));
       if (existing) {
         if (!existing.unit_ids.includes(targetUnitId)) existing.unit_ids.push(targetUnitId);
@@ -987,6 +993,10 @@ const handleDispatchDrawing = async () => {
 // ---------- 进入 Step 3（跨模块姿态微调） ----------
 const enterFineTuningForArm = (targetModuleId?: number, targetUnitId?: number) => {
   closeStep2Socket();
+  if (!activeSessionId.value || !sessionBindings.value.length) {
+    ElMessage.warning('请先完成机械臂绑定后再进入微调');
+    return;
+  }
   const primary = (targetModuleId
     ? sessionBindings.value.find((b) => Number(b.module_id) === Number(targetModuleId))
     : null) || sessionBindings.value[0];
@@ -1076,18 +1086,34 @@ const adoptHeldSession = async (targetStep: 1 | 2) => {
 
 const handleResumeSessionDirect = async () => {
   const s = heldSession.value;
-  if (!s) return;
-  router.push({
-    name: 'FineTuningPage',
-    query: {
-      module_id: s.module_id,
-      ...(s.device_id !== null ? { device_id: s.device_id } : {}),
-      ...(s.x !== null ? { x: s.x } : {}),
-      ...(s.y !== null ? { y: s.y } : {}),
-      session: s.id,
-      from_workbench: '1',
-    },
-  });
+  if (!s || !sessionStore.enabled) return;
+  sessionBusy.value = true;
+  try {
+    const res = await resumeControlSession(s.id, sessionStore.ttlSeconds);
+    if (!res?.data?.valid || !res.data.session) {
+      const reasonText = SESSION_REASON_LABELS[res?.data?.reason || ''] || '已失效';
+      ElMessage.warning(`上次会话不可续接（${reasonText}），请重新逐台绑定机械臂`);
+      heldSession.value = null;
+      return;
+    }
+    const validSession = res.data.session;
+    router.push({
+      name: 'FineTuningPage',
+      query: {
+        module_id: validSession.module_id,
+        ...(validSession.device_id !== null ? { device_id: validSession.device_id } : {}),
+        ...(validSession.x !== null ? { x: validSession.x } : {}),
+        ...(validSession.y !== null ? { y: validSession.y } : {}),
+        session: validSession.id,
+        from_workbench: '1',
+      },
+    });
+  } catch {
+    ElMessage.error('校验上次会话失败，请重新逐台绑定机械臂');
+    heldSession.value = null;
+  } finally {
+    sessionBusy.value = false;
+  }
 };
 
 const handleCloseSession = async () => {
@@ -1127,19 +1153,47 @@ watch(activeStep, (step) => {
   if (step !== 2) closeStep2Socket();
 });
 
+const handleConnectionChanged = (event?: Event) => {
+  const detail = (event as CustomEvent<ConnectionSettings> | undefined)?.detail;
+  if (detail) {
+    connectionRevision.value = detail.revision ?? null;
+    drawingMode.value = (detail.drawing_mode as any) || 'real';
+  } else {
+    void getConnectionSettings()
+      .then((res) => {
+        connectionRevision.value = res?.data?.revision ?? null;
+        drawingMode.value = (res?.data?.drawing_mode as any) || 'real';
+      })
+      .catch(() => {});
+  }
+  closeStep2Socket();
+  sessionStore.clearSnapshot();
+  heldSession.value = null;
+  activeSessionId.value = null;
+  sessionAdopted.value = false;
+  sessionBindings.value = [];
+  drawingDispatched.value = false;
+  pointCloudViews.value = [];
+  activeStep.value = 1;
+};
+
 const loadInitialData = async () => {
   try {
+    const hasExplicitSession = typeof route.query.session === 'string' && route.query.session.trim().length > 0;
+    const shouldQueryHeldSession = sessionStore.enabled || hasExplicitSession;
     const [devRes, segRes, connRes, sessRes] = await Promise.all([
       getDeviceListApi().catch(() => []),
       getModuleSegMap().catch(() => ({ data: { mapping: {} } })),
       getConnectionSettings().catch(() => ({ data: { revision: 0, drawing_mode: 'real' } })),
-      getControlSession(sessionStore.ttlSeconds).catch(() => ({ data: { session: null } })),
+      shouldQueryHeldSession
+        ? getControlSession(sessionStore.ttlSeconds).catch(() => ({ data: { session: null } }))
+        : Promise.resolve({ data: { session: null } }),
     ]);
     deviceList.value = unwrapList(devRes);
     segMap.value = segRes?.data?.mapping || {};
     connectionRevision.value = connRes?.data?.revision ?? null;
     drawingMode.value = (connRes?.data?.drawing_mode as any) || 'real';
-    heldSession.value = sessRes?.data?.session ?? null;
+    heldSession.value = shouldQueryHeldSession ? (sessRes?.data?.session ?? null) : null;
 
     // 默认聚焦到第一个已登记模块
     const firstDev = deviceList.value[0];
@@ -1158,7 +1212,7 @@ const loadInitialData = async () => {
 
     // 若从微调页点步骤条返回（?step=1|2&session=...），自动载入该会话
     const qStep = route.query.step === '2' ? 2 : 1;
-    if (typeof route.query.session === 'string' && heldSession.value?.id === route.query.session) {
+    if (hasExplicitSession && heldSession.value?.id === route.query.session) {
       await adoptHeldSession(qStep);
     }
   } catch {
@@ -1167,10 +1221,12 @@ const loadInitialData = async () => {
 };
 
 onMounted(() => {
+  window.addEventListener?.('ros-connection-changed', handleConnectionChanged);
   void loadInitialData();
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener?.('ros-connection-changed', handleConnectionChanged);
   clearBindingTimer();
   closeStep2Socket();
 });

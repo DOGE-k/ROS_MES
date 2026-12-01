@@ -13,7 +13,7 @@ from app.schemas import finetuning as finetuning_schemas
 from app.ros import get_ros_dispatcher
 from app.ros.base import RosDispatchError, RosbridgeError
 from app.ros.can_status import can_status_updates
-from app.ros.control_session import session_manager
+from app.ros.control_session import format_bindings, session_manager
 from app.ros.rosbridge import build_fine_tuning_publish_payload, resolve_arm_from_unit_id, resolve_module_seg
 from app.ros.finetuning_batch import batch_manager
 from app.ros.stop_holds import BLOCK_MESSAGE, axis_numbers_for_arm, stop_holds, validate_target
@@ -71,6 +71,14 @@ def resume_control_session(
     dispatcher = get_ros_dispatcher()
     result = session_manager.resume(
         db, session_id, ttl_seconds=ttl_seconds, current_revision=dispatcher.revision)
+    if result["valid"]:
+        logger.info("🔁 会话续接成功 | 操作员=%s | session=%s | 绑定=%s | revision=%s | ttl=%s",
+                    current_user.Username, session_id,
+                    format_bindings((result.get("session") or {}).get("bindings", [])),
+                    dispatcher.revision, ttl_seconds)
+    else:
+        logger.warning("⚠️ 会话续接失败 | 操作员=%s | session=%s | valid=False | reason=%s | revision=%s",
+                       current_user.Username, session_id, result.get("reason"), dispatcher.revision)
     return {
         "code": 200,
         "message": "会话有效，可续接（未重新握手）" if result["valid"] else f"会话不可续接：{result['reason']}",
@@ -87,7 +95,13 @@ def close_control_session(
     """结束会话记录：只清除 MES 续接依据，不解绑设备、不发送任何指令。"""
     record = session_manager.close(db, session_id)
     if record is None:
+        logger.warning("⚠️ 结束会话失败 | 操作员=%s | session=%s | reason=missing",
+                       current_user.Username, session_id)
         raise HTTPException(404, "会话记录不存在")
+    logger.info("🛑 主动结束会话 | 操作员=%s | session=%s | 绑定=%s | revision=%s",
+                current_user.Username, session_id,
+                format_bindings(record.get("bindings", [])),
+                getattr(get_ros_dispatcher(), "revision", None))
     return {"code": 200, "message": "已结束会话记录；未向设备发送指令", "data": record}
 
 
@@ -286,6 +300,9 @@ async def create_finetuning_batch(
 ):
     dispatcher = get_ros_dispatcher()
     if record.connection_revision is not None and record.connection_revision != dispatcher.revision:
+        logger.warning("🚫 批次下发被拦截 | 操作员=%s | 模块=%s unit=%s | 原因=连接配置已更改(请求revision=%s, 当前=%s)",
+                       current_user.Username, record.module_id, record.unit_id,
+                       record.connection_revision, dispatcher.revision)
         raise HTTPException(409, "连接配置已更改，请重新确认机械臂后提交")
     with runtime_settings.operation(dispatcher.revision):
         result = await batch_manager.start(record, dispatcher.client, current_user.User_ID)

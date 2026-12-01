@@ -2,6 +2,7 @@
 
 import json
 import logging
+import time
 from contextlib import nullcontext
 from threading import Lock
 
@@ -10,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.core.config import settings
+from app.core.logging_setup import current_operator_name
 from app.db import models
 from app.db.database import get_db
 from app.ros import get_ros_dispatcher
@@ -148,6 +150,8 @@ def lock_and_dispatch_module(payload: dict = Body(...), db: Session = Depends(ge
 
     # ROS1 只处理一个进行中的握手，新请求会取消旧握手，不能并行下发。
     if not _handshake_lock.acquire(blocking=False):
+        logger.warning("⚠️ 机械臂绑定被拦截（并发握手冲突） | 操作员=%s | 模块=%s SEG=%s | 臂=%s(unit=%s)",
+                       current_operator_name(), module_id, seg, arms, unit_ids)
         raise HTTPException(409, "已有机械臂正在确认，请等待完成后重试")
     try:
         with dispatcher.operation() if hasattr(dispatcher, "operation") else nullcontext():
@@ -157,15 +161,21 @@ def lock_and_dispatch_module(payload: dict = Body(...), db: Session = Depends(ge
 
 
 def _confirm_and_register(db, dispatcher, dispatch_payload, seg, arms, session_id):
+    started = time.perf_counter()
+    operator = current_operator_name()
     module_id = dispatch_payload["module_id"]
     unit_ids = dispatch_payload["unit_ids"]
     revision = getattr(dispatcher, "revision", None)
     if session_id is not None:
         record = session_manager.read(db, session_id, current_revision=revision) if isinstance(db, Session) else None
         if record is None:
+            logger.warning("⚠️ 机械臂绑定被拦截（会话已失效） | 操作员=%s | 模块=%s SEG=%s | 臂=%s(unit=%s) | session=%s | revision=%s",
+                           operator, module_id, seg, arms, unit_ids, session_id, revision)
             raise HTTPException(409, "会话已失效或不存在，请重新确认机械臂")
         for binding in record["bindings"]:
             if (binding["seg"] == seg) != (binding["module_id"] == module_id):
+                logger.warning("⚠️ 机械臂绑定被拦截（SEG 映射冲突） | 操作员=%s | 模块=%s SEG=%s | 臂=%s(unit=%s) | session=%s",
+                               operator, module_id, seg, arms, unit_ids, session_id)
                 raise HTTPException(409, "模块与本次会话内已绑定的 SEG 冲突，请检查映射配置")
 
     target = {name: dispatch_payload[name] for name in ("module_id", "device_id", "x", "y")}
@@ -191,11 +201,18 @@ def _confirm_and_register(db, dispatcher, dispatch_payload, seg, arms, session_i
                 "dispatch": dispatch_result,
             })
         except RosbridgeError as exc:
+            elapsed_ms = (time.perf_counter() - started) * 1000
             confirmed_ids = [item["unit_id"] for item in confirmations]
             recorded = {}
             if session_id is not None and confirmed_ids:
                 recorded = _register_session(db, session_id=session_id, seg=seg,
                                              unit_ids=confirmed_ids, dispatcher=dispatcher, **target)
+            logger.warning(
+                "❌ 机械臂绑定失败 | 操作员=%s | 模块=%s SEG=%s | 失败臂=%s(unit=%s) | 已确认=%s 待确认=%s | session=%s | 耗时=%.0fms | 原因=%s%s",
+                operator, module_id, seg, arm, unit_id, confirmed_ids, unit_ids[index:],
+                session_id or "-", elapsed_ms, exc,
+                f" | session_error={recorded.get('session_error')}" if recorded.get("session_error") else "",
+            )
             raise HTTPException(
                 status_code=502,
                 detail={
@@ -209,13 +226,22 @@ def _confirm_and_register(db, dispatcher, dispatch_payload, seg, arms, session_i
                 },
             ) from exc
 
+    session_info = _register_session(db, session_id=session_id, seg=seg, unit_ids=unit_ids,
+                                     dispatcher=dispatcher, **target)
+    elapsed_ms = (time.perf_counter() - started) * 1000
+    session_err = session_info.get("session_error")
+    log_fn = logger.warning if session_err and session_err != "no_db" else logger.info
+    log_fn(
+        "🔗 机械臂绑定完成 | 操作员=%s | 模块=%s SEG=%s | 臂=%s(unit=%s) | session=%s→%s | revision=%s | 耗时=%.0fms%s",
+        operator, module_id, seg, arms, unit_ids,
+        session_id or "新建", session_info.get("session_id") or "-", revision, elapsed_ms,
+        f" | session_error={session_err}" if session_err else "",
+    )
     return {
         "code": 200,
         "message": "module locked and confirmation command dispatched",
         "data": {**dispatch_payload, "seg": seg, "confirmations": confirmations,
-                 "connection_revision": revision,
-                 **_register_session(db, session_id=session_id, seg=seg, unit_ids=unit_ids,
-                                     dispatcher=dispatcher, **target)},
+                 "connection_revision": revision, **session_info},
         "dispatch": {
             "action": "module_confirm",
             "confirmed": True,

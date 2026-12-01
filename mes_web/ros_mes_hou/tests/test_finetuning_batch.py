@@ -902,6 +902,36 @@ class FineTuningBatchTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["steps"][0]["run_observed"])
         self.assertNotIn("到位+正常停止事件", result["message"])
 
+    def test_sqlite_file_engine_uses_null_pool(self):
+        from sqlalchemy.pool import NullPool
+        from app.core.config import settings
+        from app.db.database import engine
+
+        if settings.DATABASE_URL.startswith("sqlite") and ":memory:" not in settings.DATABASE_URL:
+            self.assertIsInstance(engine.pool, NullPool)
+
+    def test_check_raises_halt_when_batch_row_missing(self):
+        from app.ros.finetuning_batch import Halt
+
+        with self.assertRaises(Halt) as ctx:
+            self.manager._check("missing-batch-id", 0)
+        self.assertIn("执行批次记录不存在", str(ctx.exception))
+        # _save 遇到缺失记录应安全跳过，不再抛出 NoneType.progress_json
+        self.manager._save("missing-batch-id", "blocked", "test", [], unlock=True)
+
+    async def test_unexpected_exception_in_execute_is_formatted_in_chinese(self):
+        client = FakeClient(complete=True)
+
+        async def broken_publish(*args, **kwargs):
+            raise RuntimeError("boom")
+
+        client.publish = broken_publish
+        job, task = await self.start(client, adjustments=[{"parameter_name": "rotation", "position": 5}])
+        await asyncio.wait_for(task, 2)
+        result = self.manager.get(job["id"])
+        self.assertEqual("uncertain", result["status"])
+        self.assertIn("后端执行异常（RuntimeError：boom），请查看后端日志", result["message"])
+
 
 if __name__ == '__main__':
     unittest.main()

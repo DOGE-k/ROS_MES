@@ -166,7 +166,10 @@ test('over-limit cmd_ack opens centered ElMessageBox.alert with axis name and up
   t.after(() => scope.stop());
   const page = scope.run(() => evaluate(descriptor.scriptSetup.content, {
     vue: { ...vue, onMounted: (cb) => mounted.push(cb), onBeforeUnmount() {} },
-    'vue-router': { useRoute: () => ({ query: { module_id: '17', device_id: '17', x: '1', y: '1' } }), useRouter: () => ({ push() {} }) },
+    'vue-router': {
+      useRoute: () => ({ query: { module_id: '17', device_id: '17', x: '1', y: '1', session: 's1', from_workbench: '1' } }),
+      useRouter: () => ({ push() {}, replace() {} }),
+    },
     'element-plus': {
       ElMessageBox: {
         confirm: async () => {},
@@ -197,7 +200,18 @@ test('over-limit cmd_ack opens centered ElMessageBox.alert with axis name and up
     '@/api/session': {
       SESSION_REASON_LABELS: {},
       getControlSession: async () => ({ data: { session: null } }),
-      resumeControlSession: async () => ({ data: { valid: false, session: null } }),
+      resumeControlSession: async () => ({
+        data: {
+          valid: true,
+          reason: null,
+          session: {
+            id: 's1', module_id: 17, device_id: 17, x: 1, y: 1, seg: 0, unit_ids: [32],
+            bindings: [{ module_id: 17, device_id: 17, x: 1, y: 1, seg: 0, unit_ids: [32] }],
+            connection_revision: 0, creator_id: 1, created_at: null, last_active_at: null,
+            expires_at: null, invalidated_at: null, invalid_reason: null,
+          },
+        },
+      }),
       closeControlSession: async () => ({ data: {} }),
     },
     '@/api/localStop': {
@@ -220,8 +234,6 @@ test('over-limit cmd_ack opens centered ElMessageBox.alert with axis name and up
   }, 'Object.assign(module.exports, { draftInitConfig, confirmInitConfig, applyFeedback, ackEvents, deviceFaults, batchState, stepProgressInfo });'));
 
   await mounted[0]();
-  page.draftInitConfig.unitRowIds = [1];
-  await page.confirmInitConfig();
 
   // 超位（result=3, detail=1 上限）弹出居中弹窗
   page.applyFeedback({
@@ -256,4 +268,80 @@ test('over-limit cmd_ack opens centered ElMessageBox.alert with axis name and up
   assert.equal(info.percent, 50);
   assert.match(info.summary, /10\.00 \/ 15\.00mm/);
   assert.match(info.elapsedText, /已耗时/);
+});
+
+test('workbench hides held session when session hold is off and validates session before direct resume when enabled', async (t) => {
+  const { descriptor } = parse(read('../src/components/Main/ModulePage/ModuleManagement.vue'));
+
+  const runWorkbench = async ({ sessionHoldEnabled, resumeResult }) => {
+    const container = pinia.createPinia();
+    pinia.setActivePinia(container);
+    const warnings = [];
+    const navigations = [];
+    const mounted = [];
+    let sessionReads = 0;
+    let resumeCalls = 0;
+    const held = {
+      id: 'sess-old', module_id: 17, device_id: 17, x: 1, y: 1, seg: 0, unit_ids: [32],
+      bindings: [{ module_id: 17, device_id: 17, x: 1, y: 1, seg: 0, unit_ids: [32] }],
+      connection_revision: 1, creator_id: 1, created_at: null, last_active_at: null,
+      expires_at: null, invalidated_at: null, invalid_reason: null,
+    };
+    const localMap = new Map(sessionHoldEnabled ? [['mes.finetuning.session.settings', JSON.stringify({ enabled: true, ttlMinutes: 30 })]] : []);
+    const sessionModule = evaluate(read('../src/stores/fineTuningSession.ts'), { vue, pinia }, {
+      localStorage: { getItem: (k) => (localMap.has(k) ? localMap.get(k) : null), setItem: (k, v) => localMap.set(k, v), removeItem: (k) => localMap.delete(k) },
+      sessionStorage: { getItem: () => null, setItem() {}, removeItem() {}, length: 0, key: () => null },
+    });
+    const debugModule = evaluate(read('../src/stores/debugSettings.ts'), { vue, pinia });
+    const scope = vue.effectScope();
+    t.after(() => scope.stop());
+    const page = scope.run(() => evaluate(descriptor.scriptSetup.content, {
+      vue: { ...vue, onMounted: (cb) => mounted.push(cb), onBeforeUnmount() {} },
+      'vue-router': { useRoute: () => ({ query: {} }), useRouter: () => ({ push: (to) => navigations.push(to) }) },
+      'element-plus': { ElMessageBox: { confirm: async () => {} }, ElMessage: { success() {}, info() {}, warning: (m) => warnings.push(m), error() {} } },
+      '@/api/rosApi': {
+        getDeviceListApi: async () => [{ Device_ID: 17, DeviceAddress: '17' }],
+        getModuleSegMap: async () => ({ data: { mapping: { '17': 0 } } }),
+        getUnitsByDeviceApi: async () => ({ data: [{ id: 1, Unit_ID: 32 }] }),
+        createModule: async () => ({ code: 200, data: {} }),
+        getFineTuningDrawingOptions: async () => ({ data: [] }),
+        sendCoordination: async () => ({ code: 200 }),
+      },
+      '@/api/connectionSettings': { getConnectionSettings: async () => ({ data: { revision: 1, drawing_mode: 'skip' } }) },
+      '@/api/deviceEncoding': evaluate(read('../src/api/deviceEncoding.ts'), {}),
+      '@/api/drawingBaseline': evaluate(read('../src/api/drawingBaseline.ts'), {}),
+      '@/api/session': {
+        SESSION_REASON_LABELS: { connection_changed: '连接设置已变更', expired: '已超过保持时长' },
+        getControlSession: async () => { sessionReads += 1; return { data: { session: held } }; },
+        resumeControlSession: async () => { resumeCalls += 1; return { data: resumeResult }; },
+        closeControlSession: async () => ({ data: {} }),
+      },
+      '@/stores/debugSettings': debugModule,
+      '@/stores/fineTuningSession': sessionModule,
+    }, {
+      window: { location: { protocol: 'http:', host: 'localhost' }, addEventListener() {}, removeEventListener() {} },
+      performance: { now: () => 1000 },
+      setInterval: () => 1, clearInterval() {},
+      console: { warn() {}, error() {}, log() {} },
+    }, 'Object.assign(module.exports, { heldSession, handleResumeSessionDirect, loadInitialData });'));
+    await page.loadInitialData();
+    return { page, warnings, navigations, getCounts: () => ({ sessionReads, resumeCalls }) };
+  };
+
+  // 会话保持关闭：绝不拉取旧会话，也不允许直接进微调
+  const off = await runWorkbench({ sessionHoldEnabled: false, resumeResult: { valid: false, reason: 'expired', session: null } });
+  assert.equal(off.getCounts().sessionReads, 0);
+  assert.equal(off.page.heldSession.value, null);
+  await off.page.handleResumeSessionDirect();
+  assert.equal(off.navigations.length, 0);
+
+  // 会话保持开启但旧会话已失效：先校验后拦截，不跳转微调页
+  const stale = await runWorkbench({ sessionHoldEnabled: true, resumeResult: { valid: false, reason: 'connection_changed', session: null } });
+  assert.equal(stale.getCounts().sessionReads, 1);
+  assert.ok(stale.page.heldSession.value);
+  await stale.page.handleResumeSessionDirect();
+  assert.equal(stale.getCounts().resumeCalls, 1);
+  assert.equal(stale.navigations.length, 0);
+  assert.equal(stale.page.heldSession.value, null);
+  assert.ok(stale.warnings.some((w) => w.includes('连接设置已变更')));
 });

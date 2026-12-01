@@ -34,6 +34,14 @@ router.beforeEach((to) => {
     return "/HardWorkPage";
   }
 
+  // 三步工作台准入拦截：未携带有效绑定会话 ID 不允许直接访问微调页
+  if (to.name === "FineTuningPage" || to.path.toLowerCase() === "/finetuningpage") {
+    const sessionId = typeof to.query.session === "string" ? to.query.session.trim() : "";
+    if (!sessionId) {
+      return "/ModuleManagement";
+    }
+  }
+
   return true;
 });
 

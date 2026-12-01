@@ -58,6 +58,17 @@ service.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
+const NETWORK_ERROR_DEDUPE_MS = 3000;
+const lastNetworkErrorAt = new Map<string, number>();
+
+const showDedupedError = (text: string) => {
+  const now = Date.now();
+  const previous = lastNetworkErrorAt.get(text) ?? 0;
+  if (now - previous < NETWORK_ERROR_DEDUPE_MS) return;
+  lastNetworkErrorAt.set(text, now);
+  ElMessage.error(text);
+};
+
 service.interceptors.response.use(
   (res) => res.data,
   (error) => {
@@ -66,6 +77,9 @@ service.interceptors.response.use(
     const message = error.response?.data?.message;
     const method = (error.config?.method || "GET").toUpperCase();
     const url = error.config?.url || "unknown";
+    const isTimeout =
+      error.code === "ECONNABORTED" ||
+      (typeof error.message === "string" && /timeout/i.test(error.message));
     if (status === 401) {
       localStorage.removeItem("token");
       localStorage.removeItem("account");
@@ -76,8 +90,10 @@ service.interceptors.response.use(
       ElMessage.error(detail || message);
     } else if (status) {
       ElMessage.error(`请求失败：${method} ${url} 返回 ${status}`);
+    } else if (isTimeout) {
+      showDedupedError("请求超时，后端响应较慢，请稍候或检查连接");
     } else {
-      ElMessage.error("请求失败，请检查 API 服务是否启动");
+      showDedupedError("请求失败，请检查 API 服务是否启动");
     }
 
     console.error("[API Error]", {

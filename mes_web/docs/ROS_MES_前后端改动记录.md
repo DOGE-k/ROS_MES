@@ -11,6 +11,71 @@
 
 ---
 
+## 2026-12-01（ROS1 后端业务日志完整度增强：取消路径截断 + 补齐绑定/会话/图纸/校零/批次拦截日志，已完成）
+
+- **背景**：现场联调反馈终端与 `logs/backend.log` 路径截断（超过 34 字符被截成 `…`）看不全批次/会话 UUID 及参数，且逐台绑定、会话续接、图纸下发、保存校零及批次拦截缺少结构化业务日志。本次仅改 ROS1 后端（不改数据库字段，已全量登记进 ROS2 移植清单）。
+- **1. 请求行取消路径截断 & 操作员上下文（`app/core/logging_setup.py`、`app/core/request_log.py`、`app/api/deps.py`）**：
+  - `RouterFormatter._format_request` 取消 34 字符截断，完整保留长路径 UUID 与 query 参数（短路径仍保持 35 列对齐）；
+  - `RequestLogMiddleware` 解析 `Authorization` 头中的用户名写入 `ContextVar`（不打印任何 Token/凭据），供免鉴权接口也能记录操作员；高频轮询 `QUIET_PREFIXES` 保持默认 `DEBUG` 静音（`LOG_POLLING=1` 仍可临时开启）。
+- **2. 补齐关键业务动作日志**：
+  - **逐台绑定**（`app/api/endpoints/module.py`）：`POST /api/module/` 记录操作员、`module_id`/`seg`/`arm`/`unit_id`、新旧 `session_id`、耗时、失败原因、`session_error` 及并发/冲突拦截；
+  - **会话生命周期**（`app/ros/control_session.py`、`app/api/endpoints/control.py`）：会话创建、追加绑定、被取代、批量失效、主动结束、续接成功/失败均输出完整 `session_id`、绑定清单、`valid`/`reason` 与 `connection_revision`；
+  - **作业级图纸下发**（`app/api/endpoints/coordination.py`）：`POST /api/coordination/send` 记录操作员、`session_id`、图纸来源/编号/路径、下发模式（real/mock）、目标模块与臂清单、耗时及失败/超时原因；
+  - **保存配置 / 人工校零**（`app/api/endpoints/finetuning.py`）：`POST /api/finetuning/config` 记录操作员、模块/臂号、是否校零、三轴保存值、备注摘要及校零失败原因；
+  - **微调批次拦截**（`app/ros/finetuning_batch.py`、`app/api/endpoints/control.py`）：`assert_available()`、`start()` 与 `create_finetuning_batch` 被急停/局部停/目标占用/版本变更/参数错误拦截时均输出明确 `WARNING` 原因。
+- **验证**：
+  - 新增 `tests/test_logging_completeness.py`（4/4），连同 `test_control_session`（11/11）、`test_coordination_payload`（4/4）、`test_local_stop`（20/20）、`test_module_confirm_dispatch`（8/8）、`test_finetuning_batch`（50/50）、`test_runtime_settings`（42/42）共 **139/139** 项全部通过（离线单测验证）。
+
+---
+
+## 2026-12-01（ROS1 机械臂运动期防后端事件循环阻塞：SQLite WAL + 批次异步落库/检查节流 + 前端超时去重，已完成）
+
+- **背景**：真机运行微调批次（~60 帧/秒反馈）期间，`_execute()` 在 uvicorn 主事件循环内每帧同步查 SQLite `_check()` 且每秒同步写 `_save()`，与 ROS 节点共用 `ros_database.db` 产生锁竞争，导致所有 HTTP 轮询卡顿 4～16s 触发 Axios 15s 超时并连弹 4 条「请求失败，请检查 API 服务是否启动」。本次仅改 ROS1（不改数据库表结构，已全量登记进 ROS2 移植清单）。
+- **1. `mes_web/ros_mes_hou/app/db/database.py`**：
+  - 文件型 SQLite 连接事件监听自动执行 `PRAGMA busy_timeout=30000`、`PRAGMA journal_mode=WAL`、`PRAGMA synchronous=NORMAL`，减少读写互锁。
+- **2. `mes_web/ros_mes_hou/app/ros/finetuning_batch.py`**：
+  - `BatchManager` 增加进程内 `_state_epoch` 代次标记（`set_safety` / `hold_target` / `clear_safety` / `interrupt` 时递增），`_execute()` 内 `check_state()` 在状态未变更时按 `0.25s` 节流，变更时零延迟立即查库；
+  - 将 `_execute()` 内全部 SQLite 读写（`get` / `safety` / `_check` / `_save` / `_insert_step_record` / `_record_outcome`）移入 `asyncio.to_thread` 线程池，避免阻塞 uvicorn 主事件循环。
+- **3. `mes_web/ros_mes_front/src/utils/request.ts`**：
+  - 区分 Axios 超时（`ECONNABORTED` / `timeout` → 提示「请求超时，后端响应较慢，请稍候或检查连接」）与服务未启动，并对 3 秒内相同网络报错做去重防刷屏。
+- **验证**：
+  - 后端：`test_finetuning_batch.py` **50/50**、`test_runtime_settings.py` **42/42** 通过；
+  - 前端：`npm run test:finetuning` **176/176** 通过、`npm run build` 类型检查与生产构建通过（离线单测验证，待真实 ROS 现场复测）。
+
+---
+
+## 2026-12-01（ROS1 后端防呆加固：SQLite `NullPool` 防连接池 inode 分裂 + 批次执行空记录保护与异常堆栈落盘，已完成）
+
+- **背景**：现场日志 `backend.log` 定位到后端运行期间 `ros_database.db` 被替换/重建时，SQLAlchemy 默认连接池同时持有指向旧/新 inode 的句柄，导致 `POST /api/control/session/.../resume` 报 `Could not refresh instance`、`GET /api/control/finetuning/batches/...` 在 200/404 之间反复闪烁，以及 `_check()` 查到 `None` 触发 `'NoneType' object has no attribute 'request_json'` 并原样暴露到页面。本次仅改 ROS1 后端（不改数据库表结构，不直接改 ROS2 代码，已写入 ROS2 移植清单）。
+- **1. `mes_web/ros_mes_hou/app/db/database.py`**：
+  - 对文件型 SQLite（`sqlite://...` 且非 `:memory:`）启用 `poolclass=NullPool`，每次会话结束即释放底层文件句柄，避免外部替换 `.db` 文件后新旧 inode 混用。
+- **2. `mes_web/ros_mes_hou/app/ros/finetuning_batch.py`**：
+  - `_check()` 增加 `row is None` 保护，改为抛出明确的中文 `Halt` 提示，不再触发 `snapshot(None)` 的 `AttributeError`；
+  - `_save()` 增加 `row is None` 保护，记录错误日志后安全跳过；
+  - `_execute()` 的异常兜底分支区分 `Halt`/`CancelledError` 与未预期 Python 异常：未预期异常调用 `logger.exception()` 落盘完整堆栈，并向前端返回可读中文提示（`后端执行异常（<类型>：<详情>），请查看后端日志`），同时保护 `self.get(batch_id)` 不因记录缺失二次崩溃。
+- **验证**：
+  - `test_finetuning_batch.py` **50/50**（含新增 `NullPool`、缺失记录保护与未预期异常格式化 3 项回归用例）、`test_control_session.py` **11/11**、`test_local_stop.py` **20/20**、`test_runtime_settings.py` **42/42**、`test_db_schema_doc_in_sync.py` **3/3** 全部通过（离线单测验证，待真实 ROS 环境复测）。
+
+---
+
+## 2026-12-01（ROS1 三步工作台绑定准入收紧、会话恢复防静默吞错与彻底收口旧版 0/5 弹窗，已完成）
+
+- **背景**：真实 ROS 模式下测试三步工作台（`01 逐台绑定 → 02 下发图纸 → 03 姿态微调`）时发现两处缺陷：① 未绑定机械臂仍可经旧会话横幅/直达地址进入 `/FineTuningPage`；② 带着 `session` 和 `from_workbench=1` 进入微调页恢复会话失败时，异常被 `catch` 静默吞掉且落入旧版「确认调试机械臂（0/5）」弹窗，顶部缺失 `SEG` 标签。本次仅改 ROS1 前端（不涉及数据库字段与 ROS2 代码）。
+- **1. `mes_web/ros_mes_front/src/components/Main/ModulePage/ModuleManagement.vue`**：
+  - 尊重「微调会话保持」开关：`loadInitialData()` 仅在 `sessionStore.enabled` 开启（或从微调页带 `?step=1|2&session=...` 返回）时拉取旧 `heldSession`，关闭时不显示 `SESSION HELD` 横幅，强制从 `01 逐台绑定` 重新绑定；
+  - `handleResumeSessionDirect()` 跳转前先调用 `POST /api/control/session/{id}/resume` 校验，失效则清空横幅并提示具体中文原因；
+  - 监听 `ros-connection-changed` 事件，连接/模式变更时自动清理旧会话与绑定态；
+  - 步骤条 `03 姿态微调` 不再被旧 `heldSession` 放行，须有 `activeSessionId` 与本轮已绑臂；`handleBindSingleArm()` 若缺少 `session_id` 或返回 `session_error` 直接报错不假装绑定。
+- **2. `mes_web/ros_mes_front/src/router/index.ts`**：
+  - 新增 `/FineTuningPage` 路由守卫，未携带有效 `query.session` 直接重定向回 `/ModuleManagement`。
+- **3. `mes_web/ros_mes_front/src/components/Main/ModulePage/FineTuningPage.vue`**：
+  - 彻底移除旧版 `dialogMode === 'initial'` 的 `参与机械臂（0/5）` 握手弹窗，弹窗仅保留作业级「重新下发图纸」；`openConfiguration()` 与无有效会话/恢复失败分支统一提示原因并重定向回 `/ModuleManagement`（仅保留进行中/待核实批次恢复通道）；
+  - `tryResumeSession()` 补齐并发连接变更代次保护，移除静默 `catch {}`，记录错误并明确提示失效/失败原因；`restoreSessionContext()` 按 `expectedModuleId` 精准定位跨模块 `bindings`、校验有效 `seg`（防 `null` 误转 `0`），并在跳过图纸模式下也支持按 `unit_id` 聚焦目标机械臂。
+- **验证**：
+  - `npm run test:finetuning` **176/176** 通过（含更新后的三步工作台单测与新增工作台准入/失效拦截回归用例）、`npm run test:drawing` **12/12** 通过、`npm run build` 类型检查与生产构建通过（离线/模拟验证，待真实 ROS 现场复测）。
+
+---
+
 ## 2026-11-30（ROS1 四项联动改造 + 全站 UI 精修：全局 CAN 顶栏/弹窗、超位弹窗、三步跨模块工作台、自适应看门狗，已完成）
 
 - **背景**：围绕现场联调暴露的 4 个痛点完成前后端协同改造（后端由后端 AI 落地于 `mes_web/ros_mes_hou/`，前端与 UI 精修落地于 `mes_web/ros_mes_front/`；底层保持现网 ROS1 协议不变，未改 ROS 端与 `mes_web_ros2/` 代码）。

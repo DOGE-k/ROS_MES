@@ -4,10 +4,9 @@
 
 **维护规则**
 
-1. 在 ROS1 线提交涉及**功能、字段、接口、页面行为**的改动后，立即在本清单加一行。
-2. 纯文档、纯注释、纯格式改动不登记。
-3. 移植完成后，把状态改为 `✅` 并填完成日期，不要删除该行——留作历史。
-4. 每行必须写清 **ROS1 的提交号**，方便直接 `git show` 查看原始改动。
+1. **全量登记（硬约束）**：在 ROS1 线（`mes_web/`）做的**任何改动——不论是功能新增、字段/接口/页面行为变更，还是缺陷修复、防呆加固、配置/脚本/工程优化等非功能改动**——均须立即在本清单加一行，交由 ROS2 侧跟进移植。
+2. 移植完成后，把状态改为 `✅` 并填完成日期，不要删除该行——留作历史。
+3. 每行必须写清 **ROS1 的提交号**（工作区未提交时先标「工作区未提交」，提交后补齐），方便直接 `git show` 查看原始改动。
 
 **状态图例**
 
@@ -30,6 +29,10 @@
 | ⬜ | 2026-11-30 | 跨模块逐台绑定、作业级图纸下发与三步式联调微调工作台 | `mes_web/ros_mes_hou/app/api/endpoints/module.py`、`coordination.py`、`control_session.py`、`models.py`；`mes_web/ros_mes_front/src/components/Main/ModulePage/ModuleManagement.vue`、`FineTuningPage.vue` | 工作区未提交；注意 ROS2 线 `ROS_MODULE_SEG_MAP` 为 `{}`（模块号即 SEG），移植时无需照搬 ROS1 的业务号→SEG 静态表；`control_sessions.bindings_json` 需与 V2 数据库评审对齐 |
 | ⬜ | 2026-11-30 | 按轴自适应进展看门狗（旋转/摆动 6/8/30s、伸缩 10/12/120s）与前端实时进度条 | `mes_web/ros_mes_hou/app/ros/finetuning_batch.py`；`mes_web/ros_mes_front/src/components/Main/ModulePage/FineTuningPage.vue` | 工作区未提交；与 ROS 版本无关，可直接按 ROS1 逻辑移植 |
 | ⬜ | 2026-11-30 | 全站 UI 精修（仪表盘 3×2 + ECharts、设备树徽章、任务/工作流/用户/个人中心统一排版） | `mes_web/ros_mes_front/src/style.css`、`DashboardPage.vue`、`HardWorkPage.vue`、`TaskManage.vue`、`WorkflowManage.vue`、`UserManagement.vue`、`Profile.vue` | 工作区未提交；纯前端视觉与布局升级，可直接移植 |
+| ⬜ | 2026-12-01 | 三步工作台绑定准入收紧、会话恢复显式报错与彻底收口微调页旧版 0/5 弹窗 | `mes_web/ros_mes_front/src/components/Main/ModulePage/ModuleManagement.vue`、`FineTuningPage.vue`、`src/router/index.ts` | 工作区未提交；移植三步工作台时一并合入：关闭会话保持不显示旧会话横幅、「直接进入微调」先 `/resume` 校验、路由守卫拦截无 `session` 直达、微调页恢复失败显式提示并重定向回 `/ModuleManagement` |
+| ⬜ | 2026-12-01 | 后端 SQLite `NullPool` 防连接池 inode 分裂 + 微调批次空记录保护与未预期异常堆栈落盘 | `mes_web/ros_mes_hou/app/db/database.py`、`app/ros/finetuning_batch.py`、`tests/test_finetuning_batch.py` | 工作区未提交；与 ROS 版本无关，可直接移植：① 文件型 SQLite（非 `:memory:`）改用 `NullPool`，避免后端运行中替换 `.db` 导致新旧 inode 混用（200/404 闪烁、`Could not refresh`/`ObjectDeletedError`）；② `_check()` 与 `_save()` 补 `row is None` 保护，`_execute()` 对非 `Halt` 异常打完整 `logger.exception` 堆栈并输出中文提示 |
+| ⬜ | 2026-12-01 | 机械臂运动期防后端事件循环阻塞（SQLite WAL + 批次异步落库与检查节流）+ 前端超时提示区分与去重 | `mes_web/ros_mes_hou/app/db/database.py`、`app/ros/finetuning_batch.py`；`mes_web/ros_mes_front/src/utils/request.ts` | 工作区未提交；与 ROS 版本无关，可直接移植：① 文件型 SQLite 连接启用 `WAL / synchronous=NORMAL / busy_timeout=30000`；② `BatchManager._execute()` 全部 DB 读写改为 `asyncio.to_thread` 且 `_check()` 结合 `_state_epoch` 按 `0.25s` 节流；③ `request.ts` 区分请求超时与服务未启动并对 3s 内同类错误去重防刷屏 |
+| ⬜ | 2026-12-01 | 后端业务日志完整度增强：取消请求路径截断 + 补齐绑定/会话/图纸/校零/批次拦截日志 | `mes_web/ros_mes_hou/app/core/logging_setup.py`、`request_log.py`、`app/api/deps.py`、`endpoints/module.py`、`control.py`、`coordination.py`、`finetuning.py`、`app/ros/control_session.py`、`finetuning_batch.py`、`tests/test_logging_completeness.py` | 工作区未提交；与 ROS 版本无关，可直接移植：① `RouterFormatter` 取消 34 字符截断以完整打印 UUID 与 query；② 中间件补充操作员 `ContextVar`（不打 Token）；③ 逐台绑定、会话创建/续接/结束/失效、作业级图纸下发、保存/校零及批次拦截补齐结构化 `INFO/WARNING` 日志，同时保持高频轮询默认 `DEBUG` 降噪 |
 | ⬜ | 2026-11-30 | **【大一练手待办】ROS2 数据库模型 V2.0 改造（含对齐 ROS1 新功能字段）** | 参考 `mes_web/ros_mes_hou/app/db/models.py` 与本目录 [ROS2 数据库设计评审](ROS2_数据库设计评审.md) | **代码暂未动**；等飞书《数据库设计 V2.0（统一 ID 命名版）》按评审修正定稿后：① 按 V2.0 下划线规范重写 `mes_web_ros2/ros_mes_hou/app/db/models.py`；② 补齐 5 张 MES 专用表并同步 ROS1 新功能字段（含 `Control_sessions.Bindings_json`、`Control_stop_holds.Scope` 支持 `module/arm/axis`、`Control_safety` 双行真机/模拟隔离、`Fine_tuning` 20 列、`Fine_tuning_batches` 进度 JSON）；③ 适配 `resolve_arm_from_unit_id()`、`resolve_module_seg()` 与 `Tasks.Status` 五态；④ 重跑 `dump_schema_md.py --write` 及全量单测 |
 | ⬜ | 2026-11-30 | **【大一练手待办】编写 ROS2 专用自建库脚本（对应 ROS1 `sqlite_create.py`）** | 参考仓库根 `sqlite_create.py`（ROS1 版已于 2026-11-30 对齐 22 ORM 表 + `can_event_log`） | **代码暂未动**；新建 ROS2 专用建库脚本（如 `sqlite_create_v2.py` 指向 `ros_database_v2.db`，勿改动 ROS1 的 `sqlite_create.py`）：按 V2.0 定稿表结构建全量表（业务表 + 5 张 MES 专用表 + `Can_event_log`）、插入默认管理员与 V2.0 编号规则初始设备（`Module_id=0`、`Arm_id=21~25`、`Device_id` 1~15/31~35/36~40），并用隔离临时库跑 `tools/check_schema_drift.py` 验证零漂移 |
 
