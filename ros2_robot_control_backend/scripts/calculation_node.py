@@ -282,6 +282,10 @@ class FusionPointSelector:
 
     def _surface_strategy(self, arm_base, points):
         surface_pts = extract_surface_points(points) if len(points) > 50 else points
+        if len(surface_pts) == 0:
+            # 没识别出表面点（纯平面/稀疏点云很常见）：退回全部点。
+            # 否则下面 argmin 会在空序列上抛 ValueError，把整条链路打断。
+            surface_pts = points
         alpha = self.find_optimal_point(arm_base, surface_pts)
         if alpha is None:
             # 可达域内确实没有表面点：退回离基座最近的表面点，交给节点B判不可达，
