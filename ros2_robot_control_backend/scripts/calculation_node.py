@@ -303,13 +303,14 @@ class PointSelectorNode(Node):
     def __init__(self):
         super().__init__('arm_point_selector')
 
+        # 先加载 rob_arm.env，再读话题名/参数（否则 os.environ 里还没有这些键）
+        load_env_config(self)
+        update_config_from_env()
+
         # 话题名称强制从环境变量读取（无默认值，缺失直接报错）
         topic_module_arm_task = os.environ['ROS_TOPIC_MODULE_ARM_TASK']
         topic_arm_alpha_beta = os.environ['ROS_TOPIC_ARM_ALPHA_BETA']
         topic_arm_fusion_stats = os.environ['ROS_TOPIC_ARM_FUSION_STATS']
-
-        load_env_config(self)
-        update_config_from_env()
 
         self.callback_group = ReentrantCallbackGroup()
         self.selector = FusionPointSelector()
