@@ -40,10 +40,7 @@ class FeedbackNode(Node):
         super().__init__("feedback_node")
         load_env_config(self.get_logger())
         
-        # V2：位置量为绝对角度（0.01°），不再需要编码器换算系数
-        self.angle_scale = 0.01              # 0.01° → 度
-        # 电机3 为直线位移轴：CAN 位置字段单位为 0.01mm
-        self.telescopic_scale = 0.01         # 0.01mm → mm
+        # hardware_node 已将位置反馈从 0.01°/0.01mm 换算为度/mm；本节点只做话题分发。
         self.g_to_n = float(os.environ['PRESSURE_G_TO_N'])
         # V2：module_id 不做静态配置，全部从接收消息透传（上行源自 CAN 帧 SEG 位域）
 
@@ -92,22 +89,22 @@ class FeedbackNode(Node):
         elif 21 <= device_id <= 25:
             self._cb_pressure_raw(msg)
 
-    # ====================== 角度 0.01° → 度 ======================
+    # ====================== 位置反馈话题分发（hardware_node 已换算单位）======================
     def _cb_rotation_raw(self, msg):
-        angle = int(msg.position[0]) * self.angle_scale
+        angle = float(msg.position[0])
         m = RotationCmd(header=Header(stamp=self.get_clock().now().to_msg()),
                         module_id=msg.module_id, device_id=msg.device_id, position=[angle])
         self.pub_rot_fb.publish(m)
 
     def _cb_swing_raw(self, msg):
-        angle = int(msg.position[0]) * self.angle_scale
+        angle = float(msg.position[0])
         m = SwingCmd(header=Header(stamp=self.get_clock().now().to_msg()),
                      module_id=msg.module_id, device_id=msg.device_id, position=[angle])
         self.pub_sw_fb.publish(m)
 
     def _cb_telescopic_raw(self, msg):
-        """伸缩轴是直线位移轴：CAN 位置字段单位为 0.01mm，换算为 mm 后发布"""
-        length_mm = int(msg.position[0]) * self.telescopic_scale
+        """伸缩轴位置由 hardware_node 转为 mm；此处保留数值并转发。"""
+        length_mm = float(msg.position[0])
         m = TelescopicCmd(header=Header(stamp=self.get_clock().now().to_msg()),
                           module_id=msg.module_id, device_id=msg.device_id, position=[length_mm])
         self.pub_tel_fb.publish(m)
