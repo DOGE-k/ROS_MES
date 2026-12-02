@@ -194,8 +194,8 @@ class KinematicsNode(Node):
         # ---------- 数据库初始化 ----------
         self.conn = sqlite3.connect(resolve_db_path(), check_same_thread=False)
         self._create_table()
-        self.get_logger().info("✅ 节点B 数据库已连接，路径: %s", resolve_db_path())
-        self.get_logger().info("节点B（增量模式）ROS2 启动 | 周期间隔: %ss", Config.CYCLE_INTERVAL)
+        self.get_logger().info(f"✅ 节点B 数据库已连接，路径: {resolve_db_path()}")
+        self.get_logger().info(f"节点B（增量模式）ROS2 启动 | 周期间隔: {Config.CYCLE_INTERVAL}s")
 
     def _create_table(self):
         self.conn.execute("""
@@ -292,7 +292,7 @@ class KinematicsNode(Node):
                 with self.lock:
                     self._ensure_arm(arm_id)
                     self.arm_states[arm_id]["pending_cmds"].append(cmd)
-            self.get_logger().info("📥 模块%s 指令已加入队列", mid)
+            self.get_logger().info(f"📥 模块{mid} 指令已加入队列")
 
             # V2 空指令占位：本模块未分配到的臂无需动作，补齐 position=0 的空指令，
             # 保证控制节点能收齐 5 臂×3 轴（否则其指令缓冲会永久等待）
@@ -303,7 +303,7 @@ class KinematicsNode(Node):
                 with self.lock:
                     self._ensure_arm(arm_id)
                     self.arm_states[arm_id]["pending_cmds"].append(zero_cmd)
-                self.get_logger().info("📥 模块%s Arm%d 无需动作，已生成 position=0 空指令占位", mid, arm_id)
+                self.get_logger().info(f"📥 模块{mid} Arm{arm_id} 无需动作，已生成 position=0 空指令占位")
 
         for arm_id in list(self.arm_states.keys()):
             self.process_arm_queue(arm_id)
@@ -314,7 +314,7 @@ class KinematicsNode(Node):
     def _on_task_done(self, future):
         try:
             ret = future.result()
-            self.get_logger().info("节点B 处理 %d 个模块 | 耗时 %sms", ret['module_cnt'], ret['ms'])
+            self.get_logger().info(f"节点B 处理 {ret['module_cnt']} 个模块 | 耗时 {ret['ms']}ms")
         except Exception as e:
             self.get_logger().error(f"节点B计算任务完成回调异常: {str(e)}", exc_info=True)
 
@@ -354,8 +354,7 @@ class KinematicsNode(Node):
             # 目标不可达：裁到限位也够不到，发出去只会「歪着伸过去但托空」，
             # 且不会报错，比不动更隐蔽。这里三轴置 0 并上报原因。
             delta_rot = delta_sw = delta_tel = 0.0
-            self.get_logger().error("⛔ 模块%s 臂%d 目标不可达，三轴保持不动 | %s",
-                                    mid, arm_id, cmd.get("reason", "未知"))
+            self.get_logger().error(f"⛔ 模块{mid} 臂{arm_id} 目标不可达，三轴保持不动 | {cmd.get('reason', '未知')}")
         else:
             cur_rot = self.current_state[arm_id]["rotation"]
             cur_sw  = self.current_state[arm_id]["swing"]
@@ -371,8 +370,9 @@ class KinematicsNode(Node):
             # 解算目标已在 solve_3dof 按三轴软限位裁剪，这里只按裁剪后的目标求增量，
             # 不再额外裁剪增量，保证轴节点收到的是限位内的位置。
             if abs(delta_tel) > Config.TELESCOPIC_MAX_DELTA_MM:
-                self.get_logger().warn("臂%d 伸缩增量 %.2fmm 超过建议单次值 %.1fmm，按已裁剪目标下发",
-                                       arm_id, delta_tel, Config.TELESCOPIC_MAX_DELTA_MM)
+                self.get_logger().warn(
+                    f"臂{arm_id} 伸缩增量 {delta_tel:.2f}mm 超过建议单次值 "
+                    f"{Config.TELESCOPIC_MAX_DELTA_MM:.1f}mm，按已裁剪目标下发")
 
         # 统一 ID：device_id 即 CAN 轴号 AXIS（每臂 3 轴，臂n 的 J1/J2/J3 = 3n-2/3n-1/3n）
         #   Arm1: 1/2/3  Arm2: 4/5/6  ...  Arm5: 13/14/15
@@ -412,11 +412,12 @@ class KinematicsNode(Node):
         self._save_arm_record(mid, arm_id, alpha, delta_rot, delta_sw, delta_tel, notes)
 
         if cmd.get("reachable", True):
-            self.get_logger().info("📤 模块%s 臂%d | 旋转增量:%+.2f° 摆动增量:%+.2f° 伸缩增量:%+.1fmm",
-                                   mid, arm_id, delta_rot, delta_sw, delta_tel)
+            self.get_logger().info(
+                f"📤 模块{mid} 臂{arm_id} | 旋转增量:{delta_rot:+.2f}° "
+                f"摆动增量:{delta_sw:+.2f}° 伸缩增量:{delta_tel:+.1f}mm")
         else:
-            self.get_logger().warn("📤 模块%s 臂%d | 不可达，三轴 0 增量（%s）",
-                                   mid, arm_id, cmd.get("reason", "未知"))
+            self.get_logger().warn(
+                f"📤 模块{mid} 臂{arm_id} | 不可达，三轴 0 增量（{cmd.get('reason', '未知')}）")
 
     def _save_arm_record(self, module_id, arm_id, alpha, delta_rot, delta_sw, delta_tel, notes=""):
         """存储一条臂记录到 Calculation 表（V2.0 列名）。

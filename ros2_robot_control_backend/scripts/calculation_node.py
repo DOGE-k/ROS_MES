@@ -325,7 +325,7 @@ class PointSelectorNode(Node):
         # 数据库连接
         self.conn = sqlite3.connect(resolve_db_path(), check_same_thread=False)
         self._create_table()
-        self.get_logger().info("✅ 节点A 数据库已连接，路径: %s", resolve_db_path())
+        self.get_logger().info(f"✅ 节点A 数据库已连接，路径: {resolve_db_path()}")
         self.get_logger().info("节点A（最优点选取）ROS2 启动，话题已从 .env 加载")
 
     def _create_table(self):
@@ -400,7 +400,7 @@ class PointSelectorNode(Node):
                 msg_out = String()
                 msg_out.data = json.dumps(out, ensure_ascii=False)
                 self.pub_alpha_beta.publish(msg_out)
-                self.get_logger().info("节点A 发送 %d 个模块（αβ结果）", len(out))
+                self.get_logger().info(f"节点A 发送 {len(out)} 个模块（αβ结果）")
         except Exception as e:
             self.get_logger().error(f"计算任务完成回调异常 {str(e)}", exc_info=True)
 
