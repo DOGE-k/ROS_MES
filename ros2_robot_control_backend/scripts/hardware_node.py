@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-self._log_throttle_times
+# -*- coding: utf-8 -*-
 
 import os
 import json
+import queue
 import struct
 import threading
 import sqlite3
@@ -20,6 +21,7 @@ from std_msgs.msg import Header
 from robot_control_backend.msg import (
     IntCmd,
     Feedback,
+    SensorCmd,
     GyroFeedback,
     Heartbeat,
     AxisStatus,
@@ -102,11 +104,14 @@ class CANBusBridge(Node):
         self.bitrate = int(os.environ['CAN_BITRATE'])
         self.node_count = int(os.environ['CAN_NODE_COUNT'])
         self.axis_count = int(os.environ['CAN_AXIS_COUNT'])
-        # 运动帧 SEG 动态路由：握手成功后按 业务module_id → SEG 绑定；未绑定时回退默认 SEG
+        # 最新消息契约中 module_id 即 SEG；该表只记录已完成握手的SEG，不用于改写消息ID。
         self.default_seg = int(os.environ['CAN_DEFAULT_SEG'])
-        self.seg_bind = {}                 # 业务 module_id -> SEG（0~14）
+        if not (0 <= self.default_seg <= 14):
+            raise ValueError('CAN_DEFAULT_SEG 必须在 0~14')
+        self.seg_bind = {}                 # SEG -> SEG（仅用于记录握手后已绑定的SEG）
         self.seg_bind_lock = threading.Lock()
-        self.axis_module = {}              # 轴号 -> 最近一次指令携带的业务 module_id
+        self.uid_seg = {}                  # UID56 -> 分配时的 SEG，用于补全臂位确认消息
+        self.uid_seg_lock = threading.Lock()
         # V2：ROS 层 device_id 即 AXIS（1~15 轴 / 21~25 臂级），下行帧 CAN NODE 段恒填主控节点号
         self.master_node = int(os.environ['CAN_MASTER_NODE_ID'])
         self.default_speed = int(os.environ['CAN_DEFAULT_SPEED_LIMIT'])
@@ -118,6 +123,15 @@ class CANBusBridge(Node):
         # V2：单帧相对增量上限（0.01°）与分帧下发周期（秒）
         self.max_delta_centideg = int(os.environ['CAN_MAX_DELTA_CENTIDEG'])
         self.chunk_period = float(os.environ['CAN_CHUNK_PERIOD'])
+        self.motion_ack_timeout = float(os.environ.get('CAN_ACK_TIMEOUT', '2.0'))
+        self.motion_busy_retry_delay = float(os.environ.get('CAN_BUSY_RETRY_DELAY', '3.0'))
+        self.pressure_g_to_n = float(os.environ.get('PRESSURE_G_TO_N', '9.81'))
+        if not (1 <= self.max_delta_centideg <= 32767):
+            raise ValueError('CAN_MAX_DELTA_CENTIDEG 必须在 1~32767')
+        if not (0 <= self.default_speed <= 65535):
+            raise ValueError('CAN_DEFAULT_SPEED_LIMIT 必须在 0~65535')
+        if self.chunk_period <= 0 or self.motion_ack_timeout <= 0 or self.motion_busy_retry_delay < 0:
+            raise ValueError('CAN_CHUNK_PERIOD/CAN_ACK_TIMEOUT 必须大于0，CAN_BUSY_RETRY_DELAY 不得小于0')
         # 固件当前不支持回零（下发即返回 Result=3），默认不下发 CAN 帧
         self.home_supported = os.environ['CAN_HOME_SUPPORTED'].lower() == 'true'
 
@@ -126,21 +140,26 @@ class CANBusBridge(Node):
         self.running = True
         self.bus_lock = threading.Lock()
         self.last_sent = None
-        # 轴号 -> deque[delta_centideg]，相对增量分帧 FIFO（每周期取一帧）
+        # (业务 module_id, axis) -> deque[(delta_centideg, seg)]，每帧固定目标模块
         self.tx_queues = {}
         self.tx_lock = threading.Lock()
+        self.motion_lock = threading.Lock()
+        self.motion_inflight = None        # 已发送、等待 ACK 的唯一运动帧
+        self.motion_active = None          # 已接受、等待到位/停止的唯一运动
+        self.motion_retry_at = 0.0
         # node -> {time, state, run_mask, base_mask}
         self.node_heartbeats = {}
         self.node_lost = set()
         # arm(1~5) -> {gyro, accel, ts}
         self.imu_cache = {}
-        # 轴号 -> (最近归档的角度, 归档时刻)：位置反馈按 1Hz 且变化才落库，
+        # (module_id, device_id) -> (最近归档的角度, 归档时刻)：位置反馈限频，
         # 否则下位机周期帧（约 1kHz）会把 Sensor_logs 写爆并长期占用 SQLite 写锁
         self.fb_archive_cache = {}
-        # 轴号 -> (最近发布的角度, 发布时刻)：位置反馈发布节流。
+        # (module_id, device_id) -> (最近发布的角度, 发布时刻)：位置反馈发布节流。
         # 下位机位置反馈实测可达 ~5.5kHz，逐帧 publish 会占满 ROS 侧带宽并
         # 拖慢接收线程，导致 CmdAck 被淹没；这里限制到每轴 50Hz。
         self.fb_pub_cache = {}
+        self.sensor_seq = 0
 
         # ---------- 话题（发布；只读 rob_arm.env，无硬编码默认值）----------
         feedback_qos = QoSProfile(depth=50, reliability=ReliabilityPolicy.BEST_EFFORT)
@@ -149,6 +168,8 @@ class CANBusBridge(Node):
         
         self.pub_all_feedback = self.create_publisher(
             Feedback, os.environ['ROS_TOPIC_ALL_FEEDBACK'], feedback_qos)
+        self.pub_pressure = self.create_publisher(
+            SensorCmd, os.environ['ROS_TOPIC_SENSOR_RAW'], event_qos)
         self.pub_gyro = self.create_publisher(
             GyroFeedback, os.environ['ROS_TOPIC_GYROSCOPE_FEEDBACK'], feedback_qos)
         self.pub_heartbeat = self.create_publisher(
@@ -223,9 +244,9 @@ class CANBusBridge(Node):
                ((node & 0x1F) << 13) | ((axis & 0x1F) << 8) | ((direction & 0x3) << 6) | ((msg & 0xF) << 2)
 
     def _seg_for(self, module_id):
-        """业务 module_id → SEG；未绑定（未做模块确认）时回退默认 SEG，保证单工位可用"""
+        """返回已确认的SEG；未绑定时返回None，禁止把运动静默发往默认SEG。"""
         with self.seg_bind_lock:
-            return self.seg_bind.get(int(module_id), self.default_seg)
+            return self.seg_bind.get(int(module_id))
 
     @staticmethod
     def _parse_id(can_id):
@@ -310,12 +331,24 @@ class CANBusBridge(Node):
                 continue
             try:
                 msg = self.bus.recv(timeout=0.5)
-                if msg is not None and msg.is_extended_id:
-                    self._parse_can_frame(msg)
             except Exception as e:
                 self.get_logger().error("❌ CAN 接收异常，准备重连：%s" % (e,), throttle_duration_sec=2.0)
                 self._drop_bus()
                 self.stop_event.wait(0.5)
+                continue
+            if msg is None:
+                continue
+            if not msg.is_extended_id or getattr(msg, 'is_remote_frame', False) or \
+                    getattr(msg, 'is_error_frame', False):
+                self.get_logger().warning("⚠️ 收到非扩展数据帧/RTR/错误帧，已丢弃",
+                                          throttle_duration_sec=10.0)
+                continue
+            try:
+                self._parse_can_frame(msg)
+            except Exception as e:
+                # 单个畸形/不兼容报文不能被当成 CAN 断线，否则会关闭正常句柄。
+                self.get_logger().error("❌ CAN 报文解析失败，已丢弃该帧：%s" % (e,),
+                                        throttle_duration_sec=2.0)
 
     # ======================================================================
     # 发送
@@ -343,22 +376,26 @@ class CANBusBridge(Node):
         device_id = int(msg.device_id)
         if not msg.position:
             return
-        value = int(msg.position[0])
 
         # ---- 系统级指令（device_id=0）----
         if device_id == 0:
-            sub = value & 0xFF
+            sub = int(msg.position[0]) & 0xFF
             if sub == self.SUB_EMERGENCY_STOP:
                 self._clear_all_queues()
                 self._send_can_frame(0x00000000, bytes([0x01]))
                 self.get_logger().warning("🚨 已发送 CAN 广播急停 0x00000000")
             elif sub == self.SUB_RELEASE_STOP:
+                self._clear_all_queues()
                 self._send_can_frame(0x00000004, bytes([0x01]))
                 self.get_logger().warning("✅ 已发送 CAN 急停解除 0x00000004")
             elif sub == self.SUB_MODULE_STOP:
-                mod = int(msg.position[1]) if len(msg.position) > 1 else 0
-                # 模块停：position[1] 为业务 module_id，换算为已绑定的 SEG
-                seg = self._seg_for(mod)
+                mod = int(msg.position[1]) if len(msg.position) > 1 else -1
+                with self.seg_bind_lock:
+                    seg = self.seg_bind.get(mod)
+                if seg is None:
+                    self.get_logger().error("⛔ SEG=%d 未确认绑定，拒绝发送模块停帧" % mod)
+                    return
+                self._clear_module_queues(mod)
                 can_id = 0x00000008 | ((seg & 0xF) << 18)
                 self._send_can_frame(can_id, bytes([0x01]))
                 self.get_logger().warning("🚨 模块%d 安全停 0x%08X" % (mod, can_id))
@@ -378,53 +415,73 @@ class CANBusBridge(Node):
                 self.get_logger().warning("⚠️ 单轴停止 device_id=%d 非法（允许轴号 1~%d）" % (device_id, self.axis_count))
                 return
             # 先丢弃该轴尚未发完的增量分帧，再发停止帧
-            self._clear_axis_queue(axis)
+            module_id = int(msg.module_id)  # 新契约：module_id 本身即目标 SEG
+            with self.seg_bind_lock:
+                seg = self.seg_bind.get(module_id)
+            self._clear_axis_queue(axis, module_id)
+            if seg is None:
+                self.get_logger().error("⛔ 模块%d 未绑定，未发送可能指向错误模块的停止帧" % module_id)
+                return
             can_id = self._build_id(self.PRI_MOTION, self.GRP_MOTION_CMD,
                                     node, axis, self.DIR_DOWN, 3,
-                                    seg=self._seg_for(msg.module_id))
+                                    seg=seg)
             self._send_can_frame(can_id, bytes([0x00]))
             self.get_logger().warning("🚨 轴%d 单轴停止 0x%08X" % (axis, can_id))
             return
 
-        # ---- 臂级传感器启停：axis 21~25，position=[cmd_type, cmd_value, rate_idx] ----
-        if self.sensor_arm_base <= axis <= self.sensor_arm_base + 4:
+        # ---- 传感器启停：压力31~35 / IMU36~40 映射至总线AXIS 21~25 ----
+        if 31 <= axis <= 40:
             if len(msg.position) < 3:
                 self.get_logger().warning("⚠️ 臂级传感器指令需要 position=[cmd_type, cmd_value, rate_idx]")
                 return
             cmd_type = int(msg.position[0]) & 0xFF
             cmd_value = int(msg.position[1]) & 0xFF
             rate_idx = int(msg.position[2]) & 0xFF
-            if cmd_type == 1:       # 压力通道 MSG=0
-                can_id = self._build_id(self.PRI_SENSOR, self.GRP_SENSOR, node, axis, self.DIR_DOWN, 0)
-            elif cmd_type == 2:     # IMU MSG=1
-                can_id = self._build_id(self.PRI_SENSOR, self.GRP_SENSOR, node, axis, self.DIR_DOWN, 1)
-            else:
-                self.get_logger().warning("⚠️ 未知传感器 cmd_type=%d" % (cmd_type,))
+            is_pressure = 31 <= axis <= 35
+            if cmd_type != (1 if is_pressure else 2):
+                self.get_logger().warning("⚠️ 传感器 device_id=%d 与 cmd_type=%d 不匹配" % (axis, cmd_type))
                 return
+            bus_axis = axis - (10 if is_pressure else 15)
+            module_id = int(msg.module_id)  # 新契约：module_id 本身即目标 SEG
+            with self.seg_bind_lock:
+                seg = self.seg_bind.get(module_id)
+            if seg is None:
+                self.get_logger().warning("⚠️ 传感器指令所属模块%d 未绑定，已拒绝" % module_id)
+                return
+            can_id = self._build_id(self.PRI_SENSOR, self.GRP_SENSOR, node, bus_axis,
+                                    self.DIR_DOWN, 0 if is_pressure else 1, seg=seg)
             self._send_can_frame(can_id, bytes([cmd_value, rate_idx]))
             self.get_logger().info(
                 "📶 臂级传感器 axis=%d type=%d cmd=0x%02X rate=%d → 0x%08X"
-                % (axis, cmd_type, cmd_value, rate_idx, can_id)
+                % (bus_axis, cmd_type, cmd_value, rate_idx, can_id)
             )
             return
 
-        # ---- 单轴相对增量命令：position=[delta]（旋转/摆动 0.01°，伸缩轴为 0.01mm）----
+        # ---- 单轴相对增量命令：position[0] 使用度/mm，发送前换算为0.01单位 ----
         if 1 <= axis <= self.axis_count:
+            value = int(round(float(msg.position[0]) * 100.0))
+            if value == 0:
+                return
             # 去重签名含 header.stamp：仅抑制同一条指令的回声/重复投递（stamp 相同）。
             # stamp 缺失（=0）时不做去重。
             stamp = msg.header.stamp if msg.header else None
             stamp_nsec = (stamp.sec * 1_000_000_000 + stamp.nanosec) if stamp else 0
             stamp_nsec = stamp_nsec or None
-            sig = (device_id, value, stamp_nsec)
+            module_id = int(msg.module_id)
+            sig = (module_id, device_id, value, stamp_nsec)
             if stamp_nsec is not None and sig == self.last_sent:
                 self.get_logger().info("↪️ 轴%d 重复指令（stamp 相同，增量 %d）已抑制" % (axis, value))
                 return
-            frames = self._enqueue_axis_delta(axis, value)
-            # 记录该轴最近一次所属业务模块，发送分帧时据此动态选择 SEG
-            self.axis_module[axis] = int(msg.module_id)
+            with self.seg_bind_lock:
+                seg = self.seg_bind.get(module_id)
+            if seg is None:
+                self.get_logger().error("⛔ 模块%d 未完成 SEG 绑定，拒绝轴%d 运动指令" % (module_id, axis))
+                return
+            frames = self._enqueue_axis_delta(module_id, axis, value, seg)
             self.last_sent = sig
-            unit = "0.01mm" if (axis - 1) % 3 == 2 else "0.01°"
-            self.get_logger().info("📤 轴%d 相对增量 %+d(%s) → 排入 %d 帧" % (axis, value, unit, frames))
+            unit = "mm" if (axis - 1) % 3 == 2 else "度"
+            self.get_logger().info("📤 轴%d 相对增量 %+.2f%s（总线 %+d×0.01）→ 排入 %d 帧" %
+                                   (axis, float(msg.position[0]), unit, value, frames))
             return
 
         self.get_logger().warning(
@@ -446,63 +503,135 @@ class CANBusBridge(Node):
             chunks.append(delta_centideg)
         return chunks
 
-    def _enqueue_axis_delta(self, axis, delta_centideg):
-        """将一次相对增量切帧后追加到该轴 FIFO 队尾，返回本次入队帧数"""
+    def _enqueue_axis_delta(self, module_id, axis, delta_centideg, seg):
+        """按模块和轴隔离分帧队列，并在每个分帧中固定当时的 SEG。"""
         chunks = self._split_delta(int(delta_centideg))
         if not chunks:
             return 0
+        key = (int(module_id), int(axis))
         with self.tx_lock:
-            self.tx_queues.setdefault(axis, deque()).extend(chunks)
+            q = self.tx_queues.setdefault(key, deque())
+            q.extend((delta, int(seg)) for delta in chunks)
             self.get_logger().info(
-                "📥 轴%d 增量 %+d 拆为 %d 帧，队列剩余 %d 帧"
-                % (axis, delta_centideg, len(chunks), len(self.tx_queues[axis]))
+                "📥 模块%d 轴%d 增量 %+d 拆为 %d 帧，队列剩余 %d 帧"
+                % (module_id, axis, delta_centideg, len(chunks), len(q))
             )
         return len(chunks)
 
-    def _clear_axis_queue(self, axis):
-        """清空指定轴待发的增量分帧"""
+    def _clear_axis_queue(self, axis, module_id=None):
+        """清空指定轴的一个模块队列；未给模块时清空该轴所有模块队列。"""
         with self.tx_lock:
-            q = self.tx_queues.pop(axis, None)
-        if q:
-            self.get_logger().warning("🗑️ 轴%d 待发增量分帧已清空（%d 帧）" % (axis, len(q)))
+            keys = [k for k in self.tx_queues if k[1] == axis and
+                    (module_id is None or k[0] == module_id)]
+            total = sum(len(self.tx_queues.pop(k)) for k in keys)
+        with self.motion_lock:
+            if self.motion_inflight and self.motion_inflight['axis'] == axis and \
+                    (module_id is None or self.motion_inflight['module_id'] == module_id):
+                self.motion_inflight = None
+            if self.motion_active and self.motion_active['axis'] == axis and \
+                    (module_id is None or self.motion_active['module_id'] == module_id):
+                self.motion_active = None
+        if total:
+            self.get_logger().warning("🗑️ 模块%s 轴%d 待发增量分帧已清空（%d 帧）" %
+                                      (module_id if module_id is not None else "全部", axis, total))
+
+    def _clear_module_queues(self, module_id):
+        """模块安全停/解绑时清空该模块所有待发和在途分帧。"""
+        with self.tx_lock:
+            keys = [k for k in self.tx_queues if k[0] == module_id]
+            total = sum(len(self.tx_queues.pop(k)) for k in keys)
+        with self.motion_lock:
+            if self.motion_inflight and self.motion_inflight['module_id'] == module_id:
+                self.motion_inflight = None
+            if self.motion_active and self.motion_active['module_id'] == module_id:
+                self.motion_active = None
+        if total:
+            self.get_logger().warning("🗑️ 模块%d 待发增量分帧已清空（%d 帧）" % (module_id, total))
+
+    def _complete_motion(self, seg, axis):
+        """到位或停止事件完成当前已接受的运动，开放下一分帧。"""
+        with self.motion_lock:
+            if self.motion_active and self.motion_active['seg'] == seg and self.motion_active['axis'] == axis:
+                self.motion_active = None
 
     def _clear_all_queues(self):
         """清空全部轴待发的增量分帧（急停时调用）"""
         with self.tx_lock:
             total = sum(len(q) for q in self.tx_queues.values())
             self.tx_queues.clear()
+        with self.motion_lock:
+            self.motion_inflight = None
+            self.motion_active = None
+            self.motion_retry_at = 0.0
         if total:
             self.get_logger().warning("🗑️ 已清空全部待发增量分帧（%d 帧）" % (total,))
 
-    def _try_send_next(self, axis):
-        """若该轴队列非空，取队首一帧增量下发（MSG=1）；节拍由 CAN_CHUNK_PERIOD 定时器控制"""
+    def _try_send_next(self, key):
+        """全局只允许一条运动在途；收到接受ACK及后续到位/停止后再发送下一帧。"""
+        now = time.monotonic()
+        with self.motion_lock:
+            if self.motion_inflight is not None or self.motion_active is not None or now < self.motion_retry_at:
+                return False
         with self.tx_lock:
-            q = self.tx_queues.get(axis)
+            q = self.tx_queues.get(key)
             if not q:
                 return False
-            delta = q.popleft()
-            if not q:
-                del self.tx_queues[axis]
-        # 动态 SEG：按该轴最近一次指令所属业务模块的绑定关系寻址
-        seg = self._seg_for(self.axis_module.get(axis, -1))
+            delta, seg = q[0]
+        module_id, axis = key
+        with self.seg_bind_lock:
+            current_seg = self.seg_bind.get(module_id)
+        if current_seg is None or current_seg != seg:
+            self._clear_module_queues(module_id)
+            self.get_logger().error("⛔ 模块%d 绑定已失效或SEG变化，丢弃旧运动队列" % module_id)
+            return False
         can_id = self._build_id(self.PRI_MOTION, self.GRP_MOTION_CMD,
                                 self.master_node, axis, self.DIR_DOWN, 1, seg=seg)
         payload = struct.pack('>hH', int(delta), self.default_speed)
+        pending = {'module_id': module_id, 'axis': axis, 'seg': seg,
+                   'delta': int(delta), 'sent_at': time.monotonic()}
+        with self.motion_lock:
+            if self.motion_inflight is not None or self.motion_active is not None:
+                return False
+            self.motion_inflight = pending
+        with self.tx_lock:
+            q = self.tx_queues.get(key)
+            if not q or q[0] != (delta, seg):
+                with self.motion_lock:
+                    if self.motion_inflight is pending:
+                        self.motion_inflight = None
+                return False
+            q.popleft()
+            if not q:
+                del self.tx_queues[key]
         if self._send_can_frame(can_id, payload):
             unit = "0.01mm" if (axis - 1) % 3 == 2 else "0.01°"
             self.get_logger().info("📤 轴%d 相对增量 %+d(%s) → 0x%08X（SEG=%d）" % (axis, delta, unit, can_id, seg))
             return True
-        # 发送失败：帧放回队首，下轮重试
+        # 发送失败：保留队首分帧；若已知总线异常，读线程负责重连后再试。
+        with self.motion_lock:
+            if self.motion_inflight is pending:
+                self.motion_inflight = None
         with self.tx_lock:
-            self.tx_queues.setdefault(axis, deque()).appendleft(delta)
+            self.tx_queues.setdefault(key, deque()).appendleft((delta, seg))
         return False
 
     def _flush_tx_queues(self):
-        """周期扫描（CAN_CHUNK_PERIOD）：每个轴每周期下发一帧增量，不再等待位置反馈"""
+        """周期扫描等待队列；同时只保留一个待应答或运动中的分帧。"""
+        with self.motion_lock:
+            if self.motion_inflight is not None and \
+                    time.monotonic() - self.motion_inflight['sent_at'] > self.motion_ack_timeout:
+                pending = self.motion_inflight
+                self.motion_inflight = None
+                self.motion_active = {'module_id': pending['module_id'], 'axis': pending['axis'],
+                                      'seg': pending['seg'], 'uncertain': True}
+                self.get_logger().error("⛔ 模块%d 轴%d 运动ACK超时，结果未知；需先停止或人工核实" %
+                                        (pending['module_id'], pending['axis']))
+                return
         with self.tx_lock:
-            axes = list(self.tx_queues.keys())
-        for axis in axes:
-            self._try_send_next(axis)
+            keys = list(self.tx_queues.keys())
+        for key in keys:
+            if self._try_send_next(key):
+                break
 
     def on_home_cmd(self, msg):
         """/control/home_cmd：回零命令，position=[home_mode]（0x01=回零, 0x02=清除基准）"""
@@ -517,20 +646,27 @@ class CANBusBridge(Node):
             # 台架实测：下发回零帧固件固定返回 Result=3（参数越界），故不下发 CAN 帧，仅回执失败
             self.get_logger().error("🏠 轴%d 回零不受固件支持（Result=3 参数越界），已拒绝且未下发 CAN 帧" % (axis,))
             self.pub_cmd_ack.publish(CmdAck(
-                header=self._header(), module_id=msg.module_id, device_id=axis,
+                header=self._header(int(msg.module_id)), module_id=msg.module_id, device_id=axis,
                 ack_msg=4, result=3, detail=0))
+            return
+        module_id = int(msg.module_id)  # 新契约：module_id 本身即目标 SEG
+        with self.seg_bind_lock:
+            seg = self.seg_bind.get(module_id)
+        if seg is None:
+            self.get_logger().error("⛔ 模块%d 未绑定，拒绝下发回零命令" % module_id)
             return
         home_mode = int(msg.position[0]) & 0xFF
         can_id = self._build_id(self.PRI_MOTION, self.GRP_MOTION_CMD,
-                                self.master_node, axis, self.DIR_DOWN, 4)
+                                self.master_node, axis, self.DIR_DOWN, 4, seg=seg)
         self._send_can_frame(can_id, bytes([home_mode]))
         self.get_logger().info("🏠 轴%d 回零命令 mode=0x%02X → 0x%08X" % (axis, home_mode, can_id))
 
     # ======================================================================
     # 接收：CAN 帧 → ROS 话题
     # ======================================================================
-    def _header(self):
-        return Header(stamp=self.get_clock().now().to_msg())
+    def _header(self, module_id=None):
+        frame_id = "" if module_id is None else "module_%d" % int(module_id)
+        return Header(stamp=self.get_clock().now().to_msg(), frame_id=frame_id)
 
     def _now_seconds(self):
         return self.get_clock().now().nanoseconds / 1_000_000_000.0
@@ -544,16 +680,26 @@ class CANBusBridge(Node):
             # 组号确认：data[0..6]=Uid56，data[7]=(SEG<<4)|Result；arm=0 标记本帧为组号确认
             uid56 = int.from_bytes(data[0:7], 'big')
             seg, result = data[7] >> 4, data[7] & 0xF
+            if not (0 <= seg <= 14):
+                self.get_logger().warning("⚠️ 组号确认包含非法 SEG=%d，跳过" % seg)
+                return
             self.pub_seg_confirm.publish(SegConfirm(
-                header=self._header(), uid56=uid56, seg=seg, result=result, arm=0, axis_base=0))
+                header=self._header(seg), module_id=seg, device_id=0,
+                uid56=uid56, seg=seg, result=result, arm=0, axis_base=0))
             self.get_logger().info("🤝 组号确认：UID56=%X SEG=%d Result=%d" % (uid56, seg, result))
             return
         if can_id == self.UID_ARM_CONFIRM_ID and len(data) >= 8:
-            # 臂位确认：data[0..6]=Uid56，data[7]=(ARM<<4)|AxisBase；seg=15 仅为无效占位
+            # 臂位确认：data[0..6]=Uid56，data[7]=(ARM<<4)|AxisBase；seg 按 MSG 契约填0
             uid56 = int.from_bytes(data[0:7], 'big')
             arm, axis_base = data[7] >> 4, data[7] & 0xF
+            with self.uid_seg_lock:
+                module_seg = self.uid_seg.get(uid56)
+            if module_seg is None:
+                self.get_logger().warning("⚠️ 臂位确认 UID56=%X 无对应绑定会话，跳过" % uid56)
+                return
             self.pub_seg_confirm.publish(SegConfirm(
-                header=self._header(), uid56=uid56, seg=15, result=0, arm=arm, axis_base=axis_base))
+                header=self._header(module_seg), module_id=module_seg, device_id=0,
+                uid56=uid56, seg=0, result=0, arm=arm, axis_base=axis_base))
             self.get_logger().info("🤝 臂位确认：UID56=%X ARM=%d AxisBase=%d" % (uid56, arm, axis_base))
             return
         if self.UID_ANNOUNCE_BASE <= can_id <= self.UID_ANNOUNCE_MAX \
@@ -577,6 +723,8 @@ class CANBusBridge(Node):
         uid56 = int(msg.target_uid56) & 0x00FFFFFFFFFFFFFF
         data = uid56.to_bytes(7, 'big') + bytes([((seg & 0xF) << 3) | ((arm - 1) & 0x7)])
         if self._send_can_frame(self.UID_ASSIGN_ID, data):
+            with self.uid_seg_lock:
+                self.uid_seg[uid56] = seg
             self.get_logger().info(
                 "📤 组号+臂位绑定 → UID56=%X SEG=%d ARM=%d（起始AXIS=%d）"
                 % (uid56, seg, arm, (arm - 1) * 3 + 1)
@@ -596,8 +744,18 @@ class CANBusBridge(Node):
             self.get_logger().warning("⚠️ 状态应答帧长度不足（DLC=%d），跳过" % (len(data),), throttle_duration_sec=10.0)
             return
         frame_seg = (can_id >> 18) & 0xF
-        m = ModuleStatus(header=self._header(), module_id=frame_seg,
-                         seg=data[1], arm=data[2] >> 4, axis_base=data[2] & 0xF,
+        raw_seg = data[1]
+        if raw_seg not in range(15):
+            self.get_logger().warning("⚠️ 状态应答包含非法绑定SEG=%d，跳过" % raw_seg)
+            return
+        # 绑定态以当前握手会话为准；raw SEG=0 既可能是合法SEG，也可能是未绑定默认值。
+        with self.seg_bind_lock:
+            is_bound = raw_seg in self.seg_bind.values()
+        status = 1 if is_bound else 0
+        normalized_seg = raw_seg if status else 0
+        m = ModuleStatus(header=self._header(frame_seg), module_id=frame_seg, device_id=0,
+                         seg=normalized_seg, status=status,
+                         arm_slot=data[2] >> 4, axis_base=data[2] & 0xF,
                          exist_mask=data[3], ready_mask=data[4], module_state=data[5],
                          token=struct.unpack_from('>H', data, 6)[0])
         self.pub_module_status.publish(m)
@@ -606,8 +764,8 @@ class CANBusBridge(Node):
             "存在=0x%02X 就绪=0x%02X 状态=0x%02X Token=0x%04X"
             % (
                 frame_seg,
-                "未绑定" if m.seg == 0xFF else str(m.seg),
-                m.arm,
+                "未绑定" if m.status == 0 else str(m.seg),
+                m.arm_slot,
                 m.axis_base,
                 m.exist_mask,
                 m.ready_mask,
@@ -617,39 +775,60 @@ class CANBusBridge(Node):
         )
 
     def on_seg_bind(self, msg):
-        """握手成功后的 SEG 绑定：业务 module_id → SEG。
-        position=[seg(0~14)] 绑定；position=[-1] 解绑（该组断电/会话失效）"""
+        """握手成功后的SEG状态同步；新契约要求module_id与position中的SEG一致。"""
         module_id = int(msg.module_id)
+        if not (0 <= module_id <= 14):
+            self.get_logger().warning("⚠️ 绑定消息module_id=%d不是合法SEG，已丢弃" % module_id)
+            return
         if not msg.position:
             return
         seg = int(msg.position[0])
         with self.seg_bind_lock:
             if seg < 0:
                 old = self.seg_bind.pop(module_id, None)
-                self.get_logger().warning("🔗 模块%d 解除 SEG 绑定（原 SEG=%s）" % (module_id, old))
+                self.get_logger().warning("🔗 SEG%d 解除绑定（原状态=%s）" % (module_id, old))
+                self._clear_module_queues(module_id)
+                with self.uid_seg_lock:
+                    self.uid_seg = {uid: bound_seg for uid, bound_seg in self.uid_seg.items()
+                                    if bound_seg != old}
                 return
             if seg > 14:
                 self.get_logger().warning("⚠️ 模块%d 绑定 SEG=%d 非法（0~14），已丢弃" % (module_id, seg))
                 return
-            self.seg_bind[module_id] = seg
-        self.get_logger().info("🔗 模块%d 已绑定 SEG=%d，运动帧按此 SEG 寻址" % (module_id, seg))
+            if seg != module_id:
+                self.get_logger().error("⛔ module_id=%d 与绑定SEG=%d不一致；请先适配绑定发布方" %
+                                        (module_id, seg))
+                return
+            self.seg_bind[module_id] = module_id
+        self.get_logger().info("🔗 SEG%d 已确认绑定" % module_id)
 
     def _parse_can_frame(self, msg):
+        if not msg.is_extended_id or getattr(msg, 'is_remote_frame', False) or \
+                getattr(msg, 'is_error_frame', False):
+            return
         # 领号段（0x15BC00xx）：会话式模块确认协议，独立处理，不走 V2 位域分派
         if (msg.arbitration_id & self.UID_FRAME_MASK) == self.UID_FRAME_BASE:
             self._handle_uid_frame(msg.arbitration_id, bytes(msg.data))
             return
         # 模块状态应答（0x00002060 + SEG<<18）：先于 V2 位域分派拦截
         if (msg.arbitration_id & self.STATUS_RESP_MASK) == self.STATUS_RESP_BASE:
+            frame_seg = (msg.arbitration_id >> 18) & 0xF
+            if frame_seg > 14:
+                self.get_logger().warning("⚠️ 状态应答包含非法SEG=%d，跳过" % frame_seg)
+                return
             self._handle_status_resp(msg.arbitration_id, bytes(msg.data))
             return
         f = self._parse_id(msg.arbitration_id)
         grp, seg, node, axis, direction, mnum, data = (
             f["grp"], f["seg"], f["node"], f["axis"], f["dir"], f["msg"], bytes(msg.data))
-        # 轴级(1~15)/臂级(21~25)帧 device_id 即 AXIS；节点级帧(axis=0，心跳等) 用 node 号
-        device_id = axis if axis != 0 else node
+        # device_id 不承载 NODE；节点级事件的 device_id 恒为0。
+        device_id = axis
         # module_id 直接取 CAN 帧 SEG 位域（模块号由帧自带，不做静态配置）
         module_id = seg
+        if module_id > 14:
+            self.get_logger().warning("⚠️ 收到非法SEG=%d的CAN帧，已丢弃" % module_id,
+                                      throttle_duration_sec=10.0)
+            return
 
         # ---------------- GRP=0 系统与安全 ----------------
         if grp == self.GRP_SYSTEM:
@@ -664,21 +843,22 @@ class CANBusBridge(Node):
                     #                               "state": state, "run": run_mask, "base": base_mask}
                     # self.node_lost.discard(node)
                     # self.pub_heartbeat.publish(Heartbeat(
-                    #     header=self._header(), module_id=module_id, node_id=node,
+                    #     header=self._header(module_id), module_id=module_id, device_id=0, node=node,
                     #     state=state, run_axis_mask=run_mask, base_valid_mask=base_mask))
                 elif mnum == 1:                                  # 看门狗告警
                     if len(data) >= 2:
                         self.get_logger().error("🚨 节点%d 看门狗告警 Src=%d Action=%d" % (node, data[0], data[1]))
-                        self._archive_event(module_id, node, self.EVT_WDG_WARN,
-                                            {"src": data[0], "action": data[1]}, "下位机看门狗告警")
+                        self._archive_event(module_id, 0, self.EVT_WDG_WARN,
+                                            {"node": node, "src": data[0], "action": data[1]}, "下位机看门狗告警")
                 elif mnum == 2:                                  # 节点故障
                     if len(data) >= 4:
                         self.get_logger().error(
                             "❌ 节点%d 故障 Err=%d Sev=%d TEC=%d REC=%d"
                             % (node, data[0], data[1], data[2], data[3])
                         )
-                        self._archive_event(module_id, node, self.EVT_NODE_FAULT,
-                                            {"err": data[0], "sev": data[1], "tec": data[2], "rec": data[3]},
+                        self._archive_event(module_id, 0, self.EVT_NODE_FAULT,
+                                            {"node": node, "err": data[0], "sev": data[1],
+                                             "tec": data[2], "rec": data[3]},
                                             "节点故障")
                 elif mnum == 3:                                  # 启动握手
                     if len(data) >= 4:
@@ -686,21 +866,25 @@ class CANBusBridge(Node):
                             "🤝 节点%d 上线 v%d.%d.%d type=%d"
                             % (node, data[0], data[1], data[3], data[2])
                         )
-                        self._archive_event(module_id, node, self.EVT_BOOT,
-                                            {"ver_major": data[0], "ver_minor": data[1],
+                        self._archive_event(module_id, 0, self.EVT_BOOT,
+                                            {"node": node, "ver_major": data[0], "ver_minor": data[1],
                                              "ver_patch": data[3], "node_type": data[2]},
                                             "节点上线握手")
             elif direction == self.DIR_EVENT and mnum == 0:      # 吸盘失压（PRI=0 臂级）
-                pressure_raw = struct.unpack_from('>i', data, 0)[0] if len(data) >= 4 else 0
-                loss_th = struct.unpack_from('>H', data, 4)[0] if len(data) >= 6 else 0
+                if not (21 <= axis <= 25) or len(data) < 6:
+                    self.get_logger().warning("⚠️ 失压帧AXIS/DLC无效（AXIS=%d DLC=%d），跳过" % (axis, len(data)))
+                    return
+                pressure_raw = struct.unpack_from('>i', data, 0)[0]
+                loss_th = struct.unpack_from('>H', data, 4)[0]
+                pressure_id = axis + 10
                 self.pub_vacuum_loss.publish(VacuumLoss(
-                    header=self._header(), module_id=module_id, device_id=device_id,
+                    header=self._header(module_id), module_id=module_id, device_id=pressure_id,
                     pressure_raw=pressure_raw, loss_threshold=loss_th))
                 self.get_logger().error(
                     "🌀 吸盘失压 臂=%d pressure=%d threshold=%d"
-                    % (axis - self.sensor_arm_base + 1, pressure_raw, loss_th)
+                    % (axis - 20, pressure_raw, loss_th)
                 )
-                self._archive_event(module_id, device_id, self.EVT_VACUUM_LOSS,
+                self._archive_event(module_id, pressure_id, self.EVT_VACUUM_LOSS,
                                     {"pressure_raw": pressure_raw, "loss_threshold": loss_th},
                                     "吸盘失压")
             return
@@ -708,18 +892,24 @@ class CANBusBridge(Node):
         # ---------------- GRP=2 运动反馈 ----------------
         if grp == self.GRP_MOTION_FB and direction == self.DIR_PERIODIC:
             if mnum == 0:                                        # 单轴角度 int32 (0.01°)
+                if not (1 <= axis <= self.axis_count) or len(data) < 4:
+                    self.get_logger().warning("⚠️ 轴角度帧AXIS/DLC无效（AXIS=%d DLC=%d），跳过" % (axis, len(data)))
+                    return
                 angle = struct.unpack_from('>i', data, 0)[0]
                 self._dispatch_axis_feedback(module_id, device_id, axis, angle)
                 self._archive_axis_angle_throttled(module_id, device_id, angle)
             elif mnum == 3:                                      # 轴状态字 DLC=4
-                status_bits = struct.unpack_from('>H', data, 0)[0] if len(data) >= 2 else 0
-                axis_state = data[2] if len(data) >= 3 else 0
+                if not (1 <= axis <= self.axis_count) or len(data) < 4:
+                    self.get_logger().warning("⚠️ 轴状态帧AXIS/DLC无效（AXIS=%d DLC=%d），跳过" % (axis, len(data)))
+                    return
+                status_bits = struct.unpack_from('>H', data, 0)[0]
+                axis_state = data[2]
                 base_valid = (status_bits >> 8) & 0x01
                 self.pub_axis_status.publish(AxisStatus(
-                    header=self._header(), module_id=module_id, device_id=device_id,
+                    header=self._header(module_id), module_id=module_id, device_id=device_id,
                     status_bits=status_bits, axis_state=axis_state, base_valid=base_valid))
             elif mnum == 4:                                      # 位置打包上报 DLC=8
-                if len(data) < 2:
+                if len(data) < 8:
                     self.get_logger().warning(
                         "⚠️ 位置打包帧长度不足（DLC=%d），跳过" % (len(data),),
                         throttle_duration_sec=10.0,
@@ -727,7 +917,11 @@ class CANBusBridge(Node):
                     return
                 start_axis = data[0]
                 axis_count = data[1]
-                for i in range(min(axis_count, 3)):
+                if not (1 <= axis_count <= 3) or start_axis < 1 or start_axis + axis_count - 1 > self.axis_count:
+                    self.get_logger().warning("⚠️ 位置打包帧轴范围无效（start=%d count=%d），跳过" %
+                                              (start_axis, axis_count))
+                    return
+                for i in range(axis_count):
                     off = 2 + i * 2
                     if off + 2 > len(data):
                         break
@@ -736,11 +930,32 @@ class CANBusBridge(Node):
                     did = ax
                     self._dispatch_axis_feedback(module_id, did, ax, a)
             elif mnum == 5:                                      # 命令应答 DLC=3
-                ack_msg = data[0] if len(data) >= 1 else 0
-                result = data[1] if len(data) >= 2 else 0
-                detail = data[2] if len(data) >= 3 else 0
+                if len(data) < 3:
+                    self.get_logger().warning("⚠️ 命令应答帧长度不足（DLC=%d），跳过" % len(data))
+                    return
+                ack_msg, result, detail = data[0], data[1], data[2]
+                pending = None
+                with self.motion_lock:
+                    candidate = self.motion_inflight
+                    if candidate and candidate['seg'] == module_id and candidate['axis'] == axis and ack_msg == 1:
+                        pending = candidate
+                        self.motion_inflight = None
+                        if result == 0:
+                            self.motion_active = pending
+                        elif result == 1:
+                            self.motion_retry_at = time.monotonic() + self.motion_busy_retry_delay
+                        else:
+                            self.motion_active = None
+                if pending and result == 1:
+                    key = (pending['module_id'], pending['axis'])
+                    with self.tx_lock:
+                        self.tx_queues.setdefault(key, deque()).appendleft((pending['delta'], pending['seg']))
+                elif pending and result != 0:
+                    self._clear_axis_queue(pending['axis'], pending['module_id'])
+                    self.get_logger().error("⛔ 轴%d 运动命令被拒绝 result=%d；该轴剩余分帧已撤销" %
+                                            (axis, result))
                 self.pub_cmd_ack.publish(CmdAck(
-                    header=self._header(), module_id=module_id, device_id=device_id,
+                    header=self._header(module_id), module_id=module_id, device_id=device_id,
                     ack_msg=ack_msg, result=result, detail=detail))
                 self._archive_event(module_id, device_id, self.EVT_CMD_ACK,
                                     {"ack_msg": ack_msg, "result": result, "detail": detail},
@@ -754,20 +969,24 @@ class CANBusBridge(Node):
 
         # ---------------- GRP=3 事件通知 ----------------
         if grp == self.GRP_EVENT and direction == self.DIR_EVENT:
+            if not (1 <= axis <= self.axis_count):
+                self.get_logger().warning("⚠️ 轴事件AXIS=%d不在1~%d，跳过" % (axis, self.axis_count))
+                return
             if mnum == 0:                                        # 到位通知 DLC=8
-                angle = struct.unpack_from('>i', data, 0)[0] if len(data) >= 4 else 0
-                pos_err = struct.unpack_from('>h', data, 4)[0] if len(data) >= 6 else 0
-                sb = data[6] if len(data) >= 7 else 0
-                fl = data[7] if len(data) >= 8 else 0
-                # 零点人工调零，下位机不回传基准（flags bit0 恒 0）：按“基准有效”上报，
-                # 否则上层会因基准无效永远判不到到位
-                fl_effective = fl | 0x01
+                if len(data) < 8:
+                    self.get_logger().warning("⚠️ 到位通知帧长度不足（DLC=%d），跳过" % len(data))
+                    return
+                angle = struct.unpack_from('>i', data, 0)[0]
+                pos_err = struct.unpack_from('>h', data, 4)[0]
+                sb = data[6]
+                fl = data[7]
                 self.pub_arrive.publish(ArriveNotification(
-                    header=self._header(), module_id=module_id, device_id=device_id,
-                    angle=angle, pos_error=pos_err, status_bits=sb, flags=fl_effective))
+                    header=self._header(module_id), module_id=module_id, device_id=device_id,
+                    angle=angle, pos_error=pos_err, status_bits=sb, flags=fl))
+                self._complete_motion(module_id, axis)
                 self.get_logger().info(
-                    "🎯 轴%d 到位 angle=%d(0.01) pos_err=%d status=0x%02X flags=0x%02X(原始0x%02X)"
-                    % (axis, angle, pos_err, sb, fl_effective, fl)
+                    "🎯 轴%d 到位 angle=%d(0.01) pos_err=%d status=0x%02X flags=0x%02X"
+                    % (axis, angle, pos_err, sb, fl)
                 )
                 self._archive_event(module_id, device_id, self.EVT_ARRIVE,
                                     {"angle": angle, "pos_error": pos_err,
@@ -780,8 +999,9 @@ class CANBusBridge(Node):
                         throttle_duration_sec=10.0,
                     )
                     return
+                self._complete_motion(module_id, axis)
                 self.pub_stop.publish(StopNotification(
-                    header=self._header(), module_id=module_id, device_id=device_id,
+                    header=self._header(module_id), module_id=module_id, device_id=device_id,
                     stop_reason=data[0], output_level=data[1]))
                 self.get_logger().warning(
                     "🛑 轴%d 停止 reason=%d(1=到位2=急停3=命令停止) output=%d"
@@ -791,12 +1011,15 @@ class CANBusBridge(Node):
                                     {"stop_reason": data[0], "output_level": data[1]},
                                     "轴停止")
             elif mnum == 2:                                      # 轴故障事件 DLC=6
-                fault_bits = struct.unpack_from('>H', data, 0)[0] if len(data) >= 2 else 0
-                la = data[2] if len(data) >= 3 else 0
-                det = data[3] if len(data) >= 4 else 0
-                dur = struct.unpack_from('>H', data, 4)[0] if len(data) >= 6 else 0
+                if len(data) < 6:
+                    self.get_logger().warning("⚠️ 轴故障帧长度不足（DLC=%d），跳过" % len(data))
+                    return
+                fault_bits = struct.unpack_from('>H', data, 0)[0]
+                la = data[2]
+                det = data[3]
+                dur = struct.unpack_from('>H', data, 4)[0]
                 self.pub_axis_fault.publish(AxisFault(
-                    header=self._header(), module_id=module_id, device_id=device_id,
+                    header=self._header(module_id), module_id=module_id, device_id=device_id,
                     fault_bits=fault_bits, local_action=la, detail=det, duration_ms=dur))
                 self.get_logger().error("❌ 轴%d 故障 bits=0x%04X" % (axis, fault_bits))
                 self._archive_event(module_id, device_id, self.EVT_AXIS_FAULT,
@@ -804,7 +1027,7 @@ class CANBusBridge(Node):
                                      "detail": det, "duration_ms": dur},
                                     "轴故障")
             elif mnum == 3:                                      # 回零状态 DLC=6
-                if len(data) < 2:
+                if len(data) < 6:
                     self.get_logger().warning(
                         "⚠️ 回零状态帧长度不足（DLC=%d），跳过" % (len(data),),
                         throttle_duration_sec=10.0,
@@ -812,9 +1035,9 @@ class CANBusBridge(Node):
                     return
                 hr = data[0]
                 bv = data[1]
-                angle = struct.unpack_from('>i', data, 2)[0] if len(data) >= 6 else 0
+                angle = struct.unpack_from('>i', data, 2)[0]
                 self.pub_home_status.publish(HomeStatus(
-                    header=self._header(), module_id=module_id, device_id=device_id,
+                    header=self._header(module_id), module_id=module_id, device_id=device_id,
                     home_result=hr, base_valid=bv, angle=angle))
                 self.get_logger().info("🏠 轴%d 回零 result=%d base_valid=%d angle=%d" % (axis, hr, bv, angle))
                 self._archive_event(module_id, device_id, self.EVT_HOME,
@@ -828,7 +1051,7 @@ class CANBusBridge(Node):
                     )
                     return
                 self.pub_limit_event.publish(LimitEvent(
-                    header=self._header(), module_id=module_id, device_id=device_id,
+                    header=self._header(module_id), module_id=module_id, device_id=device_id,
                     limit_type=data[0], output_level=data[1]))
                 self.get_logger().warning("⚠️ 轴%d 限位 type=%d" % (axis, data[0]))
                 self._archive_event(module_id, device_id, self.EVT_LIMIT,
@@ -838,64 +1061,94 @@ class CANBusBridge(Node):
 
         # ---------------- GRP=4 传感器（臂级 axis 21~25）----------------
         if grp == self.GRP_SENSOR:
+            if not (21 <= axis <= 25):
+                self.get_logger().warning("⚠️ 传感器帧AXIS=%d不在21~25，跳过" % axis,
+                                          throttle_duration_sec=10.0)
+                return
             if direction == self.DIR_PERIODIC:
                 if mnum == 0:                                    # 压力上报 DLC=6
-                    pressure_raw = struct.unpack_from('>i', data, 0)[0] if len(data) >= 4 else 0
-                    self.pub_all_feedback.publish(Feedback(
-                        header=self._header(), module_id=module_id,
-                        device_id=device_id, position=[float(pressure_raw)]))
-                    self._archive_sensor(module_id, device_id, pressure_raw, "压力传感器数据")
+                    if len(data) < 6:
+                        self.get_logger().warning("⚠️ 压力帧长度不足（DLC=%d），跳过" % len(data))
+                        return
+                    pressure_raw = struct.unpack_from('>i', data, 0)[0]
+                    pressure_n = pressure_raw / 1000.0 * self.pressure_g_to_n
+                    pressure_id = axis + 10
+                    self.sensor_seq = (self.sensor_seq + 1) & 0xFF
+                    self.pub_pressure.publish(SensorCmd(
+                        header=self._header(module_id), module_id=module_id, device_id=pressure_id,
+                        id=self.sensor_seq, position=[float(pressure_n)]))
+                    self._archive_sensor(module_id, pressure_id, pressure_n, "压力传感器数据(N)")
                 elif mnum == 1:                                  # 角速度 int16×3
-                    if len(data) >= 6:
-                        gx, gy, gz = struct.unpack_from('>hhh', data, 0)
-                        self._cache_imu(axis, module_id, gyro=(gx, gy, gz))
+                    if len(data) < 6:
+                        self.get_logger().warning("⚠️ IMU角速度帧长度不足（DLC=%d），跳过" % len(data))
+                        return
+                    gx, gy, gz = struct.unpack_from('>hhh', data, 0)
+                    self._cache_imu(axis, module_id, gyro=(gx, gy, gz))
                 elif mnum == 2:                                  # 加速度 int16×3
-                    if len(data) >= 6:
-                        ax, ay, az = struct.unpack_from('>hhh', data, 0)
-                        self._cache_imu(axis, module_id, accel=(ax, ay, az))
+                    if len(data) < 6:
+                        self.get_logger().warning("⚠️ IMU加速度帧长度不足（DLC=%d），跳过" % len(data))
+                        return
+                    ax, ay, az = struct.unpack_from('>hhh', data, 0)
+                    self._cache_imu(axis, module_id, accel=(ax, ay, az))
             elif direction == self.DIR_EVENT and mnum == 0:      # 通道停止通知
+                if not data:
+                    self.get_logger().warning("⚠️ 传感器停止帧缺少StopMask，跳过")
+                    return
                 self.get_logger().info("🔌 臂级传感器 axis=%d 停止 StopMask=0x%02X" % (axis, data[0]))
             return
 
         # ---------------- GRP=6 诊断 ----------------
         if grp == self.GRP_DIAG and direction == self.DIR_PERIODIC and mnum == 1:
+            if len(data) < 2:
+                self.get_logger().warning("⚠️ 诊断帧长度不足（DLC=%d），跳过" % len(data))
+                return
             self.get_logger().warning(
                 "🩺 CAN 链路 节点%d TEC=%d REC=%d" % (node, data[0], data[1]),
                 throttle_duration_sec=10.0,
             )
 
     def _dispatch_axis_feedback(self, module_id, device_id, axis, angle):
-        """统一发布轴位置反馈；module_id 来自帧 SEG，position 保留 CAN 原始单位。"""
-        # 发布节流：同角度且距上次发布 <20ms 时跳过（下位机原始上报可达 ~5.5kHz）
-        now = self._now_seconds()
-        prev = self.fb_pub_cache.get(device_id)
-        if prev is not None and prev[0] == angle and (now - prev[1]) < 0.02:
+        """发布MSG规定的物理单位位置，并按模块和轴限频。"""
+        now = time.monotonic()
+        key = (module_id, device_id)
+        prev = self.fb_pub_cache.get(key)
+        if prev is not None and (now - prev[1]) < 0.02:
             return
-        self.fb_pub_cache[device_id] = (angle, now)
-        fb = Feedback(header=self._header(), module_id=module_id,
-                      device_id=device_id, position=[float(angle)])
+        self.fb_pub_cache[key] = (angle, now)
+        fb = Feedback(header=self._header(module_id), module_id=module_id,
+                      device_id=device_id, position=[float(angle) / 100.0])
         self.pub_all_feedback.publish(fb)
 
     # ---------- IMU 两帧合并（臂级）----------
     def _cache_imu(self, axis, module_id, gyro=None, accel=None):
-        now = self._now_seconds()
-        c = self.imu_cache.setdefault(axis, {"ts": now})
-        c["ts"] = now
-        c["module_id"] = module_id
+        now = time.monotonic()
+        key = (module_id, axis)
+        c = self.imu_cache.setdefault(key, {})
         if gyro is not None:
             c["gyro"] = gyro
+            c["gyro_ts"] = now
         if accel is not None:
             c["accel"] = accel
+            c["accel_ts"] = now
         if "gyro" in c and "accel" in c:
+            if abs(c["gyro_ts"] - c["accel_ts"]) > 0.2:
+                if c["gyro_ts"] < c["accel_ts"]:
+                    c.pop("gyro", None)
+                    c.pop("gyro_ts", None)
+                else:
+                    c.pop("accel", None)
+                    c.pop("accel_ts", None)
+                return
             gx, gy, gz = c.pop("gyro")
             ax, ay, az = c.pop("accel")
-            # 臂级 device_id 即 AXIS（21~25）；module_id 取帧 SEG
-            device_id = axis
-            m = GyroFeedback(header=self._header(), module_id=c["module_id"], device_id=device_id)
+            c.pop("gyro_ts", None)
+            c.pop("accel_ts", None)
+            device_id = axis + 15
+            m = GyroFeedback(header=self._header(module_id), module_id=module_id, device_id=device_id)
             m.gyro_x, m.gyro_y, m.gyro_z = (v * self.gyro_scale for v in (gx, gy, gz))
             m.accel_x, m.accel_y, m.accel_z = (v * self.acc_scale for v in (ax, ay, az))
             self.pub_gyro.publish(m)
-            self._archive_gyro(c["module_id"], device_id, m)
+            self._archive_gyro(module_id, device_id, m)
 
     # ======================================================================
     # 心跳看门狗
@@ -921,6 +1174,8 @@ class CANBusBridge(Node):
     def _init_archive_db(self):
         self.db_lock = threading.Lock()
         self.db_dirty = False
+        self.db_queue = queue.Queue(maxsize=10000)
+        self.db_worker_stop = threading.Event()
         db_path = os.environ['DB_PATH']
         self.db_conn = sqlite3.connect(db_path, check_same_thread=False)
         self.db_conn.execute("PRAGMA journal_mode=WAL;")
@@ -957,6 +1212,8 @@ class CANBusBridge(Node):
         """)
         self.db_conn.commit()
         self.db_timer = self.create_timer(1.0, self._sync_db)
+        self.db_thread = threading.Thread(target=self._db_writer_loop, name='hardware-db-writer', daemon=True)
+        self.db_thread.start()
         self.get_logger().info("🗄️ CAN 数据归档库已连接（Sensor_logs + Can_event_log）")
 
     def _insert_sensor_log(self, module_id, device_id, payload, note):
@@ -971,42 +1228,32 @@ class CANBusBridge(Node):
 
     def _archive_sensor(self, module_id, device_id, value, note):
         """归档轴角度/压力等单值上行数据到 Sensor_logs；module_id 取 CAN 帧 SEG"""
-        with self.db_lock:
-            try:
-                self._insert_sensor_log(module_id, device_id, {
-                    "module_id": module_id,
-                    "device_id": device_id,
-                    "value": float(value)
-                }, note)
-            except Exception as e:
-                self.get_logger().error("Sensor_logs 归档失败: %s" % (e,), throttle_duration_sec=10.0)
+        self._enqueue_db('sensor', (module_id, device_id, {
+            "module_id": module_id, "device_id": device_id, "value": float(value)}, note))
 
     def _archive_axis_angle_throttled(self, module_id, device_id, angle):
-        """轴角度归档节流：角度变化或距上次归档 ≥1s 才写库
+        """轴位置归档限频：独立于角度变化，每个(module_id, device_id)最多1Hz
 
         下位机按 DIR_PERIODIC 高频（实测 ~1kHz）上报位置，逐帧落库会让
         Sensor_logs 每分钟增加数万行并长期持有 SQLite 写锁，导致后端与各
         轴节点写库超时（database is locked）。
         """
-        prev = self.fb_archive_cache.get(device_id)
-        now = time.time()
-        if prev is not None and prev[0] == angle and (now - prev[1]) < 1.0:
+        key = (module_id, device_id)
+        now = time.monotonic()
+        prev = self.fb_archive_cache.get(key)
+        if prev is not None and (now - prev[1]) < 1.0:
             return
-        self.fb_archive_cache[device_id] = (angle, now)
-        self._archive_sensor(module_id, device_id, angle, "轴角度反馈(0.01°)")
+        self.fb_archive_cache[key] = (angle, now)
+        self._archive_sensor(module_id, device_id, angle / 100.0, "轴位置反馈(度/mm)")
 
     def _archive_gyro(self, module_id, device_id, m):
         """归档 IMU（加速度+角速度，已换算物理单位）上行数据到 Sensor_logs"""
-        with self.db_lock:
-            try:
-                self._insert_sensor_log(module_id, device_id, {
-                    "module_id": module_id,
-                    "device_id": device_id,
-                    "acc_x": m.accel_x, "acc_y": m.accel_y, "acc_z": m.accel_z,
-                    "gyro_x": m.gyro_x, "gyro_y": m.gyro_y, "gyro_z": m.gyro_z
-                }, "IMU惯性数据")
-            except Exception as e:
-                self.get_logger().error("Sensor_logs 归档失败: %s" % (e,), throttle_duration_sec=10.0)
+        self._enqueue_db('sensor', (module_id, device_id, {
+            "module_id": module_id,
+            "device_id": device_id,
+            "acc_x": m.accel_x, "acc_y": m.accel_y, "acc_z": m.accel_z,
+            "gyro_x": m.gyro_x, "gyro_y": m.gyro_y, "gyro_z": m.gyro_z
+        }, "IMU惯性数据"))
 
     def _insert_event_log(self, module_id, device_id, event_type, payload, note):
         """写入 Can_event_log：Is_read=1（上行），事件详情以 JSON 存入 Data 字段"""
@@ -1022,20 +1269,44 @@ class CANBusBridge(Node):
 
     def _archive_event(self, module_id, device_id, event_type, payload, note):
         """归档事件类上行数据到 Can_event_log；module_id 取 CAN 帧 SEG"""
-        with self.db_lock:
+        self._enqueue_db('event', (module_id, device_id, event_type, payload, note))
+
+    def _enqueue_db(self, kind, args):
+        try:
+            self.db_queue.put_nowait((kind, args))
+        except queue.Full:
+            self.get_logger().error("数据库归档队列已满，丢弃%s记录" % kind,
+                                    throttle_duration_sec=10.0)
+
+    def _db_writer_loop(self):
+        while not self.db_worker_stop.is_set() or not self.db_queue.empty():
             try:
-                self._insert_event_log(module_id, device_id, event_type, payload, note)
+                kind, args = self.db_queue.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            try:
+                with self.db_lock:
+                    if kind == 'sensor':
+                        self._insert_sensor_log(*args)
+                    elif kind == 'event':
+                        self._insert_event_log(*args)
             except Exception as e:
-                self.get_logger().error("Can_event_log 归档失败: %s" % (e,), throttle_duration_sec=10.0)
+                self.get_logger().error("数据库归档失败: %s" % (e,), throttle_duration_sec=10.0)
+            finally:
+                self.db_queue.task_done()
 
     def _sync_db(self):
         if self.db_dirty:
-            with self.db_lock:
+            if not self.db_lock.acquire(blocking=False):
+                return
+            try:
                 try:
                     self.db_conn.commit()
                     self.db_dirty = False
                 except Exception:
                     self.db_conn.rollback()
+            finally:
+                self.db_lock.release()
 
     def close(self):
         self.running = False
@@ -1043,16 +1314,25 @@ class CANBusBridge(Node):
         for timer in (getattr(self, 'tx_timer', None), getattr(self, 'db_timer', None)):
             if timer is not None:
                 timer.cancel()
+        if hasattr(self, 'db_worker_stop'):
+            self.db_worker_stop.set()
         # 先让读线程退出 recv 循环，避免关闭设备时仍有未完成的 USB 读传输
         if self.read_thread.is_alive():
             self.read_thread.join(timeout=2.0)
-        try:
-            with self.db_lock:
-                if self.db_dirty:
-                    self.db_conn.commit()
-                self.db_conn.close()
-        except Exception:
-            pass
+        db_stopped = True
+        if hasattr(self, 'db_thread') and self.db_thread.is_alive():
+            self.db_thread.join(timeout=5.0)
+            db_stopped = not self.db_thread.is_alive()
+        if db_stopped:
+            try:
+                with self.db_lock:
+                    if self.db_dirty:
+                        self.db_conn.commit()
+                    self.db_conn.close()
+            except Exception:
+                pass
+        else:
+            self.get_logger().error("⚠️ 数据库归档线程仍在写入，跳过关闭连接以避免并发关闭")
         with self.bus_lock:
             if self.bus is not None:
                 try:

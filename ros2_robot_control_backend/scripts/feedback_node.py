@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+"""
+反馈节点 - 硬件反馈解析与指令转发
+"""
 
 import os
 
@@ -57,8 +60,8 @@ class FeedbackNode(Node):
         topic_all_feedback = os.environ['ROS_TOPIC_ALL_FEEDBACK']
 
         # ---------- QOS配置 ---------- #
-        qos = QoSProfile(depth = 10, reliability=ReliabilityPoilcy.RELIABLE)
-        feedback_qos = QoSProfile(depth=10, reliability=ReliabilityPoilcy.BEST_EFFOPT)
+        qos = QoSProfile(depth = 10, reliability=ReliabilityPolicy.RELIABLE)
+        feedback_qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT)
 
         self.pub_arm_cmd = self.create_publisher(IntCmd, topic_arm_cmd, qos)
         self.pub_rot_fb = self.create_publisher(RotationCmd, topic_rot_fb, qos)

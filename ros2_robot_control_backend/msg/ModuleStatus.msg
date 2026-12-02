@@ -11,5 +11,5 @@ uint8 arm_slot          # data[2] 高 4 位：臂位 1~5
 uint8 axis_base         # data[2] 低 4 位：本臂起始全局AXIS（1/4/7/10/13）
 uint8 exist_mask        # 电机存在掩码：bit0~2 = 电机1~3（三电机正常 0x07）
 uint8 ready_mask        # 电机就绪掩码：bit0~2 = 电机1~3（三电机正常 0x07）
-uint8 module_state      # 固件内部状态位；上位机不解析，不作绑定判据
+uint8 module_state      # bit0=已绑定 bit1=允许运动 bit2=急停锁存 bit3=轴限位/编码器故障
 uint16 token            # 请求 Token 低 16 位（用于应答匹配）
