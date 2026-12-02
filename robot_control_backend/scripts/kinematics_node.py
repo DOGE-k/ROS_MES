@@ -424,9 +424,13 @@ class KinematicsNode:
             mid = mod["module_id"]
             arm_items = mod["alpha_beta"]
             arm_results = []
-            tasks = [self.executor.submit(self.process_single_arm, item) for item in arm_items]
-            for task, item in zip(tasks, arm_items):
-                res = task.result()
+
+            # 串行遍历，不再向 self.executor 提交：
+            # process_module 本身已经跑在线程池里（task_callback 里 submit 的），
+            # 内层再 submit 到同一个池，MAX_WORKERS=4 且模块数 ≥4 时，
+            # 4 个 process_module 占满池并在 result() 上阻塞，内层任务永远排不上队，永久死锁。
+            for item in arm_items:
+                res = self.process_single_arm(item)
                 res["arm_id"] = item["arm_id"]
                 res["base_pos"] = item["base"]
                 res["strategy"] = item.get("strategy", "unknown")

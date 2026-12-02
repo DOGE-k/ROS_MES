@@ -185,7 +185,11 @@ class FusionPointSelector:
         if r < 1e-6:
             return False
         dxy = float(np.linalg.norm(d[:2]))
-        phi = np.degrees(np.arcsin(np.clip(dxy / r, -1.0, 1.0)))
+        # 摆动角口径必须与 kinematics_node.solve_3dof 一致：atan2(dxy, dz)，值域 0~180°。
+        # 之前用 arcsin(dxy/r)，值域只有 0~90°，等价于 arccos(dz/r)，
+        # 目标低于基座（dz<0）时真实摆动角是 180°-arcsin，这里却给出一个小于 90° 的锐角，
+        # 会把「在下方、根本摆不到」的目标判成可达，下游再裁限位照发，臂就托空。
+        phi = np.degrees(np.arctan2(dxy, d[2]))
         return (Config.ARM_MIN_EXTEND <= r <= Config.ARM_MAX_EXTEND) and (phi <= Config.MAX_SWING_ANGLE)
 
     def find_optimal_point(self, base, points):
@@ -194,8 +198,9 @@ class FusionPointSelector:
         local = points - base
         r = np.linalg.norm(local, axis=1)
         dxy = np.linalg.norm(local[:, :2], axis=1)
-        r_safe = np.where(r < 1e-6, 1e-6, r)
-        phi = np.arcsin(np.clip(dxy / r_safe, -1, 1))
+        # 同样用 atan2(dxy, dz) 而非 arcsin(dxy/r)：目标落在基座平面以下时，
+        # arcsin 会把 180°-真实摆动角当成摆动角，选出够不到的点。
+        phi = np.arctan2(dxy, local[:, 2])
         # 硬约束：臂长在伸缩行程内 + 摆动角在软限位内（phi 只做惩罚会选出够不到的点）
         valid_mask = (r >= Config.ARM_MIN_EXTEND) & (r <= Config.ARM_MAX_EXTEND) & \
                      (phi <= np.radians(Config.MAX_SWING_ANGLE))
