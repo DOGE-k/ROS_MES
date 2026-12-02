@@ -321,8 +321,10 @@ class PointSelectorNode:
 
     @staticmethod
     def arm_to_ids(arm_id):
-        mapping = {1: 32, 2: 64, 3: 96}
-        return mapping.get(arm_id, 0)
+        # V2 是 5 臂系统，单元号即臂号，必须与 kinematics_node.arm_to_unit 保持一致。
+        # 旧映射 {1:32, 2:64, 3:96} 是 3 臂时代的编号，5 臂下臂4/臂5 都取到默认值 0，
+        # coord_dict 的 key 互相覆盖，落库只剩 3 条。
+        return arm_id if 1 <= arm_id <= 5 else 0
 
     def task_callback(self, msg):
         try:
@@ -387,18 +389,39 @@ class PointSelectorNode:
             pts = np.array(mod["points"])
             arms = np.array(mod["arms"])
             arm_results = []
-            tasks = []
+
+            # 分带（田）：每个臂只在自己基座两侧各半个臂间距的条带里选点。
+            # 不分带时 5 个臂看到的是同一整块点云，会各自独立选出同一个最优点
+            # （实测臂1/臂2 目标点完全重合、臂4/臂5 只差 1.68cm），
+            # 全靠摆动限位把越界的臂拉回来才没撞，属于侥幸而不是设计保证。
+            # 条带以基座为中心、宽度 = 臂间距（模块 Y 尺寸 / 臂数），相邻不重叠。
+            spacing = float(arms[1][1] - arms[0][1]) if len(arms) >= 2 else 0.0
+
+            # 刻意用串行循环，不再往 self.executor 里 submit：
+            # process_module 本身已经跑在线程池里，内层再 submit 到同一个池，
+            # 池满（MAX_WORKERS=4 且模块数 ≥4）时外层任务等内层、内层等空位，永久死锁。
             for i, base in enumerate(arms):
-                tasks.append({
-                    "arm_id": i + 1,
-                    "base": base,
-                    "future": self.executor.submit(self.selector.process_arm, base, pts.copy())
-                })
-            for task in tasks:
-                alpha, beta, strategy = task["future"].result()
+                if spacing > 1e-6:
+                    lo = base[1] - spacing / 2.0
+                    hi = base[1] + spacing / 2.0
+                    # 最后一条带闭右端，避免模块最外侧的点被漏掉
+                    if i == len(arms) - 1:
+                        seg = pts[(pts[:, 1] >= lo) & (pts[:, 1] <= hi)]
+                    else:
+                        seg = pts[(pts[:, 1] >= lo) & (pts[:, 1] < hi)]
+                else:
+                    seg = pts
+
+                if len(seg) == 0:
+                    # 本条带内没有工件：本臂不动作，绝不退回别的臂的料
+                    alpha, beta, _ = self.selector._create_default_result(base)
+                    strategy = "no_material"
+                else:
+                    alpha, beta, strategy = self.selector.process_arm(base, seg)
+
                 arm_results.append({
-                    "arm_id": task["arm_id"],
-                    "base": np.round(task["base"], 2).tolist(),
+                    "arm_id": i + 1,
+                    "base": np.round(base, 2).tolist(),
                     "alpha": np.round(alpha, 2).tolist(),
                     "beta": np.round(beta, 4).tolist(),
                     "strategy": strategy

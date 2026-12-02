@@ -166,7 +166,10 @@ def move_to_origin(points):
     min_y, max_y = np.min(points[:,1]), np.max(points[:,1])
     min_z = np.min(points[:,2])
 
-    SAFE_LIMIT_X, SAFE_LIMIT_Y = 15.0, 35.0
+    # 阈值 = 模块尺寸本身：工件塞得进一个模块才居中，塞不进就贴边（由切分逻辑切成多块）。
+    # 原来写死 15/35 是 10x30 模块时代的余量，模块改 10x50 后 35 会把 40cm 工件
+    # 判成「放得下」，居中后两头直接溢出托盘。
+    SAFE_LIMIT_X, SAFE_LIMIT_Y = float(MODULE_SIZE_X), float(MODULE_SIZE_Y)
     obj_w_x = max_x - min_x
     obj_h_y = max_y - min_y
 
