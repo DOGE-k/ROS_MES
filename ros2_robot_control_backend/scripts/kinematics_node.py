@@ -16,6 +16,7 @@
 
 import os
 import json
+import traceback
 import numpy as np
 import math
 import time
@@ -262,7 +263,7 @@ class KinematicsNode(Node):
             fut = self.compute_pool.submit(self._task_work, msg.data)
             fut.add_done_callback(self._on_task_done)
         except Exception as e:
-            self.get_logger().error(f"节点B回调异常: {str(e)}", exc_info=True)
+            self.get_logger().error(f"节点B回调异常: {e}\n{traceback.format_exc()}")
 
     def _task_work(self, json_str):
         start_time = time.time()
@@ -316,7 +317,7 @@ class KinematicsNode(Node):
             ret = future.result()
             self.get_logger().info(f"节点B 处理 {ret['module_cnt']} 个模块 | 耗时 {ret['ms']}ms")
         except Exception as e:
-            self.get_logger().error(f"节点B计算任务完成回调异常: {str(e)}", exc_info=True)
+            self.get_logger().error(f"节点B计算任务完成回调异常: {e}\n{traceback.format_exc()}")
 
     def _drain_arm_queues(self):
         """固定周期扫描所有臂的队列；到点就发一条，队列空则什么都不做。"""
@@ -477,7 +478,7 @@ class KinematicsNode(Node):
                 arm_results.append(res)
             return {"module_id": mid, "arm_result": arm_results}
         except Exception as e:
-            self.get_logger().error(f"模块解算异常: {str(e)}", exc_info=True)
+            self.get_logger().error(f"模块解算异常: {e}\n{traceback.format_exc()}")
             return None
 
     def process_single_arm(self, item):

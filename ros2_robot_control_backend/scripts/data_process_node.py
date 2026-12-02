@@ -11,6 +11,7 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.callback_groups import ReentrantCallbackGroup
 from concurrent.futures import ThreadPoolExecutor
 import json
+import traceback
 import numpy as np
 import open3d as o3d
 from std_msgs.msg import String
@@ -301,7 +302,7 @@ class DataProcessNode(Node):
             fut = self.compute_pool.submit(self._pointcloud_work, payload)
             fut.add_done_callback(self._on_work_done)
         except Exception as e:
-            self.get_logger().error(f"订阅回调异常 {str(e)}", exc_info=True)
+            self.get_logger().error(f"订阅回调异常 {e}\n{traceback.format_exc()}")
 
     def _pointcloud_work(self, json_str):
         """【完整复用ROS1业务流水线，一行业务逻辑不改】"""
@@ -388,7 +389,7 @@ class DataProcessNode(Node):
             self.pub_module_task.publish(msg_out)
             self.get_logger().info(f"📤 已发送 {len(modules)} 个模块任务到calculation_node")
         except Exception as e:
-            self.get_logger().error(f"点云处理任务失败: {str(e)}", exc_info=True)
+            self.get_logger().error(f"点云处理任务失败: {e}\n{traceback.format_exc()}")
 
     def shutdown_hook(self):
         """优雅关闭计算线程池"""

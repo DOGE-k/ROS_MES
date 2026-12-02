@@ -15,6 +15,7 @@
 import os
 import json
 import time
+import traceback
 import sqlite3
 import numpy as np
 import open3d as o3d
@@ -403,7 +404,7 @@ class PointSelectorNode(Node):
                 self.pub_alpha_beta.publish(msg_out)
                 self.get_logger().info(f"节点A 发送 {len(out)} 个模块（αβ结果）")
         except Exception as e:
-            self.get_logger().error(f"计算任务完成回调异常 {str(e)}", exc_info=True)
+            self.get_logger().error(f"计算任务完成回调异常 {e}\n{traceback.format_exc()}")
 
     def _save_module_record(self, module_id, coord_dict, position_dict):
         """记录整模块结果：DB V2.0 规定 Device_id 留空；Unit_id 为模块级记录亦留空（臂信息在 JSON 内）"""
@@ -462,7 +463,7 @@ class PointSelectorNode(Node):
                 })
             return {"module_id": mid, "alpha_beta": arm_results}
         except Exception as e:
-            self.get_logger().error(f"模块处理异常: {str(e)}", exc_info=True)
+            self.get_logger().error(f"模块处理异常: {e}\n{traceback.format_exc()}")
             return None
 
     def publish_stats(self):
