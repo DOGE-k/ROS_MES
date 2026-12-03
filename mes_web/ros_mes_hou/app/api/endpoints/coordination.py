@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import time
 from contextlib import nullcontext
@@ -11,13 +12,16 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Response
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.logging_setup import current_operator_name
 from app.db import models
 from app.db.database import get_db
 from app.ros import get_ros_dispatcher
 from app.ros.base import RosbridgeError
+from app.ros.control_session import format_bindings, session_manager
 from app.ros.rosbridge import build_drawing_path_publish_payload
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 POINTCLOUD_VIEW_BASE_URL = os.getenv("POINTCLOUD_VIEW_BASE_URL", "http://localhost:5000")
 POINTCLOUD_VIEW_NAMES = {"top", "front", "side"}
@@ -92,6 +96,36 @@ def proxy_pointcloud_view(view_name: str, connection_revision: int | None = None
     return Response(content=content, media_type=media_type)
 
 
+def _drawing_targets(payload, db, revision):
+    fields = ("device_id", "module_id", "unit_id", "unit_row_id")
+    targets = {name: payload.get(name) for name in fields}
+    session_id = payload.get("session_id")
+    bindings = payload.get("bindings")
+    if session_id is not None:
+        if not isinstance(session_id, str) or not session_id.strip():
+            raise HTTPException(422, "session_id 必须是非空字符串")
+        session = session_manager.read(db, session_id, current_revision=revision)
+        if session is None:
+            raise HTTPException(409, "会话已失效或不存在，请重新确认机械臂后下发图纸")
+        bindings = session["bindings"]
+    if bindings is None:
+        for name, value in targets.items():
+            if value is None:
+                raise HTTPException(422, f"missing {name}")
+        return targets, {}
+    if not isinstance(bindings, list) or not bindings or not all(isinstance(item, dict) for item in bindings):
+        raise HTTPException(422, "bindings 必须是非空的模块绑定对象列表")
+
+    first = bindings[0]
+    for name in fields:
+        if targets[name] is None:
+            targets[name] = first.get(name)
+    unit_ids = first.get("unit_ids")
+    if targets["unit_id"] is None and isinstance(unit_ids, list) and unit_ids:
+        targets["unit_id"] = unit_ids[0]
+    return targets, {"session_id": session_id, "bindings": bindings}
+
+
 @router.post("/send")
 def send_coordination(
     payload: dict = Body(...),
@@ -102,20 +136,9 @@ def send_coordination(
     dispatcher = dispatcher or get_ros_dispatcher()
     if payload.get("connection_revision") is not None and payload["connection_revision"] != getattr(dispatcher, "revision", None):
         raise HTTPException(409, "连接配置已更改，请重新确认机械臂后下发图纸")
-    device_id = payload.get("device_id")
-    module_id = payload.get("module_id")
-    unit_id = payload.get("unit_id")
-    unit_row_id = payload.get("unit_row_id")
+    targets, job = _drawing_targets(payload, db, getattr(dispatcher, "revision", None))
     drawing_id = payload.get("drawing_id")
 
-    if device_id is None:
-        raise HTTPException(status_code=422, detail="missing device_id")
-    if module_id is None:
-        raise HTTPException(status_code=422, detail="missing module_id")
-    if unit_id is None:
-        raise HTTPException(status_code=422, detail="missing unit_id")
-    if unit_row_id is None:
-        raise HTTPException(status_code=422, detail="missing unit_row_id")
     source = payload.get("drawing_source", "database")
     drawing_mode = getattr(dispatcher, "connection_settings", {}).get("drawing_mode", "real")
     if drawing_mode == "skip":
@@ -129,16 +152,17 @@ def send_coordination(
 
     try:
         dispatch_payload = {
-            "device_id": int(device_id),
-            "module_id": int(module_id),
-            "unit_id": int(unit_id),
-            "unit_row_id": int(unit_row_id),
+            **{name: int(value) if value is not None else None for name, value in targets.items()},
             "drawing_id": int(drawing_id) if drawing_id is not None else None,
             "drawing_source": source,
+            **job,
         }
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail="invalid module, unit, or drawing id") from exc
 
+    started = time.perf_counter()
+    operator = current_operator_name()
+    drawing_desc = "builtin_mock"
     if source == "builtin_mock":
         # 内置示例不创建业务图纸，也不构造可发送给真实 ROS 的路径。
         ros_payload = {"drawing_source": "builtin_mock"}
@@ -149,22 +173,44 @@ def send_coordination(
             raise HTTPException(status_code=404, detail="drawing not found")
         if not drawing.Drawingfile:
             raise HTTPException(status_code=422, detail="drawing file path is empty")
-        ros_payload = build_drawing_path_publish_payload(to_ros_node_relative_path(drawing.Drawingfile))
+        rel_path = to_ros_node_relative_path(drawing.Drawingfile)
+        drawing_desc = f"database(id={dispatch_payload['drawing_id']}, file={rel_path})"
+        ros_payload = build_drawing_path_publish_payload(rel_path)
     ros_payload["business"] = dispatch_payload
+    target_summary = (
+        format_bindings(job.get("bindings", []))
+        if job.get("bindings")
+        else f"模块{dispatch_payload.get('module_id')}(unit={dispatch_payload.get('unit_id')})"
+    )
 
     with dispatcher.operation() if hasattr(dispatcher, "operation") else nullcontext():
         try:
             dispatch_result = dispatcher.dispatch("drawing_path", ros_payload)
         except RosbridgeError as exc:
+            elapsed_ms = (time.perf_counter() - started) * 1000
+            logger.warning(
+                "❌ 图纸下发失败 | 操作员=%s | session=%s | 模式=%s | 图纸=%s | 目标=%s | 耗时=%.0fms | 原因=%s",
+                operator, job.get("session_id") or "-", drawing_mode, drawing_desc, target_summary, elapsed_ms, exc,
+            )
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
         simulated = dispatch_result.get("simulated") is True
         views_ready = True if simulated else (
             wait_for_views(base_url=dispatcher.connection_settings["pointcloud_url"])
             if wait_for_views is wait_for_pointcloud_views and hasattr(dispatcher, "connection_settings") else wait_for_views())
+        elapsed_ms = (time.perf_counter() - started) * 1000
         if not views_ready:
+            logger.warning(
+                "❌ 图纸下发后三视图等待超时 | 操作员=%s | session=%s | 模式=%s | 图纸=%s | 目标=%s | 耗时=%.0fms",
+                operator, job.get("session_id") or "-", drawing_mode, drawing_desc, target_summary, elapsed_ms,
+            )
             raise HTTPException(status_code=504, detail="pointcloud views generation timed out")
 
+        logger.info(
+            "📐 图纸下发完成 | 操作员=%s | session=%s | 模式=%s(%s) | 图纸=%s | 目标=%s | 耗时=%.0fms",
+            operator, job.get("session_id") or "-", drawing_mode,
+            "mock" if simulated else "real", drawing_desc, target_summary, elapsed_ms,
+        )
         return {
             "code": 200,
             "message": "图纸下发模拟成功，三视图为模拟预览" if simulated else "target drawing path dispatched and pointcloud views are ready",

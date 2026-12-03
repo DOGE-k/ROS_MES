@@ -183,6 +183,33 @@ class FineTuningRecordSemanticsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("moved", self.records(job["id"])[0].outcome)
         self.assertEqual("moved", data["steps"][0]["outcome"])
 
+    async def test_mock_mark_no_motion_reverts_simulated_measurement_and_restores_on_undo(self):
+        from app.ros.mock_client import mock_robot
+        client = RecordingClient(positions={1: 7.50})
+        client.execution_mode = "mock"
+        mock_robot.positions[(0, 1)] = 7.52
+        try:
+            job = await self.manager.start(self.request(adjustments=[{"parameter_name": "rotation", "position": 0.02}]), client, 1)
+            await asyncio.wait_for(self.manager.tasks[job["id"]], 2)
+
+            marked = self.manager.set_outcome(job["id"], "rotation", True, operator_id=1)
+            step = marked["steps"][0]
+            self.assertEqual("no_motion", step["outcome"])
+            self.assertAlmostEqual(7.50, step["observed_angle"])
+            self.assertAlmostEqual(0.0, step["observed_delta"])
+            self.assertAlmostEqual(-0.02, step["deviation"])
+            self.assertAlmostEqual(7.50, mock_robot.positions[(0, 1)])
+
+            reverted = self.manager.set_outcome(job["id"], "rotation", False, operator_id=1)
+            step_rev = reverted["steps"][0]
+            self.assertEqual("moved", step_rev["outcome"])
+            self.assertAlmostEqual(7.52, step_rev["observed_angle"])
+            self.assertAlmostEqual(0.02, step_rev["observed_delta"])
+            self.assertAlmostEqual(0.0, step_rev["deviation"])
+            self.assertAlmostEqual(7.52, mock_robot.positions[(0, 1)])
+        finally:
+            mock_robot.positions.pop((0, 1), None)
+
     async def test_mark_rejected_while_batch_still_running(self):
         client = RecordingClient(complete=False)
         job = await self.manager.start(self.request(), client, 1)

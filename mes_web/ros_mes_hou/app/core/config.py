@@ -1,10 +1,26 @@
 # app/core/config.py
 import os
+import sys
 from typing import List
 
 from dotenv import load_dotenv
 
-load_dotenv()
+
+def _running_under_tests() -> bool:
+    """判断当前进程是否是测试运行。
+
+    测试必须自包含：不读 .env，只用代码默认值。否则本机的 .env（改 ROS_VERSION、
+    改 DATABASE_URL 等）会让用例结果随环境变化——同一份代码在不同机器上跑出不同
+    结论，这是不该有的耦合。
+    """
+    if os.getenv("MES_TESTING", "") in ("1", "true", "True", "yes"):
+        return True
+    argv = " ".join(sys.argv).lower()
+    return "unittest" in argv or "pytest" in argv
+
+
+if not _running_under_tests():
+    load_dotenv()
 
 
 def _find_project_root(start_dir: str) -> str:
@@ -46,7 +62,11 @@ class Settings:
     MODULE_CONFIRM_ACK_WAIT_S: float = float(os.getenv("ROS_MODULE_CONFIRM_ACK_WAIT_S", "35.0"))
     # 业务 module_id 到 ROS 下位机 SEG(0~14) 的显式映射。
     # 不允许根据业务模块号猜 SEG；部署时请按现场模块表覆盖此 JSON。
-    ROS_MODULE_SEG_MAP: str = os.getenv("ROS_MODULE_SEG_MAP", '{"17": 0}')
+    ROS_MODULE_SEG_MAP: str = os.getenv(
+        "ROS_MODULE_SEG_MAP",
+        '{"17":0,"18":1,"19":2,"20":3,"21":4,"22":5,"23":6,"24":7,'
+        '"33":8,"34":9,"35":10,"36":11,"37":12,"38":13,"39":14}',
+    )
     BACKEND_CORS_ORIGINS: List[str] = [
         origin.strip()
         for origin in os.getenv("BACKEND_CORS_ORIGINS", "*").split(",")

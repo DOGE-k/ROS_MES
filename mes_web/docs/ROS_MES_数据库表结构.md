@@ -15,7 +15,7 @@
 | 4 | `control_safety` | 全局安全状态表 | 3 | MES 前后端 |
 | 5 | `control_stop_holds` | 局部停记录表 | 11 | MES 前后端 |
 | 6 | `ros_debug_settings` | ROS 调试设置表 | 3 | MES 前后端 |
-| 7 | `control_sessions` | 模块握手会话表 | 13 | MES 前后端 |
+| 7 | `control_sessions` | 模块握手会话表 | 14 | MES 前后端 |
 | 8 | `fine_tuning_config` | 微调配置表 | 9 | MES 前后端 |
 | 9 | `Drawings` | 图纸表 | 10 | MES 前后端 |
 | 10 | `DrawingsVersion` | 图纸版本表 | 9 | MES 前后端 |
@@ -164,7 +164,8 @@
 | `x` | INTEGER | 是 |  |  | 模块地址高 4 位 |
 | `y` | INTEGER | 是 |  |  | 模块地址低 4 位 |
 | `seg` | INTEGER | 否 |  |  | 模块组号（CAN 帧 SEG 位域） |
-| `unit_ids_json` | TEXT | 否 |  |  | 本次绑定的机械臂 Unit_ID 列表 JSON |
+| `unit_ids_json` | TEXT | 否 |  |  | 最近绑定模块的机械臂 Unit_ID 列表 JSON |
+| `bindings_json` | TEXT | 是 |  |  | 已绑定模块列表 JSON；旧会话为空时使用顶层模块与 Unit_ID 列表 |
 | `connection_revision` | INTEGER | 是 |  |  | 建立会话时的后端连接版本号；版本变化则旧会话不可续接 |
 | `creator_id` | INTEGER | 否 |  | 1 |  |
 | `created_at` | DATETIME | 是 |  | 当前时间 |  |

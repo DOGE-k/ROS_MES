@@ -140,7 +140,7 @@ class RosDebugSettings(Base):
 
 
 class ControlSession(Base):
-    """一次成功的模块握手登记为可续接会话。
+    """记录一个可续接会话内已成功确认的模块和机械臂。
 
     只记录 MES 侧的会话事实（模块、组号、机械臂、连接版本），不代表设备仍保持绑定；
     续接读取本表，不发送任何模块确认指令，也不自动重发运动。
@@ -157,8 +157,10 @@ class ControlSession(Base):
     y = Column(Integer, nullable=True)
     # 模块组号（CAN 帧 SEG 位域）
     seg = Column(Integer, nullable=False)
-    # 本次绑定的机械臂 Unit_ID 列表 JSON
+    # 最近绑定模块的机械臂 Unit_ID 列表 JSON
     unit_ids_json = Column(Text, nullable=False)
+    # 已绑定模块列表 JSON；旧会话为空时使用顶层模块与 Unit_ID 列表
+    bindings_json = Column(Text, nullable=True)
     # 建立会话时的后端连接版本号；版本变化则旧会话不可续接
     connection_revision = Column(Integer, nullable=True)
     creator_id = Column(Integer, nullable=False, default=1)

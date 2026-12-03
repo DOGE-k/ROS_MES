@@ -19,7 +19,9 @@ export default defineConfig(({ mode }) => {
 
     server: {
       host: "0.0.0.0",
-      port: 5173,
+      // ROS1 线默认 5173。ROS2 线（../mes_web_ros2）用 5174，两条线可同时起。
+      // 需要改端口时改 .env.development 的 VITE_DEV_PORT，不要改这里。
+      port: Number(env.VITE_DEV_PORT) || 5173,
       open: true,
 
       proxy: {

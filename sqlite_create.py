@@ -50,7 +50,7 @@ def create_database(db_path=DB_PATH):
             User_ID INTEGER PRIMARY KEY,
             Username TEXT NOT NULL,
             Password TEXT NOT NULL,
-            Type_ID INTEGER NOT NULL,
+            Type_ID INTEGER NOT NULL DEFAULT 2,
             Creator_ID INTEGER NOT NULL,
             Createtime DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             Islock BOOLEAN NOT NULL DEFAULT 0,
@@ -109,7 +109,7 @@ def create_database(db_path=DB_PATH):
             Workflowname TEXT NOT NULL,
             WorkflowDescript TEXT,
             creater_id INTEGER NOT NULL,
-            Createtime DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            Createtime DATETIME DEFAULT CURRENT_TIMESTAMP,
             Modifytime DATETIME,
             del_flag BOOLEAN DEFAULT 0,
             Notes TEXT,
@@ -128,7 +128,7 @@ def create_database(db_path=DB_PATH):
             creater_id INTEGER NOT NULL,
             Createtime DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             TaskAssignment_id INTEGER,
-            Status VARCHAR(20) NOT NULL,
+            Status VARCHAR(20) NOT NULL DEFAULT '0',
             Modifytime DATETIME,
             del_flag BOOLEAN DEFAULT 0,
             Notes TEXT,
@@ -147,7 +147,7 @@ def create_database(db_path=DB_PATH):
             operate_type INTEGER NOT NULL,
             Workflow_ID INTEGER NOT NULL,
             operater_ID INTEGER NOT NULL,
-            operate_time DATETIME NOT NULL,
+            operate_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             Notes TEXT,
             FOREIGN KEY (Task_ID) REFERENCES Tasks(Task_ID),
             FOREIGN KEY (Workflow_ID) REFERENCES workflows(Workflow_ID),
@@ -171,7 +171,7 @@ def create_database(db_path=DB_PATH):
 
     # ----- 模块表 -----
     cursor.execute("""
-        CREATE TABLE IF NOT EXISTS  Module (
+        CREATE TABLE IF NOT EXISTS Module (
             Module_ID INTEGER PRIMARY KEY,
             Type_ID INTEGER NOT NULL,
             Moduledescript TEXT,
@@ -214,7 +214,7 @@ def create_database(db_path=DB_PATH):
             Unit_address INTEGER NOT NULL,
             creater_id INTEGER NOT NULL,
             Createtime DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            del_flag BOOLEAN DEFAULT false,
+            del_flag BOOLEAN DEFAULT 0,
             Notes TEXT,
             FOREIGN KEY (Module_ID, Unit_ID) REFERENCES Unit(Module_ID, Unit_ID),
             FOREIGN KEY (creater_id) REFERENCES Users(User_ID),
@@ -234,7 +234,7 @@ def create_database(db_path=DB_PATH):
             sensor_id INTEGER,
             data TEXT,
             creater_id INTEGER NOT NULL,
-            Createtime DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            Createtime DATETIME DEFAULT CURRENT_TIMESTAMP,
             Modifytime DATETIME,
             del_flag BOOLEAN DEFAULT 0,
             Notes TEXT,
@@ -254,7 +254,7 @@ def create_database(db_path=DB_PATH):
             Work_ID INTEGER NOT NULL,
             flow_seq INTEGER NOT NULL,
             creater_id INTEGER NOT NULL,
-            Createtime DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            Createtime DATETIME DEFAULT CURRENT_TIMESTAMP,
             Modifytime DATETIME,
             del_flag BOOLEAN DEFAULT 0,
             Notes TEXT,
@@ -314,8 +314,8 @@ def create_database(db_path=DB_PATH):
             Work_ID INTEGER NOT NULL,
             Module_ID INTEGER,
             Unit_ID INTEGER,
-            device_ID INTEGER,        
-            isread INTEGER NOT NULL,
+            device_ID INTEGER,
+            isread INTEGER,
             coord TEXT,
             position TEXT,
             del_flag BOOLEAN DEFAULT 0,
@@ -344,7 +344,7 @@ def create_database(db_path=DB_PATH):
     """)
 
 
-    # ----- 微调记录表-----
+    # ----- 微调记录表（与 mes_web/ros_mes_hou/app/db/models.py 20 列对齐）-----
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS fine_tuning (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -354,12 +354,21 @@ def create_database(db_path=DB_PATH):
             module_descript TEXT,
             parameter_name VARCHAR(100) NOT NULL,
             old_value REAL,
-            new_value REAL NOT NULL,
+            new_value REAL,
+            requested_delta REAL,
+            observed_position REAL,
+            observed_delta REAL,
+            deviation REAL,
+            position_error REAL,
+            outcome VARCHAR(20),
+            outcome_by INTEGER,
+            outcome_at DATETIME,
             creater_id INTEGER NOT NULL,
             create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             notes TEXT,
             del_flag BOOLEAN DEFAULT 0,
             FOREIGN KEY (module_id, unit_id) REFERENCES Unit(Module_ID, Unit_ID),
+            FOREIGN KEY (outcome_by) REFERENCES Users(User_ID),
             FOREIGN KEY (creater_id) REFERENCES Users(User_ID)
         );
     """)
@@ -380,6 +389,83 @@ def create_database(db_path=DB_PATH):
             FOREIGN KEY (module_id, sensor_id) REFERENCES sensors(Module_ID, sensor_ID),
             FOREIGN KEY (creater_id) REFERENCES Users(User_ID)
         );
+    """)
+
+    # ----- MES 专用表（与 mes_web/ros_mes_hou/app/db/models.py 对齐）-----
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS fine_tuning_batches (
+            id VARCHAR(36) PRIMARY KEY,
+            request_id VARCHAR(80) NOT NULL UNIQUE,
+            target_key VARCHAR(80) UNIQUE,
+            module_id INTEGER NOT NULL,
+            unit_id INTEGER NOT NULL,
+            seg INTEGER NOT NULL,
+            creator_id INTEGER NOT NULL,
+            request_json TEXT NOT NULL,
+            progress_json TEXT NOT NULL,
+            status VARCHAR(30) NOT NULL,
+            message TEXT NOT NULL,
+            cancel_requested BOOLEAN NOT NULL DEFAULT 0,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS control_safety (
+            id INTEGER PRIMARY KEY,
+            state VARCHAR(30) NOT NULL DEFAULT 'clear',
+            generation INTEGER NOT NULL DEFAULT 0
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS control_stop_holds (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            mode VARCHAR(10) NOT NULL DEFAULT 'real',
+            scope VARCHAR(10) NOT NULL,
+            module_id INTEGER NOT NULL,
+            device_id INTEGER,
+            state VARCHAR(30) NOT NULL DEFAULT 'requested',
+            message TEXT,
+            creator_id INTEGER NOT NULL DEFAULT 1,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            cleared_at DATETIME,
+            cleared_reason VARCHAR(40)
+        );
+    """)
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS ix_control_stop_holds_module_id ON control_stop_holds(module_id);
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS ros_debug_settings (
+            id INTEGER PRIMARY KEY,
+            revision INTEGER NOT NULL DEFAULT 0,
+            config_json TEXT NOT NULL
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS control_sessions (
+            id VARCHAR(36) PRIMARY KEY,
+            module_id INTEGER NOT NULL,
+            device_id INTEGER,
+            x INTEGER,
+            y INTEGER,
+            seg INTEGER NOT NULL,
+            unit_ids_json TEXT NOT NULL,
+            bindings_json TEXT,
+            connection_revision INTEGER,
+            creator_id INTEGER NOT NULL DEFAULT 1,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            last_active_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            invalidated_at DATETIME,
+            invalid_reason VARCHAR(60)
+        );
+    """)
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS ix_control_sessions_module_id ON control_sessions(module_id);
     """)
 
     conn.commit()

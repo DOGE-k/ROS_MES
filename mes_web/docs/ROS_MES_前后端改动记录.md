@@ -11,6 +11,215 @@
 
 ---
 
+## 2026-12-01（ROS1 伸缩轴自适应看门狗总上限调整为 3 分钟，已完成）
+
+- **改动**：`mes_web/ros_mes_hou/app/ros/finetuning_batch.py` 中 `DEFAULT_MOTION_LIMITS["telescopic"].max_timeout` 由 `120.0s`（2 分钟）上调至 `180.0s`（3 分钟），适配现场长行程慢速伸缩运动；同步更新 `tests/test_finetuning_batch.py` 默认阈值断言，并登记至 `mes_web_ros2/docs/ROS2_移植清单.md`（同步补齐此前已推送 ROS1 条目的提交号 `0c489f4` / `f1d2367`）。
+- **验证**：`test_finetuning_batch.py` **50/50** 通过（离线单测验证）。
+
+---
+
+## 2026-12-01（ROS1 后端业务日志完整度增强：取消路径截断 + 补齐绑定/会话/图纸/校零/批次拦截日志，已完成）
+
+- **背景**：现场联调反馈终端与 `logs/backend.log` 路径截断（超过 34 字符被截成 `…`）看不全批次/会话 UUID 及参数，且逐台绑定、会话续接、图纸下发、保存校零及批次拦截缺少结构化业务日志。本次仅改 ROS1 后端（不改数据库字段，已全量登记进 ROS2 移植清单）。
+- **1. 请求行取消路径截断 & 操作员上下文（`app/core/logging_setup.py`、`app/core/request_log.py`、`app/api/deps.py`）**：
+  - `RouterFormatter._format_request` 取消 34 字符截断，完整保留长路径 UUID 与 query 参数（短路径仍保持 35 列对齐）；
+  - `RequestLogMiddleware` 解析 `Authorization` 头中的用户名写入 `ContextVar`（不打印任何 Token/凭据），供免鉴权接口也能记录操作员；高频轮询 `QUIET_PREFIXES` 保持默认 `DEBUG` 静音（`LOG_POLLING=1` 仍可临时开启）。
+- **2. 补齐关键业务动作日志**：
+  - **逐台绑定**（`app/api/endpoints/module.py`）：`POST /api/module/` 记录操作员、`module_id`/`seg`/`arm`/`unit_id`、新旧 `session_id`、耗时、失败原因、`session_error` 及并发/冲突拦截；
+  - **会话生命周期**（`app/ros/control_session.py`、`app/api/endpoints/control.py`）：会话创建、追加绑定、被取代、批量失效、主动结束、续接成功/失败均输出完整 `session_id`、绑定清单、`valid`/`reason` 与 `connection_revision`；
+  - **作业级图纸下发**（`app/api/endpoints/coordination.py`）：`POST /api/coordination/send` 记录操作员、`session_id`、图纸来源/编号/路径、下发模式（real/mock）、目标模块与臂清单、耗时及失败/超时原因；
+  - **保存配置 / 人工校零**（`app/api/endpoints/finetuning.py`）：`POST /api/finetuning/config` 记录操作员、模块/臂号、是否校零、三轴保存值、备注摘要及校零失败原因；
+  - **微调批次拦截**（`app/ros/finetuning_batch.py`、`app/api/endpoints/control.py`）：`assert_available()`、`start()` 与 `create_finetuning_batch` 被急停/局部停/目标占用/版本变更/参数错误拦截时均输出明确 `WARNING` 原因。
+- **验证**：
+  - 新增 `tests/test_logging_completeness.py`（4/4），连同 `test_control_session`（11/11）、`test_coordination_payload`（4/4）、`test_local_stop`（20/20）、`test_module_confirm_dispatch`（8/8）、`test_finetuning_batch`（50/50）、`test_runtime_settings`（42/42）共 **139/139** 项全部通过（离线单测验证）。
+
+---
+
+## 2026-12-01（ROS1 机械臂运动期防后端事件循环阻塞：SQLite WAL + 批次异步落库/检查节流 + 前端超时去重，已完成）
+
+- **背景**：真机运行微调批次（~60 帧/秒反馈）期间，`_execute()` 在 uvicorn 主事件循环内每帧同步查 SQLite `_check()` 且每秒同步写 `_save()`，与 ROS 节点共用 `ros_database.db` 产生锁竞争，导致所有 HTTP 轮询卡顿 4～16s 触发 Axios 15s 超时并连弹 4 条「请求失败，请检查 API 服务是否启动」。本次仅改 ROS1（不改数据库表结构，已全量登记进 ROS2 移植清单）。
+- **1. `mes_web/ros_mes_hou/app/db/database.py`**：
+  - 文件型 SQLite 连接事件监听自动执行 `PRAGMA busy_timeout=30000`、`PRAGMA journal_mode=WAL`、`PRAGMA synchronous=NORMAL`，减少读写互锁。
+- **2. `mes_web/ros_mes_hou/app/ros/finetuning_batch.py`**：
+  - `BatchManager` 增加进程内 `_state_epoch` 代次标记（`set_safety` / `hold_target` / `clear_safety` / `interrupt` 时递增），`_execute()` 内 `check_state()` 在状态未变更时按 `0.25s` 节流，变更时零延迟立即查库；
+  - 将 `_execute()` 内全部 SQLite 读写（`get` / `safety` / `_check` / `_save` / `_insert_step_record` / `_record_outcome`）移入 `asyncio.to_thread` 线程池，避免阻塞 uvicorn 主事件循环。
+- **3. `mes_web/ros_mes_front/src/utils/request.ts`**：
+  - 区分 Axios 超时（`ECONNABORTED` / `timeout` → 提示「请求超时，后端响应较慢，请稍候或检查连接」）与服务未启动，并对 3 秒内相同网络报错做去重防刷屏。
+- **验证**：
+  - 后端：`test_finetuning_batch.py` **50/50**、`test_runtime_settings.py` **42/42** 通过；
+  - 前端：`npm run test:finetuning` **176/176** 通过、`npm run build` 类型检查与生产构建通过（离线单测验证，待真实 ROS 现场复测）。
+
+---
+
+## 2026-12-01（ROS1 后端防呆加固：SQLite `NullPool` 防连接池 inode 分裂 + 批次执行空记录保护与异常堆栈落盘，已完成）
+
+- **背景**：现场日志 `backend.log` 定位到后端运行期间 `ros_database.db` 被替换/重建时，SQLAlchemy 默认连接池同时持有指向旧/新 inode 的句柄，导致 `POST /api/control/session/.../resume` 报 `Could not refresh instance`、`GET /api/control/finetuning/batches/...` 在 200/404 之间反复闪烁，以及 `_check()` 查到 `None` 触发 `'NoneType' object has no attribute 'request_json'` 并原样暴露到页面。本次仅改 ROS1 后端（不改数据库表结构，不直接改 ROS2 代码，已写入 ROS2 移植清单）。
+- **1. `mes_web/ros_mes_hou/app/db/database.py`**：
+  - 对文件型 SQLite（`sqlite://...` 且非 `:memory:`）启用 `poolclass=NullPool`，每次会话结束即释放底层文件句柄，避免外部替换 `.db` 文件后新旧 inode 混用。
+- **2. `mes_web/ros_mes_hou/app/ros/finetuning_batch.py`**：
+  - `_check()` 增加 `row is None` 保护，改为抛出明确的中文 `Halt` 提示，不再触发 `snapshot(None)` 的 `AttributeError`；
+  - `_save()` 增加 `row is None` 保护，记录错误日志后安全跳过；
+  - `_execute()` 的异常兜底分支区分 `Halt`/`CancelledError` 与未预期 Python 异常：未预期异常调用 `logger.exception()` 落盘完整堆栈，并向前端返回可读中文提示（`后端执行异常（<类型>：<详情>），请查看后端日志`），同时保护 `self.get(batch_id)` 不因记录缺失二次崩溃。
+- **验证**：
+  - `test_finetuning_batch.py` **50/50**（含新增 `NullPool`、缺失记录保护与未预期异常格式化 3 项回归用例）、`test_control_session.py` **11/11**、`test_local_stop.py` **20/20**、`test_runtime_settings.py` **42/42**、`test_db_schema_doc_in_sync.py` **3/3** 全部通过（离线单测验证，待真实 ROS 环境复测）。
+
+---
+
+## 2026-12-01（ROS1 三步工作台绑定准入收紧、会话恢复防静默吞错与彻底收口旧版 0/5 弹窗，已完成）
+
+- **背景**：真实 ROS 模式下测试三步工作台（`01 逐台绑定 → 02 下发图纸 → 03 姿态微调`）时发现两处缺陷：① 未绑定机械臂仍可经旧会话横幅/直达地址进入 `/FineTuningPage`；② 带着 `session` 和 `from_workbench=1` 进入微调页恢复会话失败时，异常被 `catch` 静默吞掉且落入旧版「确认调试机械臂（0/5）」弹窗，顶部缺失 `SEG` 标签。本次仅改 ROS1 前端（不涉及数据库字段与 ROS2 代码）。
+- **1. `mes_web/ros_mes_front/src/components/Main/ModulePage/ModuleManagement.vue`**：
+  - 尊重「微调会话保持」开关：`loadInitialData()` 仅在 `sessionStore.enabled` 开启（或从微调页带 `?step=1|2&session=...` 返回）时拉取旧 `heldSession`，关闭时不显示 `SESSION HELD` 横幅，强制从 `01 逐台绑定` 重新绑定；
+  - `handleResumeSessionDirect()` 跳转前先调用 `POST /api/control/session/{id}/resume` 校验，失效则清空横幅并提示具体中文原因；
+  - 监听 `ros-connection-changed` 事件，连接/模式变更时自动清理旧会话与绑定态；
+  - 步骤条 `03 姿态微调` 不再被旧 `heldSession` 放行，须有 `activeSessionId` 与本轮已绑臂；`handleBindSingleArm()` 若缺少 `session_id` 或返回 `session_error` 直接报错不假装绑定。
+- **2. `mes_web/ros_mes_front/src/router/index.ts`**：
+  - 新增 `/FineTuningPage` 路由守卫，未携带有效 `query.session` 直接重定向回 `/ModuleManagement`。
+- **3. `mes_web/ros_mes_front/src/components/Main/ModulePage/FineTuningPage.vue`**：
+  - 彻底移除旧版 `dialogMode === 'initial'` 的 `参与机械臂（0/5）` 握手弹窗，弹窗仅保留作业级「重新下发图纸」；`openConfiguration()` 与无有效会话/恢复失败分支统一提示原因并重定向回 `/ModuleManagement`（仅保留进行中/待核实批次恢复通道）；
+  - `tryResumeSession()` 补齐并发连接变更代次保护，移除静默 `catch {}`，记录错误并明确提示失效/失败原因；`restoreSessionContext()` 按 `expectedModuleId` 精准定位跨模块 `bindings`、校验有效 `seg`（防 `null` 误转 `0`），并在跳过图纸模式下也支持按 `unit_id` 聚焦目标机械臂。
+- **验证**：
+  - `npm run test:finetuning` **176/176** 通过（含更新后的三步工作台单测与新增工作台准入/失效拦截回归用例）、`npm run test:drawing` **12/12** 通过、`npm run build` 类型检查与生产构建通过（离线/模拟验证，待真实 ROS 现场复测）。
+
+---
+
+## 2026-11-30（ROS1 四项联动改造 + 全站 UI 精修：全局 CAN 顶栏/弹窗、超位弹窗、三步跨模块工作台、自适应看门狗，已完成）
+
+- **背景**：围绕现场联调暴露的 4 个痛点完成前后端协同改造（后端由后端 AI 落地于 `mes_web/ros_mes_hou/`，前端与 UI 精修落地于 `mes_web/ros_mes_front/`；底层保持现网 ROS1 协议不变，未改 ROS 端与 `mes_web_ros2/` 代码）。
+- **1. 全局 CAN 连接状态（替换废弃的「串口连接测试」）**：
+  - 后端：`_RosbridgeStatusWatcher` 常驻订阅 `/hardware/can_fault`，新增 `app/ros/can_status.py` 线程安全唤醒、`GET /api/control/can_status` 与轻量 `WS /api/control/can_status/ws`（4 态：`connected / failed / ros_disconnected / mock`；切换连接设置重建 dispatcher 时自动拉起 watcher）。
+  - 前端：新增 `src/api/canStatus.ts`、`src/stores/canStatus.ts`，`MainPage.vue` 顶栏替换为带呼吸灯的 CAN 状态胶囊 + 点击详情弹窗 + 掉线全站弹窗（同一故障期 5s 重发不刷屏，恢复 `ok` 自动关闭并轻提示）；移除 `FineTuningPage.vue` 顶部重复 CAN 横幅。
+- **2. 超位与拒绝回执（`cmd_ack`）中文化 + 居中弹窗**：
+  - 后端：`finetuning_batch.py` 新增 `rejection_message()`，按轴名 + `result`（1~5）+ `detail`（1=超出上限 / 2=超出下限）生成明确中文提示。
+  - 前端：`FineTuningPage.vue` 收到 `result=3`（超位）弹出必须点「知道了」才关的居中 `ElMessageBox.alert`，其余拒绝码清晰中文提醒（2s 去重）；同步补齐 `AxisFault` 完整 7 位、`LimitEvent` 上/下限位及 `StopNotification` 6 种停止原因中文映射。
+- **3. 跨模块逐台绑定 + 作业级图纸下发 + 三步式工作台**：
+  - 后端：`config.py` 默认预写 15 组 `ROS_MODULE_SEG_MAP`，新增 `GET /api/module/seg_map`；`control_sessions` 新增 `bindings_json` 列并支持 `POST /api/module/` 带 `session_id` 跨模块逐台累加绑定（含并发握手锁与 SEG 冲突校验）；`POST /api/coordination/send` 支持按 `session_id / bindings` 作业级统一下发图纸。
+  - 前端：`AsidePage.vue` 入口统一为「机械臂联调与微调」；`ModuleManagement.vue` 升级为三步式工作台（步骤 1 跨模块逐台上电绑定 → 步骤 2 作业级下发图纸、点云三视图与全臂实时位置表 → 步骤 3 进入 `FineTuningPage.vue` 跨模块切换条 + 三列精密控制卡）。
+- **4. 按轴自适应进展看门狗 + 慢速轴实时进度展示**：
+  - 后端：`finetuning_batch.py` 改为按轴三段式看门狗（旋转/摆动：起步 6s / 停滞 8s / 兜底 30s；伸缩：起步 10s / 停滞 12s / 兜底 120s），透出 `phase / started_at / last_position`。
+  - 前端：批次卡片新增实时阶段标签、进度条与已耗时秒数；「提前中止等待（转人工核实）」仅中止后续下发，绝不强推下一轴。
+- **5. 全站 UI 排版精修**：
+  - `DashboardPage.vue` 重构为紧凑状态欢迎条 + 对称 3×2 指标卡（去无意义 `+0%`）+ ECharts 6 运行概览图 + 快捷调度入口；同步精修 `style.css`、`HardWorkPage.vue`（设备树 4 层徽章）、`TaskManage.vue`、`WorkflowManage.vue`、`UserManagement.vue`、`Profile.vue`。
+- **6. 联调首轮缺陷修复**：
+  - `src/utils/request.ts`：`requiresAuthApi` 将 `/module/seg_map` 移出旧 `/module` 白名单，修复进入「机械臂联调与微调」页面因 `GET /api/module/seg_map` 未携带 Token 返回 `401` 导致自动退出登录的问题，并补齐 `tests/control-auth.test.mjs` 回归用例（4/4 通过）。
+  - `src/components/Main/ModulePage/FineTuningPage.vue`：放宽主控制区容器至 `1240px`，在 `.axes-precision-grid .axis-card` 内覆盖旧版横向 `.label-box` / `.input-box` 网格规则并优化压力反馈卡片排版，修复三轴卡片内容重叠与横向溢出。
+  - `mes_web/ros_mes_hou/app/ros/mock_client.py` + `ModuleManagement.vue` + `FineTuningPage.vue`：修复模拟模式下发图纸后机械臂无运动信号导致基准永远卡在「等待图纸运动反馈」的问题——后端 `MockRosClient.dispatch("drawing_path")` 新增模拟定位运动（发出 `axis_state=1` 并在 0.35s 后落定至模拟姿态）；前端步骤 2 进入即监听实时反馈并运行基准锁定状态机、展示各臂锁定状态，并在切换至步骤 3 时通过会话快照完整继承已观测/已锁定的跨模块基准。
+  - `FineTuningPage.vue`（重新下发图纸弹窗）：移除重新下发时的旧「参与机械臂」多选框（避免误导为可单臂选图），改为只读展示本次会话全部已绑模块与机械臂清单，并在下发时携带 `session_id` 使作业级重发同步覆盖所有已绑机械臂。
+  - `mes_web/ros_mes_hou/app/ros/finetuning_batch.py` + `mock_client.py`（模拟模式「标记未动」语义闭环）：严格仅在后端模拟模式（`mode == "mock"`）下，人工点击「标记未动」时将 `observed_angle` 回退至 `start_position`、`observed_delta` 归 `0`、`deviation` 记为 `-requested` 并同步修正 `mock_robot` 模拟遥测位置；点击「撤销」完整恢复；真实 ROS 模式保持只改审计结论、绝不改动真实传感器读数。
+  - `FineTuningPage.vue`（结束会话行为）：点击「结束会话」清除后端会话记录与本地快照后，主动断开反馈流并自动跳回机械臂绑定工作台（`/moduleManagement`），不再滞留在微调页。
+  - `sqlite_create.py`（ROS1 建库脚本同步）：按 `mes_web/ros_mes_hou/app/db/models.py` 补全 `fine_tuning` 完整 20 列、补建 5 张 MES 专用表（含 `control_sessions.bindings_json`），并修正 `Users.Type_ID` / `Tasks.Status` / `TasksTracing.operate_time` / `sensors.del_flag` / `calculation.isread` / `works|workflows|work_flow_relations.Createtime` 定义；隔离临时库校验 23 张表（22 ORM + `can_event_log`）与 `models.py` 零漂移。ROS2 建库脚本与 V2.0 模型改造已写入 `mes_web_ros2/docs/ROS2_移植清单.md` 待办（未动 ROS2 代码）。
+- **同步与验证**：
+  - 已重新生成 [ROS_MES_数据库表结构.md](ROS_MES_数据库表结构.md)（纳入 `control_sessions.bindings_json`），并登记至 [ROS2 移植清单](../../mes_web_ros2/docs/ROS2_移植清单.md)。
+  - 前端：`npm run test:finetuning` **175/175** 通过（含新增 `tests/can-and-overlimit.test.mjs`）、`npm run test:drawing` **12/12** 通过、`npm run build` 类型检查与生产构建通过。
+  - 后端：同步数据库表结构文档后验证 `test_db_schema_doc_in_sync` **3/3** 通过（其余后端 331 项 `unittest` 与 2 项 `pytest` 回归由后端侧验证通过；本次均为模拟/离线验证，真机联调待现场实测）。
+
+---
+
+## 2026-11-30（清理未启用的飞书接入模块与废弃自测脚本，已完成）
+
+- 背景：工作区中的飞书接入模块从未配置凭据，也未接入 MES 主业务流程；按用户确认从 ROS1 线清理移除（ROS2 线同步移除，另记于 `mes_web_ros2/docs/ROS_MES_前后端改动记录.md`）。
+- 删除文件：`app/integrations/`、`tools/feishu_oauth.py`、`tools/lark_mcp_bundle/`、`tests/test_feishu_integration.py`、`.env.example`、`_selftest_docs.py`、`_selftest_feishu.py`、`_selftest_mirror.py`、`docs/飞书接入权限自查.md`、`docs/lark-cli安装与授权.md`。
+- 清理 `.gitignore` 中飞书专用忽略项（保留 `mes_web*/ros_mes_hou/logs/`）。
+
+---
+
+## 2026-11-24（分线完整性审计 + 飞书镜像库路径不再写死库名，已完成）
+
+- 背景：分线后要求逐文件确认"是否真的完全分成两个版本"。对 `mes_web/` 与 `mes_web_ros2/` 全部 190 个文件做 MD5 逐文件比对（排除 `venv/ node_modules/ dist/ __pycache__/ logs/ uploads/`、`*.db`、`*.pyc`）。
+- 结论：**代码、配置、数据库、端口、日志五个维度均已隔离**，两线互不 import、无 `sys.path` 跨线；两条线全量测试各 331/331 `OK`；各自启动正常，横幅分别打印 `ROS_VERSION=1 / ros_database.db` 与 `ROS_VERSION=2 / ros_database_v2.db`，日志各写各的目录。
+- 审计发现的 ROS2 线残留共 5 类，已一并修复（详见 [ROS2 移植清单](../../mes_web_ros2/docs/ROS2_移植清单.md) §二·六）：飞书模块 4 个文件是旧版本缺 `mirror` 子命令；`sync.py` 兜底路径写死 `ros_database.db`；`.gitignore` 未覆盖 ROS2 线日志；13 处注释/文档里的 ROS1 路径；前端标题两线相同。
+- **本线（ROS1）唯一代码改动**：`app/integrations/feishu/sync.py` 的 `default_sqlite_path()`。
+  - 原实现：配置取不到 `DATABASE_URL` 时兜底 `os.path.join(os.getcwd(), "ros_database.db")`。
+  - 问题：ROS2 线同名函数会兜底到 **ROS1 的库**，镜像表静默写进另一条线的数据库；反过来在 ROS1 线从别的目录启动也可能写错位置。
+  - 现在：取不到 `DATABASE_URL` 直接抛 `RuntimeError`，提示配置 `.env` 或用 `--db` 显式指定。两条线同改，`sync.py` 两边完全一致。
+  - 影响面：`default_sqlite_path()` 只在 `connect()` 内调用，无测试依赖该兜底；两条线飞书测试各 18/18 通过。
+- `.gitignore`：`mes_web/ros_mes_hou/logs/` → `mes_web*/ros_mes_hou/logs/`，让两条线的滚动日志都不入库。
+- 未动：`app/uploads/` 下已有头像与图纸（ROS1 线继续跟踪原样），ROS2 线从空开始。
+
+---
+
+## 2026-11-24（补齐 AI/新人读取入口：根 AGENTS.md + 线级入口前置，已完成）
+
+- 背景：分线后两条目录结构完全相同，但仓库根只有面向人类的 `README.md`，没有面向 AI 的入口。AI 从仓库根启动时不会自动知道"有两条线"，容易在 `mes_web/` 和 `mes_web_ros2/` 里各改一半；"改完要登记什么"也散落在各文档里。
+- 新增仓库根 [`AGENTS.md`](../AGENTS.md)，是 AI/新人进入本仓库最先读到的一层：
+  - 开头一张表讲清两条线的定位、端口、库、`ROS_VERSION`。
+  - 「先确认在改哪条线」：任务没点名时**默认 ROS1 线 `mes_web/`**，并要求在回复里说明这个默认，不默默选。
+  - 「目录路由」：要改什么 → 去哪个目录 → 先读哪个 `AGENTS.md`。
+  - 「不属于前后端，只读」：`robot_control_backend/`、`ros2_robot_control_backend/` 归 ROS 团队；`docs/`、`deploy/`、根库、`sqlite_create.py` 为共享资源。
+  - 「改完必须做的两件事」：写本线改动记录 + 登记 ROS2 移植清单；并明确**不要顺手把 ROS2 线也改了**。
+  - 「容易踩的坑」：两目录结构相同导致全局搜索双命中、端口撞车、库指错（含 V2 护栏）、别跨线复制粘贴当同步。
+- `mes_web/AGENTS.md`：标题改为「前后端开发入口（ROS1 线）」，第一句即声明本目录是 ROS1 主线并点明 ROS2 线端口/库，指向根 `AGENTS.md`；「与 ROS2 线的关系」一节把两条记录义务（改动记录 + 移植清单）集中成编号列表。
+- `mes_web_ros2/AGENTS.md`：开头补「仓库级路由见 `../AGENTS.md`」与「记录归属」——本目录改动写本目录记录，不写进 ROS1 线的记录。
+- `README.md` 文档索引补根 `AGENTS.md` 一行，形成「仓库级 → 线级」两级入口。
+- `../mes_web_ros2/docs/ROS2_移植清单.md`：补可直接照抄的**登记模板**，避免以后每条格式各异；「清单本身的同步」一节改为指向三个登记义务入口。
+- 验证：8 份文档 221 个本地链接全部有效，无行尾空白；`git diff --check` 干净。
+- 说明：本次为纯文档改动，按约定**不登记** ROS2 移植清单。
+
+---
+
+## 2026-11-24（前后端拆成 ROS1 / ROS2 两条独立线，已完成）
+
+- 背景：ROS2 推进较慢，但两条线都要继续做。共用一套代码时，改 `models.py`、改 `resolve_arm_from_unit_id()` 这类动作为了兼容两边要反复权衡；V2 库结构又还没定稿。决定物理拆开，各自演进，靠清单保持一致。
+- **ROS1 主线**：仍是 `mes_web/`，端口 8000/5173，库 `ros_database.db`，`ROS_VERSION=1`，主力开发。
+- **ROS2 平行线**：新增 `mes_web_ros2/`，端口 8001/5174，库 `ros_database_v2.db`，`ROS_VERSION=2`。
+- 复制方式：`robocopy` 排除 `venv`/`node_modules`/`dist`/`__pycache__`/`uploads` 与已废弃的 `_selftest_*.py`，共 186 文件 1.87 MB。两边 `venv`、`node_modules` 需各自安装。
+- `mes_web_ros2/ros_mes_hou/.env`：`ROS_VERSION=2`、`ROS_MODULE_SEG_MAP={}`、`ROSBRIDGE_URL=ws://127.0.0.1:9090`；库路径不写相对路径，改由 `config.py` 默认值给绝对路径（`ros_database_v2.db`），换工作目录启动也不会错位。
+- `mes_web_ros2/ros_mes_front/.env.development`：`VITE_API_TARGET=http://127.0.0.1:8001`、`VITE_DEV_PORT=5174`。
+- 两条线的 `vite.config.ts` 均改为从 `VITE_DEV_PORT` 读端口（缺省仍 5173 / 5174），以后改端口只改 `.env`。
+- `mes_web_ros2/AGENTS.md` 重写为 ROS2 线专用入口；本文件「与 ROS2 线的关系」一节补端口/库/登记约定。
+- **一致性靠清单**：`../mes_web_ros2/docs/ROS2_移植清单.md`。ROS1 新增功能须登记，建议 commit message 加 `[需移植ROS2]`，用 `git log --grep` 检索。
+- 新增 `../mes_web_ros2/docs/ROS2_数据库设计评审.md`：V2.0 设计 CSV 逐字段评审——7 处建表即错的硬错误（`Is_lock(是否锁定)` 中文括号进列名、`Axis_result ` 尾随空格、默认值 `1.`、`Status varchar(20)` 存整数、`Module`/`Unit` 双主键引用路径不明）、`Fine_tuning` 缺 9 个语义字段、`Tasks_tracing.Operate_type` 缺 4 个值、缺 5 张 MES 专用表、与 ROS1 的表名/列名冲突清单，附可直接转发 ROS 方的修正清单。
+- **V2 库防误对齐**：`mes_web_ros2/ros_mes_hou/app/db/schema.py` 增 `_v2_schema_guard()`。本侧 `models.py` 仍是 V1 结构，若 `DATABASE_URL` 指向 ROS 方设计的 V2 库，`ensure_schema()` 会试图改写成 V1。护栏识别 V2 特有表名（`Drawings_version`/`Tasks_tracing`/`Sensor_logs`）与列名（`Creator_id`/`User_name`/`Arm_id`/`Is_lock`/`Drawing_name`）后拒绝并抛出证据；确需覆盖时设 `SCHEMA_ALIGN_V2=1`。已用临时库验证三场景：V2 库被拦、V1 库放行、开关放行。
+- **测试与 `.env` 解耦**（两条线同步改）：`app/core/config.py` 增 `_running_under_tests()`，测试期跳过 `load_dotenv()`。否则 ROS2 线 `.env` 里的 `ROS_VERSION=2` 会让按 ROS1 默认值写的用例成片失败——测试结果不该取决于本机有没有 `.env`。也可用 `MES_TESTING=1` 显式指定。
+- **`test_local_stop` 用例自包含**（两条线同步改）：`batch_manager` 是模块级单例、内部用全局 `SessionLocal`，用例没隔离它时会连真实库文件。纯内存库环境下报 `no such table: fine_tuning_batches`。补丁 `batch_manager.sessions` 指到测试库。
+- 验证：ROS2 线后端启动 `HTTP 200`，启动横幅确认 `ROS_VERSION=2` 且库指向 `ros_database_v2.db`；profile 解析出 `robot_control_backend/msg`、`std_msgs/msg`、`(sec, nanosec)`、`native_node=False`。两条线各 331 测试通过（`test_finetuning_record_semantics` 有一条分线前就存在的偶发失败，见移植清单「二·五」）。
+- `???` ROS2 线的 `venv`/`node_modules` 尚未安装（首启需 `python -m venv venv` + `npm install`）。
+- `???` rosbridge 端口未实测：两条线同时跑需给 ROS2 侧另配端口，当前两者都写 9090。
+
+---
+
+## 2026-11-24（飞书接入：新增 mirror 整库导出 + 调研 lark-cli 官方路线，已完成）
+
+- `cli.py` 新增 `mirror` 子命令：把整个知识库导出成本地 Markdown 文件树（`001_标题.md` + `INDEX.md` 带层级缩进的目录）。标题里的 `<>:"/\|?*` 替换为 `_`、超长截断 80 字符、单篇失败不中断且失败清单写入索引末尾。实测（假客户端）2 篇 → 3 个文件、大纲/正文/来源信息齐备。
+- 新增 `mes_web/docs/lark-cli安装与授权.md`：调研到飞书官方 [lark-cli](https://github.com/larksuite/cli)（`@larksuite/cli`，MIT，18 业务域 200+ 命令 26 个 Agent Skills）。`config init --new` 可**一键创建应用**，`auth login --recommend` 一次授权且 token 自动刷新，比本侧手写 OAuth 更省事；已给出"让 lark-cli 导出 token / 导出 Markdown 目录"两条与本模块对接的路径。
+- `docs/飞书接入权限自查.md` 决策图补充 lark-cli 分支。
+- `???` lark-cli 未在本机装成：npm 包只是启动器，实际二进制靠 `curl` 下载，DSH 沙箱禁止子进程调 curl（`spawnSync curl EPERM`）。已用 `npm install --ignore-scripts` 验证包体与 bin 存在，实际安装需在用户自己的终端执行。
+- 验证：`tests.test_feishu_integration` 18/18 通过；`cli --help` 13 个子命令注册正常。
+
+---
+
+## 2026-11-24（飞书接入：补 OAuth 用户身份通道 + 权限自查文档，已完成）
+
+- 背景：知识库文档由组织统一管理，若当前账号不是该知识库管理员，应用身份（`tenant_access_token`）读不到——`spaces` 会返回空数组。需要一条不依赖管理员的通道。
+- 新增 `ros_mes_hou/tools/feishu_oauth.py`（纯标准库）：`login`（本地起 127.0.0.1:3000 接回调 + 浏览器授权 + `state` 校验）、`refresh`、`whoami`、`token --export`。token 落 `.feishu_token.json`（已加 `.gitignore`），文件权限尝试置 600。
+- `app/integrations/feishu/client.py` 增加 `user_access_token` 参数：给了就以用户身份调用（读本人可见的全部云文档），否则走应用身份；用户 token 过期不自动续（只能重新授权），仅对 tenant token 自动重取。
+- 新增 `mes_web/docs/飞书接入权限自查.md`：区分**知识库管理员 / 开发者 / 租户管理员**三种身份（互不覆盖，读知识库卡的是第一个），给出 4 条界面自查法、决策图、三条替代路径（OAuth / 请管理员加应用 / 借已有应用）与验证清单。
+- `.gitignore` 补 `.feishu_token.json`、`feishu_docs_snapshot.json`、`feishu_dump.json`、`*飞书文档巡检*.md`、`.npm-cache/`。
+- 已登记 ROS2 移植清单（`../mes_web_ros2/docs/ROS2_移植清单.md` 第一节）：飞书模块与 ROS 版本无关，整目录复制即可。
+- 验证：`python tools/feishu_oauth.py --help` 与 `login --help` 子命令正常解析；`tests.test_feishu_integration` 18/18 仍通过。
+- `???` OAuth 全链路未实测：本机无 `FEISHU_APP_ID` / `FEISHU_APP_SECRET`，且需在开发者后台把重定向 URL 配成 `http://localhost:3000/callback`、勾选「用户身份权限」。
+
+---
+
+## 2026-11-24（新增飞书接入模块：多维表格镜像同步 + 云文档改动巡检，已完成）
+
+- 背景：开发文档集中在飞书（云文档 / 知识库），逐篇下载再交给 AI 成本过高，需要一条能直接读「文档正文 + 大纲 + 最近改动 diff」的通道。
+- 新增 `ros_mes_hou/app/integrations/feishu/`（**纯标准库，未新增任何第三方依赖**）：
+  - `client.py`：tenant/user 双身份 token 获取与缓存、失效自动重取、分页遍历、批量增改删、Sheets 区间读写
+  - `fields.py`：多维表格字段值编解码（文本 / 日期毫秒 / 人员 / 多选 / 附件 / 超链接 / 关联 / 公式 / 自动编号）
+  - `sync.py`：飞书表 → 本地 SQLite 镜像（digest 判变化、幂等 upsert、`prune` 对齐远端删除、同步日志）
+  - `docs.py`：知识库节点递归遍历、docx 正文与块读取、标题大纲抽取、快照与 unified diff、Markdown 巡检报告
+  - `cli.py`：`ping / tables / fields / pull / export / push / watch / spaces / nodes / doc / files / scan` 共 12 个子命令
+  - `README.md`：权限点清单、协作者与文档授权坑、频控与常见错误码、接进 MES 的三种形态
+- 镜像表 `feishu_record_mirror` / `feishu_table_meta` / `feishu_sync_log` **不写入 `models.py`**：已核对 `app/db/schema.py` 的 `_all_tables()` 只遍历 ORM 元数据，镜像表在 ORM 外不会参与 `ensure_schema()` 的整表重建判断，现有 22 张业务表零影响。
+- 新增 `ros_mes_hou/tests/test_feishu_integration.py`（18 条用例，假客户端，不联网、不落盘）：字段编解码往返、同步幂等 / 部分更新 / prune / dry-run / 日志、大纲抽取、快照 diff 与报告渲染。
+- 新增 `ros_mes_hou/.env.example`（`FEISHU_APP_ID` / `FEISHU_APP_SECRET` / `FEISHU_BASE_TOKEN` 等；`.env` 已在 `.gitignore`）。
+- 验证：`python -m unittest tests.test_feishu_integration` **18/18 通过**；`python -m app.integrations.feishu.cli --help` 12 个子命令正常注册。
+- `???` 真实接口调用未验证：本机无 `FEISHU_APP_ID` / `FEISHU_APP_SECRET`。授权后按 `app/integrations/feishu/README.md` 自检；`scan` 首次运行只会把全部文档记为「新增」，第二次起才有 diff 价值。
+- `???` 飞书侧待用户确认：开发文档在**知识库**还是个人云盘。知识库需把应用加为知识库成员（应用身份可读）；个人云盘需 `user_access_token`（OAuth）或逐篇「添加文档应用」。
+
+---
+
 ## 2026-11-24（补 README 数据库说明，已完成）
 
 - 首次提交（`4bd9d1f` 前身 `d4d23f0`）只更新了 `mes_web/` 内的文档，根 `README.md` 漏改。本次补齐三处：

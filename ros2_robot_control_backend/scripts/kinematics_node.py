@@ -222,6 +222,13 @@ class KinematicsNode(Node):
         if missing:
             raise RuntimeError(f"数据库表 Calculation 仍是旧结构，缺少列 {sorted(missing)}；请先执行 V2 迁移")
 
+        # V2 结构自检：库仍是旧结构时直接报错，避免运行期写入静默失败
+        cols = {row[1].lower() for row in self.conn.execute("PRAGMA table_info(Calculation)")}
+        missing = {'calculation_id', 'create_time', 'creator_id', 'coordinates', 'axis_result'} - cols
+        if missing:
+            raise RuntimeError(
+                f"数据库表 Calculation 仍是旧结构，缺少列 {sorted(missing)}；请先执行 V2 迁移")
+
     @staticmethod
     def arm_to_unit(arm_id):
         """统一 ID（数据库 V2.0 Unit 表 Arm_id 硬件编号口径）：1~5 号臂 = 21~25。

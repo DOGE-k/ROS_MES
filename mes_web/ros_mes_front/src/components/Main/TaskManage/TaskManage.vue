@@ -5,44 +5,45 @@
         <h2 class="mes-page-title">任务管理</h2>
         <p class="mes-page-sub">任务创建、调度、进度追踪与工件执行记录</p>
       </div>
+      <el-button type="primary" @click="openCreateDialog">新建任务</el-button>
     </div>
 
     <el-row :gutter="16" class="stat-row">
-      <el-col :span="6">
-        <el-card shadow="hover" class="stat-card">
-          <div class="stat-value">{{ stats.total }}</div>
+      <el-col :xs="12" :sm="6">
+        <el-card shadow="hover" class="stat-card mes-kpi-card">
           <div class="stat-label">任务总数</div>
+          <div class="stat-value">{{ stats.total }}</div>
         </el-card>
       </el-col>
-      <el-col :span="6">
-        <el-card shadow="hover" class="stat-card stat-running">
-          <div class="stat-value">{{ stats.running }}</div>
+      <el-col :xs="12" :sm="6">
+        <el-card shadow="hover" class="stat-card stat-running mes-kpi-card">
           <div class="stat-label">运行中</div>
+          <div class="stat-value">{{ stats.running }}</div>
         </el-card>
       </el-col>
-      <el-col :span="6">
-        <el-card shadow="hover" class="stat-card stat-paused">
-          <div class="stat-value">{{ stats.paused }}</div>
+      <el-col :xs="12" :sm="6">
+        <el-card shadow="hover" class="stat-card stat-paused mes-kpi-card">
           <div class="stat-label">暂停 / 阻塞</div>
+          <div class="stat-value">{{ stats.paused }}</div>
         </el-card>
       </el-col>
-      <el-col :span="6">
-        <el-card shadow="hover" class="stat-card stat-finished">
-          <div class="stat-value">{{ stats.finished }}</div>
+      <el-col :xs="12" :sm="6">
+        <el-card shadow="hover" class="stat-card stat-finished mes-kpi-card">
           <div class="stat-label">已结束</div>
+          <div class="stat-value">{{ stats.finished }}</div>
         </el-card>
       </el-col>
     </el-row>
 
-    <el-card class="search-card">
-      <el-form :model="searchForm" label-width="80px">
-        <el-row :gutter="16">
-          <el-col :span="6">
+    <el-card class="search-card mes-filter-card" shadow="never">
+      <el-form :model="searchForm" label-width="68px">
+        <el-row :gutter="14" align="middle">
+          <el-col :xs="24" :sm="12" :md="6">
             <el-form-item label="任务名称">
               <el-input v-model="searchForm.keyword" placeholder="按任务名称搜索" clearable @keyup.enter="handleSearch" />
             </el-form-item>
           </el-col>
-          <el-col :span="4">
+          <el-col :xs="12" :sm="6" :md="4">
             <el-form-item label="状态">
               <el-select v-model="searchForm.status" placeholder="全部" clearable style="width: 100%">
                 <el-option label="全部" value="" />
@@ -53,7 +54,7 @@
               </el-select>
             </el-form-item>
           </el-col>
-          <el-col :span="4">
+          <el-col :xs="12" :sm="6" :md="5">
             <el-form-item label="图纸">
               <el-select v-model="searchForm.drawing_id" placeholder="全部" clearable style="width: 100%">
                 <el-option label="全部" :value="null" />
@@ -61,7 +62,7 @@
               </el-select>
             </el-form-item>
           </el-col>
-          <el-col :span="4">
+          <el-col :xs="12" :sm="6" :md="5">
             <el-form-item label="工作流">
               <el-select v-model="searchForm.workflow_id" placeholder="全部" clearable style="width: 100%">
                 <el-option label="全部" :value="null" />
@@ -69,11 +70,12 @@
               </el-select>
             </el-form-item>
           </el-col>
-          <el-col :span="6">
-            <el-form-item>
-              <el-button type="primary" @click="handleSearch">查询</el-button>
-              <el-button @click="handleReset">重置</el-button>
-              <el-button type="success" @click="openCreateDialog">新建任务</el-button>
+          <el-col :xs="12" :sm="6" :md="4">
+            <el-form-item label-width="0">
+              <div class="search-action-group">
+                <el-button type="primary" @click="handleSearch">查询</el-button>
+                <el-button @click="handleReset">重置</el-button>
+              </div>
             </el-form-item>
           </el-col>
         </el-row>
@@ -846,6 +848,12 @@ onMounted(() => {
 
 .search-card {
   margin-bottom: 16px;
+}
+
+.search-action-group {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
 }
 
 .works-subset-panel {

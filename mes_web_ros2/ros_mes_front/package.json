@@ -1,0 +1,32 @@
+{
+  "name": "ros_mes_front",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "test:drawing": "node --test tests/drawing-manage.test.mjs",
+    "test:finetuning": "node --test tests/finetuning-debug.test.mjs tests/emergency-stop.test.mjs tests/control-auth.test.mjs tests/connection-settings.test.mjs tests/local-stop-panel.test.mjs tests/drawing-baseline.test.mjs",
+    "build": "vue-tsc --noEmit -p tsconfig.app.json && vue-tsc --noEmit -p tsconfig.node.json && vite build --configLoader runner",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@element-plus/icons-vue": "^2.3.2",
+    "axios": "^1.14.0",
+    "dayjs": "^1.11.20",
+    "echarts": "^6.0.0",
+    "element-plus": "^2.13.6",
+    "pinia": "^3.0.4",
+    "qs": "^6.15.0",
+    "vue": "^3.5.30",
+    "vue-router": "^5.0.4"
+  },
+  "devDependencies": {
+    "@types/node": "^24.12.0",
+    "@vitejs/plugin-vue": "^5.2.4",
+    "@vue/tsconfig": "^0.9.0",
+    "typescript": "~5.9.3",
+    "vite": "^6.3.5",
+    "vue-tsc": "^3.2.5"
+  }
+}

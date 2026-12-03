@@ -14,6 +14,11 @@ from app.ros.rosbridge import _RosbridgeStatusWatcher
 class RosDispatcherFactoryTest(unittest.TestCase):
     def setUp(self):
         reset_ros_dispatcher()
+        # Factory construction now starts the status watcher. Keep its subscriptions
+        # out of the socket used to assert the one-shot publishing frames below.
+        watcher_patch = patch.object(_RosbridgeStatusWatcher, "start")
+        watcher_patch.start()
+        self.addCleanup(watcher_patch.stop)
 
     def tearDown(self):
         reset_ros_dispatcher()

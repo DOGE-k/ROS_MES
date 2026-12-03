@@ -52,7 +52,7 @@
           <el-tabs v-model="activeTab">
             
             <el-tab-pane label="基本信息" name="info">
-              <el-form :model="userInfo" label-width="100px" style="margin-top: 20px;">
+              <el-form :model="userInfo" label-width="100px" class="mes-form-narrow" style="margin-top: 20px;">
                 <el-form-item label="昵称">
                   <el-input v-model="userInfo.name" placeholder="给自己起个喜欢的昵称吧" />
                 </el-form-item>

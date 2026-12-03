@@ -1,18 +1,21 @@
 # app/api/endpoints/finetuning.py
 
+import logging
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, Query, HTTPException
 from sqlalchemy.orm import Session
 
+from app.core.logging_setup import current_operator_name
 from app.crud import finetuning as crud
 from app.db.database import get_db
 from app.schemas import finetuning as schemas
 from app.ros import get_ros_dispatcher
 from app.ros.base import RosDispatchError, RosbridgeError
-from app.ros.rosbridge import build_axis_zero_publish_payload
+from app.ros.rosbridge import build_axis_zero_publish_payload, resolve_arm_from_unit_id
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 @router.post("/", response_model=schemas.FineTuningApiResponse)
@@ -83,15 +86,25 @@ def save_config(
     if config.drawing_source == "builtin_mock" and connection["drawing_mode"] != "mock":
         raise HTTPException(422, "内置模拟图纸不能作为真实图纸保存")
 
+    operator = current_operator_name()
+    try:
+        arm_label = f"臂{resolve_arm_from_unit_id(config.unit_id)}"
+    except Exception:
+        arm_label = f"unit={config.unit_id}"
+
     ros_zero = None
     if config.calibrated:
         try:
             zero_payload = build_axis_zero_publish_payload(config.module_id, config.unit_id)
         except RosbridgeError as exc:
+            logger.warning("⚠️ 校零参数无效，配置未保存 | 操作员=%s | 模块=%s %s(unit=%s) | 原因=%s",
+                           operator, config.module_id, arm_label, config.unit_id, exc)
             raise HTTPException(422, str(exc)) from exc
         try:
             ros_zero = get_ros_dispatcher().dispatch("axis_zero", zero_payload)
         except (RosbridgeError, RosDispatchError) as exc:
+            logger.warning("❌ ROS 校零命令发送失败，配置未保存 | 操作员=%s | 模块=%s %s(unit=%s) | 原因=%s",
+                           operator, config.module_id, arm_label, config.unit_id, exc)
             raise HTTPException(503, f"ROS 校零命令发送失败，配置未保存：{exc}") from exc
 
     db_config = crud.save_fine_tuning_config(
@@ -100,12 +113,22 @@ def save_config(
         creater_id=1,
     )
 
+    parsed_cfg = crud.parse_config(db_config)
+    notes_raw = (db_config.notes or "").strip()
+    notes_summary = (notes_raw[:80] + "…") if len(notes_raw) > 80 else (notes_raw or "无")
+    logger.info(
+        "💾 %s | 操作员=%s | 模块=%s %s(unit=%s) | 校零=%s | 三轴=%s | 备注=%s",
+        "人工校零并保存配置" if config.calibrated else "保存微调配置",
+        operator, db_config.module_id, arm_label, db_config.unit_id,
+        bool(config.calibrated), parsed_cfg, notes_summary,
+    )
+
     data = {
         "id": db_config.id,
         "module_id": db_config.module_id,
         "unit_id": db_config.unit_id,
         "sensor_id": db_config.sensor_id,
-        "config": crud.parse_config(db_config),
+        "config": parsed_cfg,
         "creater_id": db_config.creater_id,
         "create_time": str(db_config.create_time),
         "notes": db_config.notes,

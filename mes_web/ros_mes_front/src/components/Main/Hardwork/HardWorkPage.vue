@@ -36,16 +36,19 @@
           @node-click="handleNodeClick"
           :default-expanded-keys="expandedKeys"
         >
-          <template #default="{ node }">
-            <span class="tree-node-label">
-              {{ node.label }}
+          <template #default="{ node, data }">
+            <span class="tree-node-row">
+              <span class="tree-type-pill" :class="`is-${data.type}`">
+                {{ data.type === 'model' ? '型号' : data.type === 'device' ? '模块' : data.type === 'unit' ? '臂' : '传感' }}
+              </span>
+              <span class="tree-node-label">{{ node.label }}</span>
             </span>
           </template>
         </el-tree>
       </div>
       <div class="form-panel">
         <div v-if="!selectedNode" class="placeholder">
-          <p>请从左侧设备树中选择一个节点</p>
+          <el-empty description="请从左侧设备树中选择一个型号、模块、机械臂或传感器节点" :image-size="72" />
         </div>
         <div v-else class="detail-form">
           <div class="form-header">
@@ -838,6 +841,25 @@ onMounted(async () => {
 .tree-filter {
   margin-bottom: 8px;
 }
+
+.tree-node-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tree-type-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+.tree-type-pill.is-model { background: #ede9fe; color: #6d28d9; }
+.tree-type-pill.is-device { background: #dbeafe; color: #1d4ed8; }
+.tree-type-pill.is-unit { background: #dcfce7; color: #15803d; }
+.tree-type-pill.is-sensor { background: #fef3c7; color: #b45309; }
 
 .tree-node-label {
   display: inline-block;

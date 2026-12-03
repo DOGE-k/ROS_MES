@@ -14,7 +14,6 @@ from std_msgs.msg import Header
 from robot_control_backend.msg import (
     RotationCmd, SwingCmd, TelescopicCmd, IntCmd, ArriveNotification, ModuleStatus, AdjustAck)
 
-
 def load_env_config():
     """从 .env 文件加载所有配置到环境变量（文件必须存在）"""
     env_path = os.path.join(os.path.dirname(__file__), '../rob_arm.env')
@@ -45,6 +44,10 @@ class ArmSequenceController:
         # 在线轴集合：由模块状态应答的电机存在掩码推导；为空时回退为等待该阶段全部轴
         self.online_lock = threading.Lock()
         self.online_axes = set()
+        # 业务模块号(网格号) → CAN SEG 映射：到位事件的 module_id 是 SEG，而图纸链路的
+        # 模块号是业务网格号（如 17/18），必须换算后才能匹配到位事件，否则每阶段都白等超时。
+        self.seg_lock = threading.Lock()
+        self.mid_to_seg = {}
 
         # ---------- 输出话题（发布给功能节点，强制从 .env 读取）----------
         self.pub_rot_seq = rospy.Publisher(
@@ -111,6 +114,11 @@ class ArmSequenceController:
             os.environ['ROS_TOPIC_ARRIVE_NOTIFICATION'],
             ArriveNotification, self.cb_arrive)
 
+        # ---------- 模块号→SEG 绑定（把业务模块号换算成到位事件的 SEG）----------
+        rospy.Subscriber(
+            os.environ.get('ROS_TOPIC_SEG_BIND', '/control/seg_bind'),
+            IntCmd, self.cb_seg_bind)
+
         # ---------- 模块状态应答（在线轴识别，避免等待离线臂导致阶段空等）----------
         rospy.Subscriber(
             os.environ['ROS_TOPIC_MODULE_STATUS'],
@@ -148,9 +156,32 @@ class ArmSequenceController:
             self.arrived.add((int(msg.module_id), int(msg.device_id)))
             self.arrive_cond.notify_all()
         rospy.loginfo(
-            f"[时序] ✅ 轴{int(msg.device_id)} 到位（模块{int(msg.module_id)}）："
+            f"[时序] ✅ 轴{int(msg.device_id)} 到位（SEG={int(msg.module_id)}）："
             f"angle={int(msg.angle)}(0.01) pos_err={int(msg.pos_error)}(0.01) "
             f"status_bits=0x{int(msg.status_bits):02X} flags=0x{int(msg.flags):02X}")
+
+    def cb_seg_bind(self, msg):
+        """登记 业务模块号→CAN SEG 绑定（position[0]=seg；<0 表示解绑）。
+
+        module_confirme_node 握手成功后发布 /control/seg_bind，用业务模块号寻址；
+        到位事件用 SEG 寻址，这里建表换算，解决网格模块号与 SEG 不一致导致的匹配失败。
+        """
+        if not msg.position:
+            return
+        mid = int(msg.module_id)
+        seg = int(msg.position[0])
+        with self.seg_lock:
+            if seg < 0:
+                self.mid_to_seg.pop(mid, None)
+                rospy.loginfo("[时序] 解绑业务模块号 %s", mid)
+            else:
+                self.mid_to_seg[mid] = seg
+                rospy.loginfo("[时序] 绑定业务模块号 %s → SEG %s", mid, seg)
+
+    def _seg_of(self, module_id):
+        """业务模块号 → SEG；未绑定返回 None（此时按轴号兜底匹配）"""
+        with self.seg_lock:
+            return self.mid_to_seg.get(int(module_id))
 
     def cb_module_status(self, msg):
         """登记在线轴：exist_mask bit0~2 对应 axis_base 起的三轴（仅模块确认状态应答）"""
@@ -178,26 +209,45 @@ class ArmSequenceController:
         return axes & online
 
     def _clear_arrivals(self, module_id, axes):
-        """下发前清除旧到位标记，避免上一拍的到位事件被误判为本次到位"""
+        """下发前清除旧到位标记，避免上一拍的到位事件被误判为本次到位。
+
+        到位事件的 module_id 是 CAN SEG，故用 SEG 清；若该业务模块号尚未绑定，
+        则按轴号清理（忽略模块号），避免网格号与 SEG 不一致导致旧标记滞留。
+        """
+        seg = self._seg_of(module_id)
+        axes_int = {int(a) for a in axes}
         with self.arrive_cond:
-            for axis in axes:
-                self.arrived.discard((module_id, int(axis)))
+            if seg is None:
+                self.arrived = {(m, a) for (m, a) in self.arrived if a not in axes_int}
+            else:
+                for axis in axes_int:
+                    self.arrived.discard((seg, axis))
 
     def _wait_for_arrivals(self, module_id, axes, stage_name):
-        """等待指定轴回传到位事件；超时仅告警并放行，避免整条链路卡死"""
+        """等待指定轴回传到位事件；超时仅告警并放行，避免整条链路卡死。
+
+        到位事件 module_id 是 CAN SEG，需先把业务模块号换算成 SEG 再匹配；
+        未绑定时回退为按轴号匹配（图纸模块顺序执行，阶段内轴号唯一）。
+        """
+        seg = self._seg_of(module_id)
+        tag = f"模块{module_id}" + (f"(SEG{seg})" if seg is not None else "(未绑定)")
         deadline = time.monotonic() + self.ARRIVE_TIMEOUT_S
         with self.arrive_cond:
             while True:
-                pending = [a for a in sorted(axes)
-                           if (module_id, int(a)) not in self.arrived]
+                if seg is None:
+                    pending = [a for a in sorted(axes)
+                               if not any(a2 == int(a) for (_, a2) in self.arrived)]
+                else:
+                    pending = [a for a in sorted(axes)
+                               if (seg, int(a)) not in self.arrived]
                 if not pending:
                     rospy.loginfo(
-                        f"[时序] 模块{module_id} {stage_name}阶段全部到位：AXIS {sorted(axes)}")
+                        f"[时序] {tag} {stage_name}阶段全部到位：AXIS {sorted(axes)}")
                     return True
                 remain = deadline - time.monotonic()
                 if remain <= 0:
                     rospy.logwarn(
-                        f"[时序] 模块{module_id} {stage_name}阶段等待到位超时"
+                        f"[时序] {tag} {stage_name}阶段等待到位超时"
                         f"（{self.ARRIVE_TIMEOUT_S:.0f}s），未到位：AXIS {pending}，继续下一阶段")
                     return False
                 self.arrive_cond.wait(remain)

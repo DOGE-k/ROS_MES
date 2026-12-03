@@ -1,12 +1,28 @@
 <template>
   <div class="fine-tuning-container mes-page">
-    <!-- 顶部标题和返回按钮 -->
-    <div class="mes-page-header">
+    <!-- 顶部三步工作台进度与返回按钮 -->
+    <div class="mes-page-header workbench-header">
       <div class="header-left">
-        <el-button @click="goBack" :disabled="busy" class="back-button" :icon="ArrowLeft" round>返回</el-button>
+        <el-button @click="goBack" :disabled="busy" class="back-button" :icon="ArrowLeft" round>返回绑定</el-button>
         <div>
-          <h2 class="mes-page-title">机械臂姿态微调与压力监控</h2>
-          <p class="mes-page-sub">{{ isDebugMode ? '调试模式：无需绑定图纸，确认机械臂后可微调并保存配置' : '在已确认的机械臂之间切换，实时调整姿态并查看传感器反馈' }}</p>
+          <h2 class="mes-page-title">机械臂联调与姿态微调</h2>
+          <p class="mes-page-sub">{{ isDebugMode ? '调试模式：无需绑定图纸，已绑定机械臂可直接微调并保存配置' : '支持跨模块切换已绑机械臂，实时调整三轴姿态并监控传感器反馈' }}</p>
+        </div>
+      </div>
+      <div class="workbench-stepper">
+        <button type="button" class="wb-step is-done" :disabled="busy" @click="goToWorkbenchStep(1)">
+          <span class="wb-step-num">01</span>
+          <span class="wb-step-label">逐台绑定</span>
+        </button>
+        <span class="wb-step-line"></span>
+        <button type="button" class="wb-step" :class="isDebugMode ? 'is-muted' : 'is-done'" :disabled="busy || isDebugMode" @click="goToWorkbenchStep(2)">
+          <span class="wb-step-num">02</span>
+          <span class="wb-step-label">下发图纸</span>
+        </button>
+        <span class="wb-step-line"></span>
+        <div class="wb-step is-active">
+          <span class="wb-step-num">03</span>
+          <span class="wb-step-label">姿态微调</span>
         </div>
       </div>
     </div>
@@ -14,11 +30,11 @@
       <div class="runtime-toolbar">
         <div class="runtime-context">
           <span class="context-kicker">运行状态</span>
-          <strong>模块 {{ moduleId }}</strong>
-          <el-tag v-if="resumedFromSession" type="success">已续接会话 · 未重新握手</el-tag>
-          <el-tag v-if="isDebugMode" type="warning">调试模式 · 未绑定图纸</el-tag>
-          <el-tag v-if="finetuningPreflightEnabled" type="info">下发前检查已开启</el-tag>
-          <el-tag :type="feedbackSimulated ? 'warning' : 'info'">{{ noRosDebug || feedbackSimulated ? '后端模拟 · 未连接真实设备' : feedbackConnected ? '反馈通道已连接' : '反馈通道未连接' }}</el-tag>
+          <strong>模块 {{ moduleId }}<span v-if="confirmedSeg !== null" class="seg-chip">SEG {{ confirmedSeg }}</span></strong>
+          <el-tag v-if="resumedFromSession" type="success" effect="light">已续接会话 · 未重新握手</el-tag>
+          <el-tag v-if="isDebugMode" type="warning" effect="light">调试模式 · 未绑定图纸</el-tag>
+          <el-tag v-if="finetuningPreflightEnabled" type="info" effect="light">下发前检查已开启</el-tag>
+          <el-tag :type="feedbackSimulated ? 'warning' : feedbackConnected ? 'success' : 'info'" effect="light">{{ noRosDebug || feedbackSimulated ? '后端模拟 · 未连接真实设备' : feedbackConnected ? '反馈通道已连接' : '反馈通道未连接' }}</el-tag>
           <span class="context-divider"></span>
           <span>当前机械臂</span>
           <span class="active-arm-chip">机械臂 {{ armNumber(initConfig.unitId) }}</span>
@@ -37,25 +53,36 @@
         </div>
       </div>
 
+      <!-- 跨模块已绑定机械臂快速切换条 -->
+      <div v-if="sessionBindings.length > 1 || (sessionBindings.length === 1 && sessionBindings[0].unit_ids.length > 1)" class="cross-module-bar">
+        <div class="cross-module-title">已绑机械臂切换</div>
+        <div class="cross-module-groups">
+          <div v-for="binding in sessionBindings" :key="binding.module_id" class="cross-module-group">
+            <span class="cm-module-tag">
+              模块 {{ binding.module_id }}<template v-if="binding.x && binding.y"> ({{ binding.x }},{{ binding.y }})</template> · SEG {{ binding.seg }}
+            </span>
+            <button
+              v-for="uid in binding.unit_ids"
+              :key="`${binding.module_id}-${uid}`"
+              type="button"
+              class="cm-arm-pill"
+              :class="{ active: Number(binding.module_id) === Number(moduleId) && Number(uid) === Number(initConfig.unitId) }"
+              :disabled="busy"
+              @click="switchToBoundArm(binding, uid)"
+            >
+              臂 {{ armNumber(uid) }}
+            </button>
+          </div>
+        </div>
+      </div>
+
       <el-alert
         v-if="!finetuningPreflightEnabled"
         title="微调下发前检查已关闭"
-        description="当前轴按相对增量发送，批次随后等待运行、到位和空闲反馈。缺少回传时，60 秒后进入待核实。缺少动作起点时，相对实测量显示为 —。"
+        description="当前轴按相对增量发送，批次随后等待运行、到位和空闲反馈。缺少回传时，超时后进入待核实。缺少动作起点时，相对实测量显示为 —。"
         type="warning"
         :closable="false"
       />
-
-      <el-alert
-        v-if="canFault"
-        class="can-fault-alert"
-        type="error"
-        :closable="false"
-        show-icon
-        :title="canFault.text"
-      >
-        <p v-if="canFault.detail">{{ canFault.detail }}</p>
-        <p>这是 CAN 总线级故障，所有轴的反馈都可能中断。恢复后横幅自动消失，无需手动关闭。</p>
-      </el-alert>
 
       <el-alert
         v-if="hasLocalStop"
@@ -111,84 +138,104 @@
           :type="activeDrawingBaseline?.status === 'locked' ? 'success' : 'info'"
           :closable="false"
         />
-        <div class="control-grid">
-          <div class="control-item">
-            <div class="label-box">
-              <div class="input-box">
-                <span class="label-title"
-                  >{{ armList.device[0].label }}(°)</span
-                >
-                <el-input-number
-                  v-model="armList.device[0].adjust"
-                  :step="0.01"
-                  :precision="2"
-                  :min="-360"
-                  :max="360"
-                  placeholder="本次旋转增量"
-                  :disabled="busy || !isReady"
-                />
-              </div>
-
-              <span v-if="axisInitialVisible" class="real-time-tag">初始值: {{ displayAxisInitial(0) }}</span>
-              <span class="real-time-tag">{{ axisCurrentLabel }}: {{ displayAxisCurrent(0) }}° · {{ axisFeedbackLabel(0) }}</span>
-              <div class="axis-target-summary">
-                <span class="real-time-tag">应到: {{ displayAxisTarget(0) }}</span>
-                <span class="real-time-tag" title="同一基准以来已下发的带符号增量累计，不含未下发输入；不代表设备已运动">微调总量: {{ displayAxisTotal(0) }}</span>
-                <span class="real-time-tag" :title="'ROS 实测位置减固定基准 · ' + fieldStatusLabel(adjustmentKeys[0])">实际微调总量: {{ displayAxisActualTotal(0) }}</span>
-              </div>
-            </div>
-          </div>
-        </div>
-        <div class="control-grid">
-          <div class="control-item">
-            <div class="label-box">
-              <div class="input-box">
-                <span class="label-title"
-                  >{{ armList.device[1].label }}(°)</span
-                >
-                <el-input-number
-                  v-model="armList.device[1].adjust"
-                  :step="0.01"
-                  :precision="2"
-                  :min="-360"
-                  :max="360"
-                  placeholder="本次摆动增量"
-                  :disabled="busy || !isReady"
-                />
-              </div>
-
-              <span v-if="axisInitialVisible" class="real-time-tag">初始值: {{ displayAxisInitial(1) }}</span>
-              <span class="real-time-tag">{{ axisCurrentLabel }}: {{ displayAxisCurrent(1) }}° · {{ axisFeedbackLabel(1) }}</span>
-              <div class="axis-target-summary">
-                <span class="real-time-tag">应到: {{ displayAxisTarget(1) }}</span>
-                <span class="real-time-tag" title="同一基准以来已下发的带符号增量累计，不含未下发输入；不代表设备已运动">微调总量: {{ displayAxisTotal(1) }}</span>
-                <span class="real-time-tag" :title="'ROS 实测位置减固定基准 · ' + fieldStatusLabel(adjustmentKeys[1])">实际微调总量: {{ displayAxisActualTotal(1) }}</span>
+        <div class="axes-precision-grid">
+          <div class="control-grid">
+            <div class="control-item axis-card">
+              <div class="label-box">
+                <div class="axis-card-top">
+                  <span class="axis-badge">J1</span>
+                  <span class="label-title">{{ armList.device[0].label }}(°)</span>
+                  <span class="axis-feedback-chip">{{ axisFeedbackLabel(0) }}</span>
+                </div>
+                <div class="axis-live-readout">
+                  <span class="live-label">{{ axisCurrentLabel }}: {{ displayAxisCurrent(0) }}° · {{ axisFeedbackLabel(0) }}</span>
+                </div>
+                <div class="input-box">
+                  <el-input-number
+                    v-model="armList.device[0].adjust"
+                    :step="0.01"
+                    :precision="2"
+                    :min="-360"
+                    :max="360"
+                    placeholder="本次旋转增量"
+                    :disabled="busy || !isReady"
+                    class="axis-input-full"
+                  />
+                </div>
+                <div class="axis-metrics-box">
+                  <span v-if="axisInitialVisible" class="real-time-tag">初始值: {{ displayAxisInitial(0) }}</span>
+                  <div class="axis-target-summary">
+                    <span class="real-time-tag is-target">应到: {{ displayAxisTarget(0) }}</span>
+                    <span class="real-time-tag" title="同一基准以来已下发的带符号增量累计，不含未下发输入；不代表设备已运动">微调总量: {{ displayAxisTotal(0) }}</span>
+                    <span class="real-time-tag" :title="'ROS 实测位置减固定基准 · ' + fieldStatusLabel(adjustmentKeys[0])">实际微调总量: {{ displayAxisActualTotal(0) }}</span>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
-        </div>
-        <div class="control-grid">
-          <div class="control-item">
-            <div class="label-box">
-              <div class="input-box">
-                <span class="label-title"
-                  >{{ armList.device[2].label }}(mm)</span
-                >
-                <el-input-number
-                  v-model="armList.device[2].adjust"
-                  :min="-360"
-                  :max="360"
-                  placeholder="本次伸缩增量"
-                  :disabled="busy || !isReady"
-                />
+          <div class="control-grid">
+            <div class="control-item axis-card">
+              <div class="label-box">
+                <div class="axis-card-top">
+                  <span class="axis-badge">J2</span>
+                  <span class="label-title">{{ armList.device[1].label }}(°)</span>
+                  <span class="axis-feedback-chip">{{ axisFeedbackLabel(1) }}</span>
+                </div>
+                <div class="axis-live-readout">
+                  <span class="live-label">{{ axisCurrentLabel }}: {{ displayAxisCurrent(1) }}° · {{ axisFeedbackLabel(1) }}</span>
+                </div>
+                <div class="input-box">
+                  <el-input-number
+                    v-model="armList.device[1].adjust"
+                    :step="0.01"
+                    :precision="2"
+                    :min="-360"
+                    :max="360"
+                    placeholder="本次摆动增量"
+                    :disabled="busy || !isReady"
+                    class="axis-input-full"
+                  />
+                </div>
+                <div class="axis-metrics-box">
+                  <span v-if="axisInitialVisible" class="real-time-tag">初始值: {{ displayAxisInitial(1) }}</span>
+                  <div class="axis-target-summary">
+                    <span class="real-time-tag is-target">应到: {{ displayAxisTarget(1) }}</span>
+                    <span class="real-time-tag" title="同一基准以来已下发的带符号增量累计，不含未下发输入；不代表设备已运动">微调总量: {{ displayAxisTotal(1) }}</span>
+                    <span class="real-time-tag" :title="'ROS 实测位置减固定基准 · ' + fieldStatusLabel(adjustmentKeys[1])">实际微调总量: {{ displayAxisActualTotal(1) }}</span>
+                  </div>
+                </div>
               </div>
-
-              <span v-if="axisInitialVisible" class="real-time-tag">初始值: {{ displayAxisInitial(2) }}</span>
-              <span class="real-time-tag">{{ axisCurrentLabel }}: {{ displayAxisCurrent(2) }}mm · {{ axisFeedbackLabel(2) }}</span>
-              <div class="axis-target-summary">
-                <span class="real-time-tag">应到: {{ displayAxisTarget(2) }}</span>
-                <span class="real-time-tag" title="同一基准以来已下发的带符号增量累计，不含未下发输入；不代表设备已运动">微调总量: {{ displayAxisTotal(2) }}</span>
-                <span class="real-time-tag" :title="'ROS 实测位置减固定基准 · ' + fieldStatusLabel(adjustmentKeys[2])">实际微调总量: {{ displayAxisActualTotal(2) }}</span>
+            </div>
+          </div>
+          <div class="control-grid">
+            <div class="control-item axis-card">
+              <div class="label-box">
+                <div class="axis-card-top">
+                  <span class="axis-badge">J3</span>
+                  <span class="label-title">{{ armList.device[2].label }}(mm)</span>
+                  <span class="axis-feedback-chip">{{ axisFeedbackLabel(2) }}</span>
+                </div>
+                <div class="axis-live-readout">
+                  <span class="live-label">{{ axisCurrentLabel }}: {{ displayAxisCurrent(2) }}mm · {{ axisFeedbackLabel(2) }}</span>
+                </div>
+                <div class="input-box">
+                  <el-input-number
+                    v-model="armList.device[2].adjust"
+                    :min="-360"
+                    :max="360"
+                    placeholder="本次伸缩增量"
+                    :disabled="busy || !isReady"
+                    class="axis-input-full"
+                  />
+                </div>
+                <div class="axis-metrics-box">
+                  <span v-if="axisInitialVisible" class="real-time-tag">初始值: {{ displayAxisInitial(2) }}</span>
+                  <div class="axis-target-summary">
+                    <span class="real-time-tag is-target">应到: {{ displayAxisTarget(2) }}</span>
+                    <span class="real-time-tag" title="同一基准以来已下发的带符号增量累计，不含未下发输入；不代表设备已运动">微调总量: {{ displayAxisTotal(2) }}</span>
+                    <span class="real-time-tag" :title="'ROS 实测位置减固定基准 · ' + fieldStatusLabel(adjustmentKeys[2])">实际微调总量: {{ displayAxisActualTotal(2) }}</span>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -211,7 +258,7 @@
           <el-button type="primary" :disabled="busy || !isReady || !axisBaselineLocked || !hasPendingAdjustments || hasLocalStop" @click="confirmAdjustments">确认下发三轴调整</el-button>
           <span v-if="!isDebugMode">输入为相对增量，例如 +10° 表示从当前位置再转 10°。图纸下发后需等三轴连续静止 10 秒锁定基准，锁定时「当前位置」与「应到」才有数，未锁定前按钮不可用。下发后「应到」固定为这一批的目标值，不随机械臂实际位置变化。</span>
           <span v-else>输入为本次相对增量，无图纸调试显示该次动作的实际移动量。人工归位后点亮「校准」再保存可同步复位 ROS 三轴基准并记录校零备注。</span>
-          <el-button v-if="!busy && !isReady" @click="openConfiguration">重新配置机械臂</el-button>
+          <el-button v-if="!busy && !isReady" @click="openConfiguration">返回重新绑定机械臂</el-button>
         </div>
         <div v-if="batchState" class="batch-progress">
           <el-alert
@@ -219,68 +266,92 @@
             :type="batchState.status === 'completed' ? (hasStepWarnings ? 'warning' : 'success') : 'warning'"
             :closable="false"
           />
-          <div v-for="step in batchState.steps" :key="step.parameter_name" class="step-line">
-            <span class="step-axis">{{ axisLabels[step.parameter_name] }}</span>
-            <span class="step-chain">{{ stepChain(step) }}</span>
-            <span v-if="step.warning" class="step-warning" :title="step.warning">⚠</span>
-            <span v-if="step.status !== 'completed'" class="step-state">{{ stepLabels[step.status] || step.status }}</span>
-            <template v-if="canMarkOutcome(step)">
-              <span class="step-outcome" :class="{ unmoved: step.outcome === 'no_motion' }">{{ outcomeLabelOf(step) }}</span>
-              <el-button size="small" :disabled="outcomeBusy" @click="markOutcome(step, step.outcome !== 'no_motion')">
-                {{ step.outcome === 'no_motion' ? '撤销' : '标记未动' }}
-              </el-button>
-            </template>
+          <div v-for="step in batchState.steps" :key="step.parameter_name" class="step-line-block">
+            <div class="step-line">
+              <span class="step-axis">{{ axisLabels[step.parameter_name] }}</span>
+              <span class="step-chain">{{ stepChain(step) }}</span>
+              <span v-if="step.warning" class="step-warning" :title="step.warning">⚠</span>
+              <span v-if="step.status !== 'completed'" class="step-state">{{ stepLabels[step.status] || step.status }}</span>
+              <template v-if="canMarkOutcome(step)">
+                <span class="step-outcome" :class="{ unmoved: step.outcome === 'no_motion' }">{{ outcomeLabelOf(step) }}</span>
+                <el-button size="small" :disabled="outcomeBusy" @click="markOutcome(step, step.outcome !== 'no_motion')">
+                  {{ step.outcome === 'no_motion' ? '撤销' : '标记未动' }}
+                </el-button>
+              </template>
+            </div>
+            <div v-if="stepProgressInfo(step)" class="step-live-progress">
+              <div class="step-progress-meta">
+                <span class="phase-pill" :class="`is-${stepProgressInfo(step)!.phase}`">
+                  {{ stepProgressInfo(step)!.phaseLabel }}
+                </span>
+                <span class="progress-text">{{ stepProgressInfo(step)!.summary }}</span>
+                <span v-if="stepProgressInfo(step)!.elapsedText" class="progress-elapsed">
+                  {{ stepProgressInfo(step)!.elapsedText }}
+                </span>
+              </div>
+              <el-progress
+                :percentage="stepProgressInfo(step)!.percent"
+                :indeterminate="stepProgressInfo(step)!.indeterminate"
+                :stroke-width="6"
+                :show-text="!stepProgressInfo(step)!.indeterminate"
+              />
+            </div>
           </div>
           <el-collapse v-if="batchDetailLines.length" class="step-details">
             <el-collapse-item title="固件自报误差与判定依据" name="detail">
               <p v-for="line in batchDetailLines" :key="line">{{ line }}</p>
             </el-collapse-item>
           </el-collapse>
-          <el-button @click="pollBatch(false)">刷新执行状态</el-button>
-          <el-button v-if="batchState.id && ['queued', 'checking', 'executing'].includes(batchState.status)" type="warning" @click="interruptBatch">停止后续下发</el-button>
-          <el-button v-if="batchState.id && batchState.status === 'uncertain'" type="warning" @click="acknowledgeBatch">{{ batchState.simulated ? '已核实模拟记录，关闭批次' : '已现场核实，关闭待确认批次' }}</el-button>
-          <p>“停止后续下发”不停止正在运动的轴；需要立即停止时请使用全局急停。</p>
+          <div class="batch-action-row">
+            <el-button @click="pollBatch(false)">刷新执行状态</el-button>
+            <el-button v-if="batchState.id && ['queued', 'checking', 'executing'].includes(batchState.status)" type="warning" @click="interruptBatch">提前中止等待（转人工核实）</el-button>
+            <el-button v-if="batchState.id && batchState.status === 'uncertain'" type="warning" @click="acknowledgeBatch">{{ batchState.simulated ? '已核实模拟记录，关闭批次' : '已现场核实，关闭待确认批次' }}</el-button>
+          </div>
+          <p class="batch-hint-note">“提前中止等待”仅停止后续轴下发并转入人工核实，不停止正在运动的轴；需紧急停机请使用侧栏急停。</p>
         </div>
 
-        <div class="imu-panel">
-          <div class="sensor-title">陀螺仪姿态与末端坐标反馈</div>
-          <div class="imu-grid">
-            <div class="imu-item">
-              <span class="imu-label">摆动角</span>
-              <span class="imu-value">{{ displayFeedback('swing_angle', imuFeedback.swingAngle) }}°</span>
-              <small>{{ fieldStatusLabel('swing_angle') }}</small>
-            </div>
-            <div class="imu-item">
-              <span class="imu-label">旋转角</span>
-              <span class="imu-value">{{ displayFeedback('rotation_angle', imuFeedback.rotationAngle) }}°</span>
-              <small>{{ fieldStatusLabel('rotation_angle') }}</small>
-            </div>
-            <div class="imu-item">
-              <span class="imu-label">X</span>
-              <span class="imu-value">{{ displayFeedback('x', imuFeedback.x) }} cm</span>
-              <small>{{ fieldStatusLabel('x') }}</small>
-            </div>
-            <div class="imu-item">
-              <span class="imu-label">Y</span>
-              <span class="imu-value">{{ displayFeedback('y', imuFeedback.y) }} cm</span>
-              <small>{{ fieldStatusLabel('y') }}</small>
-            </div>
-            <div class="imu-item">
-              <span class="imu-label">Z</span>
-              <span class="imu-value">{{ displayFeedback('z', imuFeedback.z) }} cm</span>
-              <small>{{ fieldStatusLabel('z') }}</small>
+        <div class="telemetry-row">
+          <div class="imu-panel">
+            <div class="sensor-title">陀螺仪姿态与末端坐标反馈</div>
+            <div class="imu-grid">
+              <div class="imu-item">
+                <span class="imu-label">摆动角</span>
+                <span class="imu-value">{{ displayFeedback('swing_angle', imuFeedback.swingAngle) }}°</span>
+                <small>{{ fieldStatusLabel('swing_angle') }}</small>
+              </div>
+              <div class="imu-item">
+                <span class="imu-label">旋转角</span>
+                <span class="imu-value">{{ displayFeedback('rotation_angle', imuFeedback.rotationAngle) }}°</span>
+                <small>{{ fieldStatusLabel('rotation_angle') }}</small>
+              </div>
+              <div class="imu-item">
+                <span class="imu-label">X</span>
+                <span class="imu-value">{{ displayFeedback('x', imuFeedback.x) }} cm</span>
+                <small>{{ fieldStatusLabel('x') }}</small>
+              </div>
+              <div class="imu-item">
+                <span class="imu-label">Y</span>
+                <span class="imu-value">{{ displayFeedback('y', imuFeedback.y) }} cm</span>
+                <small>{{ fieldStatusLabel('y') }}</small>
+              </div>
+              <div class="imu-item">
+                <span class="imu-label">Z</span>
+                <span class="imu-value">{{ displayFeedback('z', imuFeedback.z) }} cm</span>
+                <small>{{ fieldStatusLabel('z') }}</small>
+              </div>
             </div>
           </div>
-        </div>
 
-        <div class="sensor-panel">
-          <div class="sensor-title">压力传感器实时反馈</div>
-          <div class="sensor-value-box" v-if="loading">
-            <span>{{ displayFeedback('pressure', armList.device[3].current) }} · {{ fieldStatusLabel('pressure') }}</span>
-          </div>
-          <div class="sensor-value-box" v-else>
-            <span class="status-dot pulse"></span>
-            <span class="value-text">等待数据接入...</span>
+          <div class="sensor-panel">
+            <div class="sensor-title">压力传感器实时反馈</div>
+            <div class="sensor-value-box" v-if="loading">
+              <span class="pressure-readout">{{ displayFeedback('pressure', armList.device[3].current) }}</span>
+              <small>{{ fieldStatusLabel('pressure') }}</small>
+            </div>
+            <div class="sensor-value-box" v-else>
+              <span class="status-dot pulse"></span>
+              <span class="value-text">等待数据接入...</span>
+            </div>
           </div>
         </div>
       </el-card>
@@ -316,7 +387,7 @@
     <el-dialog
       class="initial-config-dialog"
       v-model="initDialogVisible"
-      :title="isDebugMode ? '确认调试机械臂' : dialogMode === 'initial' ? '确认机械臂并下发图纸' : '重新下发图纸'"
+      title="重新下发图纸"
       width="450px"
       :close-on-click-modal="false"
       :close-on-press-escape="false"
@@ -325,31 +396,19 @@
       <div class="dialog-intro">
         <div class="dialog-intro-icon">⌁</div>
         <div>
-          <strong>{{ dialogMode === "initial" ? "建立本次微调会话" : "更新当前机械臂图纸" }}</strong>
-          <p>{{ isDebugMode ? '完成机械臂确认后直接进入微调。真实或模拟由连接设置决定，当前配置不绑定图纸。' : dialogMode === "initial" ? "先确认需要参与本模块的机械臂，再统一下发目标图纸。" : "重新下发后，重新观察已确认机械臂的图纸运动并采集固定基准。" }}</p>
+          <strong>重新下发作业图纸</strong>
+          <p>图纸下发对本次会话全部已绑定机械臂同步生效，下发后将重新观察运动并锁定固定基准。</p>
         </div>
       </div>
       <el-form label-position="top" class="config-form">
-        <el-form-item label="目标模块">
-          <el-input :model-value="moduleDisplay" disabled />
-        </el-form-item>
-        <el-form-item label="参与机械臂" required>
-          <div class="dialog-arm-picker">
-            <div class="dialog-field-meta">
-              <span>选择本次要操作的机械臂</span>
-              <b>{{ draftInitConfig.unitRowIds.length }} / 5</b>
+        <el-form-item label="生效范围（本次会话已绑全部机械臂）">
+          <div class="redraw-scope-box">
+            <div v-for="binding in sessionBindings" :key="binding.module_id" class="redraw-scope-row">
+              <strong>
+                模块 {{ binding.module_id }}<template v-if="binding.x && binding.y"> ({{ binding.x }},{{ binding.y }})</template> · SEG {{ binding.seg }}
+              </strong>
+              <span>{{ binding.unit_ids.map((uid) => `机械臂 ${armNumber(uid)}`).join('、') }}</span>
             </div>
-            <el-checkbox-group
-              v-model="draftInitConfig.unitRowIds"
-              class="dialog-arm-grid"
-              :max="5"
-              :disabled="busy || dialogMode !== 'initial'"
-            >
-              <el-checkbox-button v-for="item in armIdList" :key="item.id" :label="item.id" class="dialog-arm-card">
-                <span>机械臂 {{ armNumber(item.Unit_ID) }}</span>
-                <small>Unit_ID {{ item.Unit_ID }}</small>
-              </el-checkbox-button>
-            </el-checkbox-group>
           </div>
         </el-form-item>
         <el-form-item v-if="!isDebugMode" label="目标图纸" required>
@@ -359,10 +418,8 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button :disabled="busy" @click="handleDialogCancel">
-          {{ dialogMode === "initial" ? "返回模块选择" : "取消" }}
-        </el-button>
-        <el-button type="primary" :loading="busy" :disabled="busy" @click="confirmInitConfig">{{ isDebugMode ? '确认机械臂并进入微调' : '确认并下发' }}</el-button>
+        <el-button :disabled="busy" @click="handleDialogCancel">取消</el-button>
+        <el-button type="primary" :loading="busy" :disabled="busy" @click="confirmInitConfig">确认并下发</el-button>
       </template>
     </el-dialog>
   </div>
@@ -405,6 +462,7 @@ import {
   getControlSession,
   SESSION_REASON_LABELS,
   type ControlSession,
+  type ControlSessionBinding,
 } from "@/api/session";
 import { useFineTuningSessionStore } from "@/stores/fineTuningSession";
 import {
@@ -726,6 +784,53 @@ const stepChain = (step: FineTuningBatch['steps'][number]) => {
     '应到 ' + formatStepValue(expected, unit), '到位实测 ' + formatStepValue(observed, unit),
     '偏差 ' + formatStepSigned(deviation, unit)].join(' → ');
 };
+
+// 慢速轴执行实时进度展示（结合后端自适应看门狗透出的 phase / started_at / last_position）
+const stepProgressInfo = (step: FineTuningBatch['steps'][number]) => {
+  if (!batchState.value || !['queued', 'checking', 'executing'].includes(batchState.value.status)) return null;
+  if (step.status === 'pending' || step.status === 'completed') return null;
+  // 读取 feedbackClock 建立 500ms 定时响应式依赖，驱动已耗时秒数刷新
+  void feedbackClock.value;
+  const phase = step.phase || 'waiting_start';
+  const phaseLabels: Record<string, string> = {
+    waiting_start: '等待起步',
+    moving: '运动中',
+    completed: '已到位',
+    uncertain: '待核实',
+  };
+  const axisIdx = adjustmentKeys.indexOf(step.parameter_name as AxisParameterName);
+  const unit = stepUnit(step.parameter_name);
+  const start = stepNumber(step.start_position);
+  const expected = stepExpectedPosition(step);
+  const current = stepNumber(step.last_position) ?? (axisIdx >= 0 ? finiteFeedbackNumber(armList.device[axisIdx]?.current) : null);
+  const startedAt = stepNumber(step.started_at);
+  const elapsed = startedAt !== null ? Math.max(0, Math.floor(Date.now() / 1000 - startedAt)) : null;
+  const elapsedText = elapsed !== null ? `已耗时 ${elapsed}s` : '';
+
+  let percent = 0;
+  let indeterminate = true;
+  if (start !== null && expected !== null && current !== null && Math.abs(expected - start) > 0.001) {
+    const rawRatio = ((current - start) / (expected - start)) * 100;
+    percent = Math.max(0, Math.min(99, Math.round(rawRatio)));
+    indeterminate = phase === 'waiting_start' && percent <= 0;
+  }
+
+  const axisName = axisLabels[step.parameter_name] || step.parameter_name;
+  const posText = current !== null && expected !== null
+    ? `${current.toFixed(2)} / ${expected.toFixed(2)}${unit}`
+    : expected !== null
+      ? `目标 ${expected.toFixed(2)}${unit}`
+      : '等待位置回传';
+
+  return {
+    phase,
+    phaseLabel: phaseLabels[phase] || '执行中',
+    summary: `${axisName} · ${posText}`,
+    elapsedText,
+    percent: indeterminate ? 35 : percent,
+    indeterminate,
+  };
+};
 // 运动结论：默认已动，只在确认没动时人工标记；unknown 表示没有证据可判
 const outcomeLabels: Record<string, string> = { moved: '已动', no_motion: '未动（人工）', unknown: '待核实' };
 // 结论缺失时按状态兜底：只有“已完成”才能说已动，其余一律待核实，不能默认已动
@@ -995,6 +1100,11 @@ const getFeedbackWsUrl = () => {
   return `${protocol}//${window.location.host}/api/control/feedback/ws`;
 };
 
+const axisNameFromDeviceId = (deviceId: number): string => {
+  const mod = ((deviceId - 1) % 3 + 3) % 3;
+  return mod === 0 ? '旋转轴' : mod === 1 ? '摆动轴' : '伸缩轴';
+};
+
 const applyAck = (feedback: any) => {
   if (!isReady.value) return;
   const deviceId = finiteFeedbackNumber(feedback.device_id);
@@ -1005,16 +1115,46 @@ const applyAck = (feedback: any) => {
     finiteFeedbackNumber(feedback.business_module_id) === Number(moduleId.value);
   if (feedback.module_resolution === 'resolved' && !belongs) return;
   if (feedbackDeviceIndex[deviceId] === undefined) return;
-  const labels: Record<number, string> = { 0: '接受', 1: '拒绝：轴忙', 2: '拒绝：未绑定或基准无效', 3: '拒绝：参数越界', 4: '拒绝：轴故障', 5: '拒绝：急停锁存' };
-  const scope = belongs ? `模块 ${moduleId.value} · 轴 ${deviceId}` : `归属待确认 · 原模块号 ${feedback.module_id} · 轴 ${deviceId}`;
+  const detailVal = finiteFeedbackNumber(feedback.detail);
+  const axisName = axisNameFromDeviceId(deviceId);
+  const overLimitDir = detailVal === 1 ? '超出上限' : detailVal === 2 ? '超出下限' : '参数越界';
+  const labels: Record<number, string> = {
+    0: '接受',
+    1: '拒绝：轴忙',
+    2: '拒绝：未绑定或基准无效',
+    3: `拒绝：参数越界（目标超位：${overLimitDir}）`,
+    4: '拒绝：轴故障',
+    5: '拒绝：急停锁存',
+  };
+  const scope = belongs ? `模块 ${moduleId.value} · ${axisName}（轴 ${deviceId}）` : `归属待确认 · 原模块号 ${feedback.module_id} · ${axisName}（轴 ${deviceId}）`;
   const description = labels[result] || `未知结果 ${result}`;
+  const detailText = result === 3 ? `${overLimitDir}（detail=${feedback.detail ?? '未知'}）` : `detail=${feedback.detail ?? '未知'}`;
   ackEvents.value.unshift({
     id: ++ackSequence,
-    text: `${scope}：收到${description}回执（MSG=${command}，detail=${feedback.detail ?? '未知'}）。来源及请求关联未确认，不表示运动完成。`,
+    text: `${scope}：收到${description}回执（MSG=${command}，${detailText}）。来源及请求关联未确认，不表示运动完成。`,
     type: !belongs || result !== 0 ? 'warning' : 'info',
     raw: JSON.stringify(feedback, null, 2),
   });
   ackEvents.value = ackEvents.value.slice(0, 20);
+
+  // 超位（result=3）弹必须点「知道了」才关的居中弹窗；其余拒绝码给清晰中文提示（带 2s 去重防刷屏）
+  if (result !== 0 && shouldRecordFault(`ack:${deviceId}:${result}:${detailVal ?? 'none'}`, 2000)) {
+    if (result === 3) {
+      const alertText = `${axisName}（轴 ${deviceId}）目标超位（${overLimitDir}），本次微调指令已被拒绝并停止后续下发。请减小调整量后重试。`;
+      if (typeof ElMessageBox.alert === 'function') {
+        void ElMessageBox.alert(alertText, '指令超位被拒绝', {
+          type: 'warning',
+          confirmButtonText: '知道了',
+          closeOnClickModal: false,
+        }).catch(() => {});
+      } else {
+        ElMessage.warning(alertText);
+      }
+    } else {
+      const reason = labels[result]?.replace(/^拒绝：/, '') || `错误码 ${result}`;
+      ElMessage.warning(`${axisName}（轴 ${deviceId}）指令被拒绝（${reason}），已停止后续下发`);
+    }
+  }
 };
 
 // 到位事件自带设备实测角度（0.01°/0.01mm）：页面“当前实测值”因此可以在静止无位置帧时也更新
@@ -1055,23 +1195,27 @@ const applyStop = (feedback: any) => {
   const reason = finiteFeedbackNumber(feedback.stop_reason);
   if (deviceId === null || !Number.isInteger(deviceId) || reason === null) return;
   if (feedbackDeviceIndex[deviceId] === undefined) return;
-  const labels: Record<number, string> = { 1: '到位', 2: '急停', 3: '命令停止' };
+  const labels: Record<number, string> = { 1: '到位', 2: '急停', 3: '指令停止', 4: '限位', 5: '故障', 6: '看门狗' };
   deviceEvents.value.unshift({
     id: ++deviceSequence,
-    text: '轴 ' + deviceId + ' 停止事件：原因 ' + (labels[reason] || '未知 ' + reason) + '（output_level=' + (feedback.output_level ?? '未知') + '）',
+    text: `${axisNameFromDeviceId(deviceId)}（轴 ${deviceId}）停止事件：原因 ${labels[reason] || '未知 ' + reason}（output_level=${feedback.output_level ?? '未知'}）`,
     type: reason === 1 ? 'info' : 'warning',
     raw: JSON.stringify(feedback, null, 2),
   });
   deviceEvents.value = deviceEvents.value.slice(0, 20);
 };
 
-// fault_bits 位定义只采用仓库已有依据（批次判定与到位事件判据），其余位不猜含义。
-// bit3 限位 / bit4 急停 / bit5 故障 / bit7 故障
+// 固件 CAN 故障位定义（与底层总线协议一致）：
+// bit0堵转 bit1电机无响应 bit2编码器异常 bit3上限位 bit4下限位 bit5位置超差 bit6驱动故障 bit7急停/故障
 const FAULT_BIT_LABELS: Record<number, string> = {
-  3: '限位',
-  4: '急停',
-  5: '故障',
-  7: '故障',
+  0: '堵转',
+  1: '电机无响应',
+  2: '编码器异常',
+  3: '上限位',
+  4: '下限位',
+  5: '位置超差',
+  6: '驱动故障',
+  7: '急停/故障',
 };
 const describeFaultBits = (bits: number) => {
   const known: string[] = [];
@@ -1086,7 +1230,7 @@ const describeFaultBits = (bits: number) => {
   if (unknown.length) parts.push('未定义 ' + unknown.join('/'));
   return parts.join('、') || '无已定义位';
 };
-const LIMIT_TYPE_LABELS: Record<number, string> = { 1: '上行', 2: '下行' };
+const LIMIT_TYPE_LABELS: Record<number, string> = { 1: '上限位', 2: '下限位' };
 
 // CAN 总线级故障：全局横幅，state=ok 自动消失；重发只刷新内容不重复记录
 const applyCanFault = (feedback: any) => {
@@ -1148,12 +1292,11 @@ const applyDeviceFault = (feedback: any) => {
     const limitType = finiteFeedbackNumber(feedback.limit_type);
     key = `limit:${deviceId}:${limitType ?? 'none'}`;
     windowMs = FAULT_DEDUP_MS.limit;
-    // 机械限位比软限位严重；limit_type 枚举未在仓库定义，仅 1/2 按需求表标注
-    type = limitType === 2 ? 'error' : 'warning';
-    const label = limitType === null ? '' : (LIMIT_TYPE_LABELS[limitType] ?? '类型 ' + limitType);
-    text = '轴 ' + deviceId + ' 触发' + label + (limitType === 2 ? '机械限位' : '软限位') +
+    type = 'error';
+    const label = limitType === null ? '限位' : (LIMIT_TYPE_LABELS[limitType] ?? '限位类型 ' + limitType);
+    text = `${axisNameFromDeviceId(deviceId)}（轴 ${deviceId}）触发${label}` +
       (feedback.output_level !== null && feedback.output_level !== undefined
-        ? ' · 输出 ' + feedback.output_level : '');
+        ? ' · 输出档位 ' + feedback.output_level : '');
   } else if (kind === 'vacuum_loss_event') {
     if (deviceId === null || !Number.isInteger(deviceId)) return;
     const armNumber = deviceId >= 21 && deviceId <= 25 ? deviceId - 20 : null;
@@ -1484,10 +1627,17 @@ const confirmInitConfig = async () => {
         tuningTotals[String(unitId)] = { generation: drawingGeneration, origins: [null, null, null], sent: {},
           excludedBatchIds: [...new Set([...(oldTotals?.excludedBatchIds || []), ...priorBatchIds])] };
       }
+      // 若为重新下发图纸，清空其他模块旧缓存基准（全部已绑模块均会随作业级图纸重新运动）
+      if (dialogMode.value === 'redraw') {
+        for (const key of Object.keys(crossModuleProfiles)) {
+          if (crossModuleProfiles[key]?.baseline) delete crossModuleProfiles[key].baseline;
+        }
+      }
       if (!noRosDebug && !feedbackSocket) connectFeedbackSocket();
       for (const unit of confirmedUnits) {
         if (!drawingIsCurrent()) return;
         const response: any = await sendCoordination({
+          ...(activeSession.value?.id ? { session_id: activeSession.value.id } : {}),
           device_id: Number(initConfig.deviceId),
           module_id: Number(moduleId.value),
           unit_id: Number(unit.Unit_ID),
@@ -1554,7 +1704,9 @@ const confirmInitConfig = async () => {
     if (!noRosDebug && !feedbackSocket) connectFeedbackSocket();
     ElMessage.success(isDebugMode.value
       ? `已确认 ${confirmedUnits.length} 台机械臂，进入无图纸调试模式`
-      : `已确认 ${confirmedUnits.length} 台机械臂并完成图纸下发`);
+      : dialogMode.value === "redraw"
+        ? "已重新下发作业图纸，正在观察全部已绑机械臂运动并重新锁定基准"
+        : `已确认 ${confirmedUnits.length} 台机械臂并完成图纸下发`);
   } catch (err: any) {
     if (drawingGeneration !== null) {
       for (const unitId of drawingScope) {
@@ -1710,31 +1862,14 @@ const readConnectionContext = async () => {
   drawingContextRevision.value = value.revision;
 };
 
+const redirectToWorkbench = () => {
+  if (typeof router.replace === 'function') router.replace('/ModuleManagement');
+  else router.push('/ModuleManagement');
+};
+
 const openConfiguration = async () => {
   if (busy.value) return;
-  busy.value = true;
-  try {
-    await readConnectionContext();
-    const unitResult: any = await getUnitsByDeviceApi(Number(initConfig.deviceId));
-    armIdList.value = Array.isArray(unitResult) ? unitResult : Array.isArray(unitResult.data) ? unitResult.data : [];
-    const unit = armIdList.value.find(item => Number(item.id) === Number(initConfig.unitRowId)) || armIdList.value[0];
-    if (!unit) { ElMessage.warning('当前模块没有可用机械臂'); return; }
-    if (!isDebugMode.value) {
-      const result = await getFineTuningDrawingOptions();
-      drawingList.value = Array.isArray(result.data) ? result.data : [];
-      if (!drawingList.value.length) { ElMessage.warning('请先导入可用图纸'); return; }
-    }
-    dialogMode.value = 'initial';
-    draftInitConfig.unitRowIds = [Number(unit.id)];
-    draftInitConfig.unitRowId = Number(unit.id);
-    draftInitConfig.unitId = Number(unit.Unit_ID);
-    draftInitConfig.drawingId = isDebugMode.value ? 0 : Number(drawingList.value[0].drawingId);
-    initDialogVisible.value = true;
-  } catch {
-    ElMessage.error('加载新会话配置失败，请恢复连接后重试');
-  } finally {
-    busy.value = Boolean(batchState.value?.target_locked);
-  }
+  redirectToWorkbench();
 };
 
 const confirmAdjustments = async () => {
@@ -1918,7 +2053,7 @@ const handleSaveConfig = async () => {
 const goBack = () => {
   if (busy.value) return;
   persistSnapshot();
-  router.push("/moduleManagement");
+  router.push("/ModuleManagement");
 };
 
 // ========== 会话保持 ==========
@@ -1981,12 +2116,18 @@ const notifySessionUnavailable = (reason: string | null) => {
   ElMessage.warning(`上次会话不可续接：${SESSION_REASON_LABELS[reason || ""] || "已失效"}，请重新握手`);
 };
 
-const restoreSessionContext = async (session: ControlSession) => {
+const restoreSessionContext = async (session: ControlSession, expectedModuleId: number | null = null) => {
   const snapshot = sessionStore.loadSnapshot<any>(session.id);
-  moduleId.value = Number(session.module_id);
-  initConfig.deviceId = Number(session.device_id ?? session.module_id);
-  moduleX.value = session.x === null ? null : Number(session.x);
-  moduleY.value = session.y === null ? null : Number(session.y);
+  // 跨模块会话进入时，优先定位与目标模块匹配的绑定记录，不强行切到顶层最后一次绑定的模块
+  const targetBinding = (expectedModuleId !== null
+    ? session.bindings?.find(item => Number(item.module_id) === Number(expectedModuleId))
+    : null) || session.bindings?.[0] || null;
+  moduleId.value = Number(targetBinding?.module_id ?? session.module_id);
+  initConfig.deviceId = Number(targetBinding?.device_id ?? session.device_id ?? moduleId.value);
+  const rawX = targetBinding ? targetBinding.x : session.x;
+  const rawY = targetBinding ? targetBinding.y : session.y;
+  moduleX.value = rawX === null || rawX === undefined ? null : Number(rawX);
+  moduleY.value = rawY === null || rawY === undefined ? null : Number(rawY);
   moduleDisplay.value = moduleX.value !== null && moduleY.value !== null
     ? `模块 ${moduleId.value} (${moduleX.value},${moduleY.value})`
     : `模块 ${moduleId.value}`;
@@ -2003,9 +2144,14 @@ const restoreSessionContext = async (session: ControlSession) => {
       drawingList.value = [];
     }
   }
-  confirmedSeg.value = Number(session.seg);
+  const rawSeg = finiteFeedbackNumber(targetBinding?.seg ?? session.seg);
+  if (rawSeg === null || !Number.isInteger(rawSeg) || rawSeg < 0 || rawSeg > 14) {
+    ElMessage.error("会话缺少有效 SEG，请返回工作台重新绑定");
+    return false;
+  }
+  confirmedSeg.value = rawSeg;
   confirmedConnectionRevision.value = session.connection_revision ?? null;
-  confirmedUnitIds.value = session.unit_ids.map((item) => Number(item));
+  confirmedUnitIds.value = (targetBinding?.unit_ids ?? session.unit_ids).map((item) => Number(item));
   for (const key of Object.keys(drawingBaselines)) delete drawingBaselines[key];
   for (const [key, saved] of Object.entries(snapshot?.drawingBaselines ?? {})) {
     const baseline = restoreDrawingBaseline(saved);
@@ -2025,6 +2171,13 @@ const restoreSessionContext = async (session: ControlSession) => {
         (saved.excludedBatchIds !== undefined && (!Array.isArray(saved.excludedBatchIds) ||
           !saved.excludedBatchIds.every(value => typeof value === 'string')))) continue;
     tuningTotals[key] = JSON.parse(JSON.stringify(saved));
+  }
+  if (isDebugMode.value && route.query.from_workbench === '1') {
+    for (const uid of confirmedUnitIds.value) {
+      if (!tuningTotals[String(uid)]) {
+        tuningTotals[String(uid)] = { generation: 'debug', origins: [null, null, null], sent: {} };
+      }
+    }
   }
 
   const unitRes: any = await getUnitsByDeviceApi(initConfig.deviceId);
@@ -2094,35 +2247,253 @@ const restoreSessionContext = async (session: ControlSession) => {
   if (batchState.value?.target_locked) startBatchPolling();
   activeSession.value = session;
   resumedFromSession.value = true;
+
+  // 若从工作台步骤 2 刚下发完图纸进入，继承步骤 2 的图纸上下文、三视图与跨模块基准观测状态
+  if (route.query.from_workbench === '1' && !isDebugMode.value) {
+    const qDrawingId = Number(route.query.drawing_id || 0);
+    const qDrawingSource = route.query.drawing_source === 'builtin_mock' ? 'builtin_mock' : 'database';
+    const isSimulatedDrawing = route.query.drawing_simulated === '1' || snapshot?.drawingSimulated === true || qDrawingSource === 'builtin_mock';
+    if (isSimulatedDrawing) drawingSimulated.value = true;
+    // 预载步骤 2 缓存的跨模块基准状态，切到其他模块时直接继承
+    if (snapshot?.crossModuleDrawingBaselines && typeof snapshot.crossModuleDrawingBaselines === 'object') {
+      for (const [mKey, modBaselines] of Object.entries(snapshot.crossModuleDrawingBaselines as Record<string, Record<string, any>>)) {
+        if (!modBaselines || typeof modBaselines !== 'object') continue;
+        for (const [uKey, rawB] of Object.entries(modBaselines)) {
+          const restored = restoreDrawingBaseline(rawB);
+          if (!restored) continue;
+          if (Number(mKey) === Number(moduleId.value) && confirmedUnitIds.value.includes(Number(uKey)) && !drawingBaselines[uKey]) {
+            drawingBaselines[uKey] = restored;
+          } else if (Number(mKey) !== Number(moduleId.value)) {
+            const cmKey = `${mKey}:${uKey}`;
+            crossModuleProfiles[cmKey] = { ...(crossModuleProfiles[cmKey] || {}), baseline: JSON.parse(JSON.stringify(restored)) };
+          }
+        }
+      }
+    }
+    if ((qDrawingId > 0 || qDrawingSource === 'builtin_mock') && !initConfig.drawingId && initConfig.drawingSource !== 'builtin_mock') {
+      sharedDrawingId.value = qDrawingSource === 'builtin_mock' ? 0 : qDrawingId;
+      sharedDrawingSource.value = qDrawingSource;
+      initConfig.drawingId = sharedDrawingId.value;
+      initConfig.drawingSource = sharedDrawingSource.value;
+      if (route.query.views_ready === '1') {
+        const rev = confirmedConnectionRevision.value !== null ? `?connection_revision=${confirmedConnectionRevision.value}` : '';
+        sharedDrawingViews.value = [
+          { name: 'top', label: '俯视图', url: `/api/coordination/views/top${rev}` },
+          { name: 'front', label: '正视图', url: `/api/coordination/views/front${rev}` },
+          { name: 'side', label: '侧视图', url: `/api/coordination/views/side${rev}` },
+        ];
+        pointCloudViews.value = sharedDrawingViews.value.map(v => ({ ...v }));
+      }
+      const gen = `wb-${Date.now()}`;
+      for (const uid of confirmedUnitIds.value) {
+        if (!drawingBaselines[String(uid)]) {
+          const b = createDrawingBaseline({
+            generation: gen, unitId: uid, seg: confirmedSeg.value ?? 0,
+            connectionRevision: confirmedConnectionRevision.value,
+            drawingId: sharedDrawingSource.value === 'builtin_mock' ? null : sharedDrawingId.value,
+            drawingSource: sharedDrawingSource.value,
+          });
+          if (isSimulatedDrawing) b.motionObserved = true;
+          confirmDrawingBaseline(b, feedbackClock.value);
+          drawingBaselines[String(uid)] = b;
+        } else if (isSimulatedDrawing && !drawingBaselines[String(uid)].motionObserved && drawingBaselines[String(uid)].status === 'waiting_motion') {
+          drawingBaselines[String(uid)].motionObserved = true;
+          confirmDrawingBaseline(drawingBaselines[String(uid)], feedbackClock.value);
+        }
+      }
+      saveActiveProfile(true);
+    }
+  }
+  // 若从工作台步骤 1/2 指定了某台机械臂进入，自动聚焦到该臂（含跳过图纸调试模式）
+  if (route.query.from_workbench === '1') {
+    const qUnitId = Number(route.query.unit_id || 0);
+    if (qUnitId > 0 && Number(initConfig.unitId) !== qUnitId) {
+      const targetArm = armIdList.value.find((item: any) => Number(item.Unit_ID) === qUnitId);
+      if (targetArm) {
+        selectedArmRowId.value = Number(targetArm.id);
+        await handleArmSwitch(Number(targetArm.id));
+      }
+    }
+  }
   return true;
 };
 
+// 跨模块已绑定清单与切换支持（配合三步式联调工作台）
+const crossModuleProfiles = reactive<Record<string, any>>({});
+const sessionBindings = computed<ControlSessionBinding[]>(() => {
+  if (activeSession.value?.bindings?.length) {
+    return activeSession.value.bindings;
+  }
+  if (confirmedSeg.value !== null && confirmedUnitIds.value.length) {
+    return [{
+      module_id: Number(moduleId.value),
+      device_id: Number(initConfig.deviceId || moduleId.value),
+      x: moduleX.value,
+      y: moduleY.value,
+      seg: confirmedSeg.value,
+      unit_ids: [...confirmedUnitIds.value],
+    }];
+  }
+  return [];
+});
+
+const goToWorkbenchStep = (step: 1 | 2) => {
+  if (busy.value) return;
+  persistSnapshot();
+  router.push({
+    path: '/ModuleManagement',
+    query: {
+      step: String(step),
+      ...(activeSession.value?.id ? { session: activeSession.value.id } : {}),
+    },
+  });
+};
+
+const switchToBoundArm = async (binding: ControlSessionBinding, targetUnitId: number) => {
+  if (busy.value) return;
+  if (Number(binding.module_id) === Number(moduleId.value)) {
+    const matched = armIdList.value.find((item: any) => Number(item.Unit_ID) === Number(targetUnitId));
+    if (matched) await handleArmSwitch(Number(matched.id));
+    return;
+  }
+  // 跨模块切换：先保存当前模块下该臂状态
+  saveActiveProfile(true);
+  crossModuleProfiles[`${moduleId.value}:${initConfig.unitId}`] = {
+    profile: armProfiles[String(initConfig.unitRowId)]
+      ? JSON.parse(JSON.stringify(armProfiles[String(initConfig.unitRowId)]))
+      : null,
+    baseline: drawingBaselines[String(initConfig.unitId)]
+      ? JSON.parse(JSON.stringify(drawingBaselines[String(initConfig.unitId)]))
+      : null,
+    totals: tuningTotals[String(initConfig.unitId)]
+      ? JSON.parse(JSON.stringify(tuningTotals[String(initConfig.unitId)]))
+      : null,
+  };
+
+  // 切换到目标模块上下文
+  moduleId.value = Number(binding.module_id);
+  moduleX.value = binding.x ?? null;
+  moduleY.value = binding.y ?? null;
+  initConfig.deviceId = Number(binding.device_id ?? binding.module_id);
+  moduleDisplay.value = moduleX.value !== null && moduleY.value !== null
+    ? `模块 ${moduleId.value} (${moduleX.value},${moduleY.value})`
+    : `模块 ${moduleId.value}`;
+  confirmedSeg.value = Number(binding.seg);
+  confirmedUnitIds.value = binding.unit_ids.map(item => Number(item));
+
+  try {
+    const unitRes: any = await getUnitsByDeviceApi(initConfig.deviceId);
+    const units = Array.isArray(unitRes) ? unitRes : Array.isArray(unitRes?.data) ? unitRes.data : [];
+    const boundUnits = units.filter((item: any) => confirmedUnitIds.value.includes(Number(item.Unit_ID)));
+    armIdList.value = boundUnits.length ? boundUnits : units;
+    const targetUnit = armIdList.value.find((item: any) => Number(item.Unit_ID) === Number(targetUnitId)) || armIdList.value[0];
+    if (!targetUnit) {
+      ElMessage.warning(`模块 ${binding.module_id} 下未找到机械臂 ${targetUnitId}`);
+      return;
+    }
+
+    for (const key of Object.keys(armProfiles)) delete armProfiles[key];
+    for (const key of Object.keys(drawingBaselines)) delete drawingBaselines[key];
+    for (const key of Object.keys(tuningTotals)) delete tuningTotals[key];
+
+    const savedKey = `${binding.module_id}:${targetUnit.Unit_ID}`;
+    const saved = crossModuleProfiles[savedKey];
+    if (saved?.baseline) {
+      const restoredBaseline = restoreDrawingBaseline(saved.baseline);
+      if (restoredBaseline) drawingBaselines[String(targetUnit.Unit_ID)] = restoredBaseline;
+    } else if (!isDebugMode.value && (sharedDrawingId.value > 0 || sharedDrawingSource.value === 'builtin_mock')) {
+      const b = createDrawingBaseline({
+        generation: `cm-${Date.now()}`,
+        unitId: Number(targetUnit.Unit_ID),
+        seg: Number(binding.seg),
+        connectionRevision: confirmedConnectionRevision.value,
+        drawingId: sharedDrawingSource.value === 'builtin_mock' ? null : sharedDrawingId.value,
+        drawingSource: sharedDrawingSource.value,
+      });
+      if (drawingSimulated.value || sharedDrawingSource.value === 'builtin_mock') b.motionObserved = true;
+      confirmDrawingBaseline(b, feedbackClock.value);
+      drawingBaselines[String(targetUnit.Unit_ID)] = b;
+    }
+    if (saved?.totals) {
+      tuningTotals[String(targetUnit.Unit_ID)] = JSON.parse(JSON.stringify(saved.totals));
+    }
+
+    selectedArmRowId.value = Number(targetUnit.id);
+    if (saved?.profile) {
+      armProfiles[String(targetUnit.id)] = JSON.parse(JSON.stringify(saved.profile));
+      restoreArmProfile(armProfiles[String(targetUnit.id)]);
+    } else {
+      resetControlState();
+      initConfig.unitRowId = Number(targetUnit.id);
+      initConfig.unitId = Number(targetUnit.Unit_ID);
+      initConfig.drawingId = isDebugMode.value ? 0 : sharedDrawingId.value;
+      initConfig.drawingSource = isDebugMode.value ? 'database' : sharedDrawingSource.value;
+      pointCloudViews.value = sharedDrawingViews.value.map(item => ({ ...item }));
+      applyAxisEncoding(initConfig.unitId);
+      armList.id = initConfig.unitId;
+      lastLoadedUnitRowId = initConfig.unitRowId;
+      await loadSensorsForUnit(initConfig.unitRowId);
+      saveActiveProfile(true);
+    }
+    void loadStopHolds();
+    const active = await getActiveFineTuningBatch(Number(moduleId.value), Number(initConfig.unitId));
+    if (active?.data) applyBatch(active.data, true);
+    ElMessage.info(`已切换至 模块 ${binding.module_id} · 机械臂 ${armNumber(targetUnit.Unit_ID)}`);
+  } catch {
+    ElMessage.error(`切换到模块 ${binding.module_id} 失败，请重试`);
+  }
+};
+
+let lastResumeNotified = false;
 const tryResumeSession = async (expectedModuleId: number | null, explicitSessionId?: string) => {
-  if (!sessionStore.enabled) return false;
+  lastResumeNotified = false;
+  const fromWorkbench = route.query.from_workbench === '1';
+  if (!sessionStore.enabled && !fromWorkbench && !explicitSessionId) return false;
+  const resumeGeneration = configurationGeneration;
   try {
     // 没有显式会话参数时先看是否有可续接记录，避免每次进页面都发两个请求
     let targetId = explicitSessionId || '';
     if (!targetId) {
       const state = (await getControlSession(sessionStore.ttlSeconds)).data;
+      if (resumeGeneration !== configurationGeneration) return false;
       if (!state.session) return false;
       targetId = state.session.id;
     }
     // 有效性以服务端判定为准，并滑动有效期（从最后一次续接起算）
     const result = (await resumeControlSession(targetId, sessionStore.ttlSeconds)).data;
+    if (resumeGeneration !== configurationGeneration) return false;
     if (!result?.valid || !result.session) {
-      if (explicitSessionId) notifySessionUnavailable(result?.reason ?? null);
+      if (explicitSessionId || fromWorkbench || sessionStore.enabled) {
+        notifySessionUnavailable(result?.reason ?? null);
+        lastResumeNotified = true;
+      }
       return false;
     }
     const session = result.session;
-    if (expectedModuleId !== null && Number(session.module_id) !== Number(expectedModuleId)) {
-      // 从模块管理改选了别的模块：必须重新握手，不能套用旧会话
+    const matchesModule = expectedModuleId === null
+      || Number(session.module_id) === Number(expectedModuleId)
+      || Boolean(session.bindings?.some(item => Number(item.module_id) === Number(expectedModuleId)));
+    if (!matchesModule) {
+      ElMessage.warning("当前会话未绑定目标模块，请返回工作台重新绑定");
+      lastResumeNotified = true;
       return false;
     }
-    if (!(await restoreSessionContext(session))) return false;
-    ElMessage.success("已续接上次微调会话，未重新握手");
+    if (!(await restoreSessionContext(session, expectedModuleId))) {
+      lastResumeNotified = true;
+      return false;
+    }
+    if (resumeGeneration !== configurationGeneration) return false;
+    if (!fromWorkbench) {
+      ElMessage.success("已续接上次微调会话，未重新握手");
+    }
     return true;
-  } catch {
-    // 后端不可用时退回正常握手流程，不冒充续接成功
+  } catch (err: any) {
+    console.error("[FineTuningSession] 续接会话失败：", err?.response?.data || err);
+    const detail = err?.response?.data?.detail || err?.response?.data?.message;
+    ElMessage.warning(typeof detail === "string" && detail
+      ? `恢复绑定会话失败（${detail}），请返回工作台重新绑定`
+      : "恢复机械臂绑定会话失败，请返回工作台重新绑定");
+    lastResumeNotified = true;
     return false;
   }
 };
@@ -2136,9 +2507,9 @@ const endSession = async () => {
   }
   try {
     await ElMessageBox.confirm(
-      "结束会话只清除 MES 的续接记录，不会解绑设备、不会发送任何指令。之后进入微调页需要重新握手。",
+      "结束会话将清除 MES 的本次联调与续接记录并返回绑定页，不会解绑设备、不会发送任何指令。下次进入微调需要重新握手。",
       "结束微调会话",
-      { type: "warning", confirmButtonText: "结束会话", cancelButtonText: "取消" },
+      { type: "warning", confirmButtonText: "结束并返回", cancelButtonText: "取消" },
     );
   } catch {
     return;
@@ -2150,7 +2521,13 @@ const endSession = async () => {
   }
   sessionStore.clearSnapshot(session.id);
   clearSessionState();
-  ElMessage.success("已结束会话记录；本次微调可继续操作，离开后需重新握手");
+  if (feedbackSocket) {
+    const oldSocket = feedbackSocket;
+    feedbackSocket = null;
+    oldSocket.close();
+  }
+  ElMessage.success("已结束本次会话，已返回机械臂绑定页");
+  router.push("/ModuleManagement");
 };
 
 // ========== 局部停（分级急停） ==========
@@ -2285,78 +2662,43 @@ onMounted(async () => {
   const qSession = typeof route.query.session === 'string' ? route.query.session : undefined;
   const expectedModuleId = qModuleId ? parseInt(qModuleId as string, 10) : null;
 
-  // 会话保持开启时优先续接：不弹握手弹窗、不发送模块确认（下位机无需断电重绑）
+  // 优先恢复已绑定会话；三步工作台下不再允许未绑定直接弹出旧版 0/5 握手弹窗
   if (await tryResumeSession(expectedModuleId, qSession)) return;
 
+  // 若目标模块仍存在进行中/待核实的微调批次，允许直接恢复以供现场核实或中止
   if (qModuleId) {
-    moduleId.value = parseInt(qModuleId as string);
-  } else {
-    ElMessage.warning("未获取到模块编号，请从模块管理页面进入");
-    router.push("/moduleManagement");
-    return;
+    moduleId.value = parseInt(qModuleId as string, 10);
+    const lockedDeviceId = qDeviceId ? Number(qDeviceId) : Number(moduleId.value);
+    initConfig.deviceId = lockedDeviceId;
+    moduleX.value = qX ? Number(qX) : null;
+    moduleY.value = qY ? Number(qY) : null;
+    moduleDisplay.value = moduleX.value !== null && moduleY.value !== null
+      ? `模块 ${moduleId.value} (${moduleX.value},${moduleY.value})`
+      : `模块 ${moduleId.value}`;
+    try {
+      await readConnectionContext();
+      const unitRes: any = await getUnitsByDeviceApi(lockedDeviceId);
+      const units = Array.isArray(unitRes)
+        ? unitRes
+        : Array.isArray(unitRes?.data)
+          ? unitRes.data
+          : [];
+      const availableUnits = units.filter((item: any) => Number.isFinite(Number(item.id)));
+      armIdList.value = availableUnits;
+      for (const unit of availableUnits) {
+        const active = await getActiveFineTuningBatch(Number(moduleId.value), Number(unit.Unit_ID));
+        if (active.data) { await restoreBatch(unit, active.data); return; }
+      }
+    } catch (err: any) {
+      console.error("检查活动微调批次失败：", err?.response?.data || err);
+    }
   }
 
-  const lockedDeviceId = qDeviceId ? Number(qDeviceId) : Number(moduleId.value);
-  initConfig.deviceId = lockedDeviceId;
-  moduleX.value = qX ? Number(qX) : null;
-  moduleY.value = qY ? Number(qY) : null;
-  moduleDisplay.value = moduleX.value !== null && moduleY.value !== null
-    ? `模块 ${moduleId.value} (${moduleX.value},${moduleY.value})`
-    : `模块 ${moduleId.value}`;
-
-  try {
-    await readConnectionContext();
-    const unitRes: any = await getUnitsByDeviceApi(lockedDeviceId);
-
-    const units = Array.isArray(unitRes)
-      ? unitRes
-      : Array.isArray(unitRes.data)
-        ? unitRes.data
-        : [];
-    // 机械臂由微调页首次配置弹窗统一选择。忽略旧版本链接携带的 unit_ids，
-    // 避免历史路由参数把可选机械臂过滤为空。
-    const availableUnits = units.filter((item: any) => Number.isFinite(Number(item.id)));
-    armIdList.value = availableUnits;
-    for (const unit of availableUnits) {
-      const active = await getActiveFineTuningBatch(Number(moduleId.value), Number(unit.Unit_ID));
-      if (active.data) { await restoreBatch(unit, active.data); return; }
-    }
-    const drawingRes: any = isDebugMode.value ? { data: [] } : await getFineTuningDrawingOptions();
-    const drawings = Array.isArray(drawingRes) ? drawingRes : Array.isArray(drawingRes.data) ? drawingRes.data : [];
-    drawingList.value = drawings.filter((item: any) => Number.isFinite(Number(item.drawingId)));
-
-    if (armIdList.value.length === 0) {
-      ElMessage.warning("当前模块下没有可用机械臂，请先在设备信息管理中添加机械臂");
-      router.push("/HardWorkPage");
-      return;
-    }
-
-    if (!isDebugMode.value && drawingList.value.length === 0) {
-      ElMessage.warning("暂无可用图纸，请先在图纸管理中导入图纸");
-      router.push("/drawingManage");
-      return;
-    }
-
-    initConfig.unitRowId = Number(armIdList.value[0].id);
-    initConfig.unitId = Number(armIdList.value[0].Unit_ID);
-    initConfig.drawingId = 0;
-    selectedArmRowId.value = initConfig.unitRowId;
-    // 按 V2 轴号编码填充三轴/臂级 deviceId，并拉取压力传感器 sensor_ID
-    applyAxisEncoding(initConfig.unitId);
-    lastLoadedUnitRowId = initConfig.unitRowId;
-    await loadSensorsForUnit(initConfig.unitRowId);
-    dialogMode.value = "initial";
-    draftInitConfig.unitRowIds = [];
-    draftInitConfig.unitRowId = initConfig.unitRowId;
-    draftInitConfig.unitId = initConfig.unitId;
-    draftInitConfig.drawingId = isDebugMode.value ? 0 : Number(drawingList.value[0].drawingId);
-    armList.id = initConfig.unitId;
-    connectFeedbackSocket();
-    initDialogVisible.value = true;
-  } catch (err: any) {
-    console.error("初始化机械臂或图纸列表失败：", err.response?.data || err);
-    ElMessage.error("初始化机械臂或图纸列表失败");
+  // 无有效绑定会话且无进行中批次：统一拦截回 01 逐台绑定页，彻底收口旧版 0/5 弹窗
+  if (!lastResumeNotified) {
+    ElMessage.warning("请先在工作台完成机械臂逐台绑定后再进入微调");
   }
+  redirectToWorkbench();
 });
 
 onBeforeUnmount(() => {
@@ -2380,13 +2722,13 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .batch-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 20px 0; }
-.local-stop-alert { width: min(100%, 980px); }
-.can-fault-alert { width: min(100%, 980px); }
+.local-stop-alert { width: min(100%, 1240px); }
+.can-fault-alert { width: min(100%, 1240px); }
 .can-fault-alert :deep(.el-alert__content) { width: 100%; }
 .can-fault-alert p { margin: 4px 0 0; font-size: 13px; line-height: 1.6; }
 .local-stop-alert :deep(.el-alert__content) { width: 100%; }
 .local-stop-alert p { margin: 4px 0 10px; font-size: 13px; line-height: 1.6; }
-.local-stop-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 4px 0 6px; }
+.local-stop-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 16px 0 6px; }
 .local-stop-title { color: #b91c1c; font-size: 13px; font-weight: 600; }
 .local-stop-hint { color: #718096; font-size: 12px; }
 .batch-controls span, .batch-progress p { color: #606266; font-size: 13px; }
@@ -2400,7 +2742,7 @@ onBeforeUnmount(() => {
 .step-details { margin-top: 10px; }
 .step-details p { margin: 2px 0; color: #718096; font-size: 12px; font-variant-numeric: tabular-nums; }
 .batch-progress { padding: 16px; border: 1px solid #e4e7ed; border-radius: 8px; }
-.ack-card { width: min(100%, 980px); }
+.ack-card { width: min(100%, 1240px); }
 .ack-raw { white-space: pre-wrap; overflow-wrap: anywhere; }
 .ack-card :deep(.el-collapse-item__header) { height: auto; min-height: 48px; line-height: 1.6; padding: 8px 0; }
 .imu-item small { display: block; margin-top: 6px; color: #718096; font-size: 11px; }
@@ -2453,14 +2795,14 @@ onBeforeUnmount(() => {
 }
 
 .main-control-card {
-  width: min(100%, 900px);
+  width: min(100%, 1240px);
   border-radius: 16px;
   border: 1px solid #dce6f0;
   box-shadow: 0 16px 36px rgba(15, 39, 67, 0.08) !important;
 }
 
 .runtime-toolbar {
-  width: min(100%, 980px);
+  width: min(100%, 1240px);
   box-sizing: border-box;
   display: flex;
   justify-content: space-between;
@@ -2519,7 +2861,7 @@ onBeforeUnmount(() => {
 }
 
 .pointcloud-card {
-  width: min(100%, 980px);
+  width: min(100%, 1240px);
   border-radius: 12px;
   border: none;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.05) !important;
@@ -2640,6 +2982,32 @@ onBeforeUnmount(() => {
   border: 1px solid #e1e8ef;
   border-radius: 12px;
   background: #f8fafc;
+}
+
+.redraw-scope-box {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #f8fafc;
+}
+
+.redraw-scope-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: #334155;
+}
+
+.redraw-scope-row strong {
+  color: #0f172a;
+  font-weight: 600;
 }
 
 .dialog-field-meta {
@@ -2901,6 +3269,400 @@ onBeforeUnmount(() => {
   display: flex;
   gap: 16px;
   justify-content: center;
+}
+
+/* ============ 三步工作台头部 & 跨模块切换 & 三列精密微调卡片 ============ */
+.workbench-header {
+  flex-wrap: wrap;
+}
+
+.workbench-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid var(--mes-border);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+}
+
+.wb-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--mes-text-sub);
+  cursor: pointer;
+  transition: all 0.2s ease;
+  font-family: inherit;
+}
+
+.wb-step:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.wb-step.is-done {
+  color: #15803d;
+  background: #ecfdf5;
+}
+.wb-step.is-done:hover:not(:disabled) {
+  background: #dcfce7;
+}
+
+.wb-step.is-active {
+  color: #ffffff;
+  background: linear-gradient(135deg, var(--mes-primary-light), var(--mes-primary-dark));
+  cursor: default;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.28);
+}
+
+.wb-step-num {
+  font-size: 11px;
+  font-weight: 700;
+  opacity: 0.85;
+}
+
+.wb-step-line {
+  width: 18px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--mes-border);
+}
+
+.seg-chip {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: #eff6ff;
+  color: var(--mes-primary);
+  border: 1px solid #bfdbfe;
+}
+
+.cross-module-bar {
+  width: min(100%, 1240px);
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 12px 16px;
+  background: #ffffff;
+  border: 1px solid var(--mes-border);
+  border-radius: var(--mes-radius);
+  box-shadow: var(--mes-shadow-card);
+}
+
+.cross-module-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--mes-text-sub);
+  white-space: nowrap;
+}
+
+.cross-module-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.cross-module-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid var(--mes-border-light);
+}
+
+.cm-module-tag {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mes-text-main);
+  padding-right: 4px;
+}
+
+.cm-arm-pill {
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--mes-border);
+  background: #ffffff;
+  color: var(--mes-text-main);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.18s ease;
+  font-family: inherit;
+}
+
+.cm-arm-pill:hover:not(:disabled) {
+  border-color: var(--mes-primary-light);
+  color: var(--mes-primary);
+}
+
+.cm-arm-pill.active {
+  background: var(--mes-primary);
+  border-color: var(--mes-primary);
+  color: #ffffff;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.28);
+}
+
+.axes-precision-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 14px;
+}
+
+.axes-precision-grid .control-grid {
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.axes-precision-grid .axis-card {
+  height: 100%;
+  min-width: 0;
+  padding: 16px;
+  border-radius: var(--mes-radius);
+  background: #f8fafc;
+  border: 1px solid var(--mes-border);
+  box-sizing: border-box;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+.axes-precision-grid .axis-card .label-box {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  min-height: 0;
+}
+
+.axes-precision-grid .axis-card .input-box {
+  display: block;
+  width: 100%;
+}
+
+.axes-precision-grid .axis-card .input-box :deep(.el-input-number) {
+  width: 100%;
+}
+
+.axes-precision-grid .axis-card .label-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 700;
+  color: var(--mes-text-title);
+}
+
+.axes-precision-grid .axis-card:hover {
+  border-color: #93c5fd;
+  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.08);
+}
+
+.axis-card-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.axis-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 22px;
+  border-radius: 6px;
+  background: #dbeafe;
+  color: var(--mes-primary-dark);
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.axis-feedback-chip {
+  margin-left: auto;
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid var(--mes-border);
+  color: var(--mes-text-sub);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.axis-live-readout {
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid var(--mes-border-light);
+}
+
+.axis-live-readout .live-label {
+  display: block;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--mes-text-title);
+  font-variant-numeric: tabular-nums;
+}
+
+.axis-input-full {
+  width: 100% !important;
+}
+
+.axis-metrics-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.axis-metrics-box .axis-target-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.axis-metrics-box .real-time-tag {
+  font-size: 12px;
+  color: var(--mes-text-sub);
+  background: #ffffff;
+  border: 1px solid var(--mes-border-light);
+  padding: 5px 10px;
+  border-radius: 7px;
+  font-variant-numeric: tabular-nums;
+}
+
+.axis-metrics-box .real-time-tag.is-target {
+  color: var(--mes-primary-dark);
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  font-weight: 600;
+}
+
+.step-line-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid var(--mes-border-light);
+}
+
+.step-live-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 4px;
+}
+
+.step-progress-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.phase-pill {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.phase-pill.is-waiting_start {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.phase-pill.is-moving {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.progress-text {
+  color: var(--mes-text-title);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.progress-elapsed {
+  margin-left: auto;
+  color: var(--mes-text-sub);
+  font-variant-numeric: tabular-nums;
+}
+
+.batch-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.batch-hint-note {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--mes-text-sub);
+}
+
+.telemetry-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(240px, 1fr);
+  gap: 14px;
+  margin-top: 16px;
+  align-items: stretch;
+}
+
+.telemetry-row .imu-panel,
+.telemetry-row .sensor-panel {
+  margin-top: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.telemetry-row .sensor-panel .sensor-value-box {
+  flex-direction: column;
+  gap: 8px;
+}
+
+.telemetry-row .sensor-panel .sensor-value-box small {
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #cbd5e1;
+  font-size: 12px;
+}
+
+.pressure-readout {
+  font-size: 28px;
+  line-height: 1.2;
+  font-weight: 700;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 1120px) {
+  .axes-precision-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .telemetry-row {
+    grid-template-columns: 1fr;
+  }
 }
 </style>
 

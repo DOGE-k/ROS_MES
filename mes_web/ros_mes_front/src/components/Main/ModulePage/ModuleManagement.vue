@@ -1,699 +1,1818 @@
 <template>
-  <div class="module-management mes-page">
-    <div class="mes-page-header">
+  <div class="workbench-page mes-page">
+    <!-- 顶部标题 + 三步式工作台进度条 -->
+    <div class="mes-page-header workbench-header">
       <div>
-        <h2 class="mes-page-title">模块管理与姿态调度</h2>
-        <p class="mes-page-sub">{{ debugSettings.skipDrawingBinding ? '调试模式：选择模块后确认机械臂，跳过图纸绑定' : '先锁定模块坐标，下一步一次完成机械臂确认与图纸下发' }}</p>
-      </div>
-    </div>
-    <div class="outer-table">
-      <!-- 会话保持开启时提示可续接；不自动跳转，避免阻断换模块 -->
-      <el-card v-if="heldSession" shadow="never" class="session-banner">
-        <div class="session-banner-body">
-          <div class="session-banner-text">
-            <span class="step-kicker">SESSION HELD</span>
-            <strong>
-              进行中的微调会话 · 模块 {{ heldSession.module_id
-              }}<span v-if="heldSession.x && heldSession.y"> ({{ heldSession.x }},{{ heldSession.y }})</span>
-            </strong>
-            <span class="session-banner-meta">
-              机械臂 {{ heldUnitText }} · {{ heldRemainingText }} · 续接不再握手，按 MES 记录恢复
-            </span>
-          </div>
-          <div class="session-banner-actions">
-            <el-button type="primary" :loading="sessionBusy" @click="handleResumeSession">继续微调</el-button>
-            <el-button :disabled="sessionBusy" @click="handleCloseSession">结束会话</el-button>
-          </div>
-        </div>
-      </el-card>
-      <div class="module-command-card">
-        <div class="command-card-topline">
-          <span class="step-kicker">STEP 01 · MODULE</span>
-          <span class="module-registration" :class="{ ready: currentDeviceId }">
-            {{ currentDeviceId ? "模块已登记" : "等待选择已登记模块" }}
-          </span>
-        </div>
-        <div class="command-card-title">选择目标模块</div>
-        <div class="command-card-subtitle">{{ debugSettings.skipDrawingBinding ? '选择坐标后，进入下一步确认本次要操作的机械臂。调试模式下仍可保存配置。' : '选择坐标后，进入下一步配置本次要操作的机械臂与目标图纸。' }}</div>
-        <div class="input-row">
-          <div class="input-group">
-            <span class="prefix">X 坐标</span>
-            <el-input
-              v-model.number="inputX"
-              class="binary-input"
-              maxlength="4"
-              @input="handleXChange(inputX)"
-            />
-          </div>
-          <div class="input-group">
-            <span class="prefix">Y 坐标</span>
-            <el-input
-              v-model.number="inputY"
-              class="binary-input"
-              maxlength="4"
-              @input="handleYChange(inputY)"
-            />
-          </div>
-          <el-button type="primary" class="lock-btn" :loading="moduleBusy" :disabled="moduleBusy" @click="handleLockAndJump"
-            >进入机械臂配置</el-button
-          >
-        </div>
-        <div class="module-target-line">
-          当前目标 <strong>({{ selectedCell.x }}, {{ selectedCell.y }})</strong>
-          <span>·</span>
-          <span>模块号 {{ currentModuleId ?? "—" }}</span>
-        </div>
+        <h2 class="mes-page-title">机械臂联调与姿态微调</h2>
+        <p class="mes-page-sub">
+          {{
+            skipDrawingMode
+              ? '调试模式：跨模块逐台上电绑定机械臂后直接进入微调（跳过图纸绑定）'
+              : '先跨模块逐台上电绑定机械臂，再统一下发目标图纸，到位后自由切换各模块机械臂微调'
+          }}
+        </p>
       </div>
 
-      <!-- 8x8 模块矩阵 -->
-      <div class="matrix-section">
-        <div class="matrix-section-heading">
-          <div>
-            <span class="step-kicker">MODULE MAP</span>
-            <h3>模块坐标</h3>
-          </div>
-          <span class="matrix-help">点击任意格子切换目标</span>
+      <div class="workbench-stepper">
+        <button
+          type="button"
+          class="wb-step"
+          :class="{ 'is-active': activeStep === 1, 'is-done': activeStep > 1 && totalBoundArms > 0 }"
+          :disabled="bindingBusy || drawingBusy"
+          @click="activeStep = 1"
+        >
+          <span class="wb-step-num">01</span>
+          <span class="wb-step-label">逐台绑定</span>
+          <span v-if="totalBoundArms" class="wb-step-count">{{ totalBoundArms }}</span>
+        </button>
+        <span class="wb-step-line"></span>
+        <button
+          type="button"
+          class="wb-step"
+          :class="{
+            'is-active': activeStep === 2,
+            'is-done': drawingDispatched && activeStep !== 2,
+            'is-muted': skipDrawingMode,
+          }"
+          :disabled="skipDrawingMode || totalBoundArms === 0 || bindingBusy"
+          @click="goStep2"
+        >
+          <span class="wb-step-num">02</span>
+          <span class="wb-step-label">下发图纸</span>
+        </button>
+        <span class="wb-step-line"></span>
+        <button
+          type="button"
+          class="wb-step"
+          :disabled="totalBoundArms === 0 || !activeSessionId || bindingBusy || drawingBusy || (!skipDrawingMode && !drawingDispatched)"
+          @click="enterFineTuningStep"
+        >
+          <span class="wb-step-num">03</span>
+          <span class="wb-step-label">姿态微调</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 已有可续接会话提示条（仅开启「微调会话保持」时显示） -->
+    <el-card v-if="sessionStore.enabled && heldSession && !sessionAdopted" shadow="never" class="session-banner">
+      <div class="session-banner-body">
+        <div class="session-banner-text">
+          <span class="step-kicker">SESSION HELD</span>
+          <strong>
+            检测到进行中的联调会话 · 已绑 {{ heldTotalArms }} 台机械臂（{{ heldBindingsSummary }}）
+          </strong>
+          <span class="session-banner-meta">
+            {{ heldRemainingText }} · 可继续追加绑定更多机械臂，或直接跳回微调页（不重新握手）
+          </span>
         </div>
-      <div class="matrix-container">
-        <div class="matrix">
+        <div class="session-banner-actions">
+          <el-button type="primary" plain :loading="sessionBusy" @click="adoptHeldSession(1)">
+            载入并补充绑定
+          </el-button>
+          <el-button type="primary" :loading="sessionBusy" @click="handleResumeSessionDirect">
+            直接进入微调
+          </el-button>
+          <el-button :disabled="sessionBusy" @click="handleCloseSession">结束会话</el-button>
+        </div>
+      </div>
+    </el-card>
+
+    <!-- ==================== STEP 1：跨模块逐台绑定机械臂 ==================== -->
+    <div v-if="activeStep === 1" class="step1-grid">
+      <!-- 左栏：8x8 模块坐标矩阵 -->
+      <el-card shadow="never" class="panel-card matrix-card">
+        <template #header>
+          <div class="panel-header">
+            <div>
+              <span class="step-kicker">MODULE MAP</span>
+              <h3>选择模块坐标</h3>
+            </div>
+            <el-tag size="small" effect="plain">已登记 {{ deviceList.length }} 个模块</el-tag>
+          </div>
+        </template>
+
+        <div class="coord-inputs">
+          <div class="coord-field">
+            <span>X</span>
+            <el-input-number v-model="inputX" :min="1" :max="8" size="small" controls-position="right" @change="syncCoordFromInputs" />
+          </div>
+          <div class="coord-field">
+            <span>Y</span>
+            <el-input-number v-model="inputY" :min="1" :max="8" size="small" controls-position="right" @change="syncCoordFromInputs" />
+          </div>
+          <div class="coord-summary">
+            <span class="coord-id">模块 {{ currentModuleId }}</span>
+            <el-tag v-if="currentModuleSeg !== null" size="small" type="primary" effect="light">
+              SEG {{ currentModuleSeg }}
+            </el-tag>
+            <el-tag v-else size="small" type="info" effect="plain">未配 SEG</el-tag>
+          </div>
+        </div>
+
+        <div class="matrix-board">
           <div v-for="(row, yIndex) in matrix" :key="yIndex" class="matrix-row">
-            <div
+            <button
               v-for="cell in row"
               :key="`${cell.x}-${cell.y}`"
+              type="button"
               class="matrix-cell"
               :class="{
-                selected:
-                  selectedCell.x === cell.x && selectedCell.y === cell.y,
+                selected: selectedCell.x === cell.x && selectedCell.y === cell.y,
+                registered: isCellRegistered(cell.x, cell.y),
+                hasBound: boundCountForCell(cell.x, cell.y) > 0,
               }"
+              :title="cellTooltip(cell.x, cell.y)"
               @click="handleCellClick(cell)"
             >
-              ({{ cell.x }},{{ cell.y }})
+              <span class="cell-coord">{{ cell.x }},{{ cell.y }}</span>
+              <span v-if="boundCountForCell(cell.x, cell.y) > 0" class="cell-bound-dot">
+                {{ boundCountForCell(cell.x, cell.y) }}
+              </span>
+              <span v-else-if="segForCell(cell.x, cell.y) !== null && isCellRegistered(cell.x, cell.y)" class="cell-seg-tag">
+                S{{ segForCell(cell.x, cell.y) }}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <div class="matrix-legend">
+          <span><i class="legend-dot is-selected"></i>当前选中</span>
+          <span><i class="legend-dot is-bound"></i>已绑机械臂</span>
+          <span><i class="legend-dot is-registered"></i>已登记模块</span>
+        </div>
+      </el-card>
+
+      <!-- 中栏：当前模块的 5 台机械臂逐个上电绑定 -->
+      <el-card shadow="never" class="panel-card bind-card">
+        <template #header>
+          <div class="panel-header">
+            <div>
+              <span class="step-kicker">STEP 01 · ONE-BY-ONE BINDING</span>
+              <h3>
+                模块 {{ currentModuleId }} ({{ selectedCell.x }},{{ selectedCell.y }})
+                <span v-if="currentModuleSeg !== null" class="title-seg">SEG {{ currentModuleSeg }}</span>
+              </h3>
+            </div>
+            <el-tag :type="currentDeviceId ? 'success' : 'warning'" effect="light">
+              {{ currentDeviceId ? '模块已登记' : '模块未登记' }}
+            </el-tag>
+          </div>
+        </template>
+
+        <div v-if="!currentDeviceId" class="empty-guide">
+          <el-empty description="该坐标模块尚未在设备信息管理中登记" :image-size="68">
+            <el-button type="primary" plain size="small" @click="router.push('/HardWorkPage')">
+              前往设备信息管理新增
+            </el-button>
+          </el-empty>
+        </div>
+
+        <div v-else-if="currentModuleSeg === null" class="empty-guide">
+          <el-alert
+            type="warning"
+            :closable="false"
+            show-icon
+            :title="`模块 ${currentModuleId} 尚未配置 SEG 映射`"
+            description="请在后端 ROS_MODULE_SEG_MAP 中为该模块配置 0~14 组号，或在左侧选择已配置 SEG 的模块。"
+          />
+        </div>
+
+        <div v-else class="bind-body">
+          <div class="power-on-callout">
+            <div class="callout-badge">上电顺序</div>
+            <div class="callout-text">
+              <strong>逐台上电绑定：</strong>先选中下方 1 台未绑定机械臂，<strong>仅给该机械臂上电</strong>，点击「绑定此机械臂」分配 ID；握手成功后再给下一台上电。
+            </div>
+          </div>
+
+          <div v-loading="unitsLoading" class="arm-cards-grid">
+            <button
+              v-for="unit in currentModuleUnits"
+              :key="unit.id"
+              type="button"
+              class="arm-slot-card"
+              :class="{
+                'is-bound': isUnitBound(currentModuleId, unit.Unit_ID),
+                'is-selected': selectedUnitId === Number(unit.Unit_ID),
+                'is-binding': bindingUnitId === Number(unit.Unit_ID) && bindingBusy,
+              }"
+              :disabled="bindingBusy"
+              @click="selectArmForBind(Number(unit.Unit_ID))"
+            >
+              <div class="arm-slot-top">
+                <span class="arm-slot-title">机械臂 {{ armNumber(unit.Unit_ID) }}</span>
+                <el-tag
+                  size="small"
+                  :type="
+                    bindingUnitId === Number(unit.Unit_ID) && bindingBusy
+                      ? 'warning'
+                      : isUnitBound(currentModuleId, unit.Unit_ID)
+                        ? 'success'
+                        : 'info'
+                  "
+                  effect="light"
+                >
+                  {{
+                    bindingUnitId === Number(unit.Unit_ID) && bindingBusy
+                      ? `握手中 ${bindingElapsed}s`
+                      : isUnitBound(currentModuleId, unit.Unit_ID)
+                        ? '已绑定'
+                        : '未绑定'
+                  }}
+                </el-tag>
+              </div>
+              <div class="arm-slot-meta">
+                <span>业务编号 {{ unit.Unit_ID }}</span>
+                <span>·</span>
+                <span>轴 {{ (armNumber(unit.Unit_ID) - 1) * 3 + 1 }}~{{ armNumber(unit.Unit_ID) * 3 }}</span>
+              </div>
+              <div v-if="unit.UnitDescript" class="arm-slot-desc">{{ unit.UnitDescript }}</div>
+            </button>
+          </div>
+
+          <div v-if="!unitsLoading && !currentModuleUnits.length" class="empty-guide">
+            <el-empty description="该模块下暂未配置机械臂" :image-size="60">
+              <el-button type="primary" plain size="small" @click="router.push('/HardWorkPage')">
+                去添加机械臂
+              </el-button>
+            </el-empty>
+          </div>
+
+          <!-- 单个目标机械臂执行绑定操作条 -->
+          <div v-if="currentModuleUnits.length" class="bind-action-box">
+            <div class="bind-target-info">
+              <template v-if="selectedUnitObj">
+                <span>当前目标：</span>
+                <strong>
+                  模块 {{ currentModuleId }} ({{ selectedCell.x }},{{ selectedCell.y }}) · SEG {{ currentModuleSeg }} · 机械臂 {{ armNumber(selectedUnitObj.Unit_ID) }}
+                </strong>
+                <span v-if="isUnitBound(currentModuleId, selectedUnitObj.Unit_ID)" class="rebind-hint">
+                  （已绑定，如该臂曾断电可点右侧重新绑定）
+                </span>
+              </template>
+              <span v-else>请点击上方卡片选择 1 台要绑定的机械臂</span>
+            </div>
+            <el-button
+              type="primary"
+              size="large"
+              :loading="bindingBusy"
+              :disabled="!selectedUnitObj || bindingBusy"
+              @click="handleBindSingleArm"
+            >
+              {{
+                bindingBusy
+                  ? `等待上电宣告与确认 (${bindingElapsed}s)...`
+                  : selectedUnitObj && isUnitBound(currentModuleId, selectedUnitObj.Unit_ID)
+                    ? '重新绑定此机械臂'
+                    : '绑定此机械臂（分配 ID）'
+              }}
+            </el-button>
+          </div>
+
+          <el-alert
+            v-if="lastBindError"
+            type="error"
+            :title="lastBindError"
+            show-icon
+            closable
+            @close="lastBindError = ''"
+          />
+        </div>
+      </el-card>
+
+      <!-- 右栏：本次作业跨模块已绑定清单 -->
+      <el-card shadow="never" class="panel-card summary-card">
+        <template #header>
+          <div class="panel-header">
+            <div>
+              <span class="step-kicker">BOUND ROSTER</span>
+              <h3>本次已绑定清单</h3>
+            </div>
+            <el-tag type="success" effect="dark" round>{{ totalBoundArms }} 台</el-tag>
+          </div>
+        </template>
+
+        <div v-if="!sessionBindings.length" class="roster-empty">
+          <el-empty description="尚未绑定机械臂" :image-size="64" />
+          <p class="roster-empty-hint">
+            支持跨多个模块逐台绑定，所有已绑定机械臂将汇总在此处。
+          </p>
+        </div>
+
+        <div v-else class="roster-list">
+          <div
+            v-for="binding in sessionBindings"
+            :key="binding.module_id"
+            class="roster-module-card"
+            :class="{ active: Number(binding.module_id) === Number(currentModuleId) }"
+            @click="focusBoundModule(binding)"
+          >
+            <div class="roster-module-top">
+              <strong>
+                模块 {{ binding.module_id }}
+                <span v-if="binding.x && binding.y">({{ binding.x }},{{ binding.y }})</span>
+              </strong>
+              <span class="roster-seg">SEG {{ binding.seg }}</span>
+            </div>
+            <div class="roster-arm-tags">
+              <el-tag
+                v-for="uid in binding.unit_ids"
+                :key="uid"
+                size="small"
+                type="success"
+                effect="light"
+              >
+                臂 {{ armNumber(uid) }}
+              </el-tag>
             </div>
           </div>
         </div>
-      </div>
-      </div>
+
+        <div class="roster-footer">
+          <div class="roster-stats">
+            已涉及 <strong>{{ sessionBindings.length }}</strong> 个模块 · 共 <strong>{{ totalBoundArms }}</strong> 台机械臂
+          </div>
+          <el-button
+            type="primary"
+            size="large"
+            class="next-step-btn"
+            :disabled="totalBoundArms === 0 || bindingBusy"
+            @click="skipDrawingMode ? enterFineTuningStep() : goStep2()"
+          >
+            {{ skipDrawingMode ? '绑定完成，直接进入微调 →' : '绑定完成，下一步：下发图纸 →' }}
+          </el-button>
+          <el-button
+            v-if="activeSessionId"
+            plain
+            size="small"
+            class="reset-session-btn"
+            :disabled="bindingBusy"
+            @click="handleCloseSession"
+          >
+            重置本次会话记录
+          </el-button>
+        </div>
+      </el-card>
+    </div>
+
+    <!-- ==================== STEP 2：绑定并统一下发图纸 ==================== -->
+    <div v-else-if="activeStep === 2" class="step2-layout">
+      <el-card shadow="never" class="panel-card">
+        <template #header>
+          <div class="panel-header">
+            <div>
+              <span class="step-kicker">STEP 02 · TARGET DRAWING DISPATCH</span>
+              <h3>选择并统一下发目标图纸</h3>
+            </div>
+            <el-button plain size="small" :disabled="drawingBusy" @click="activeStep = 1">
+              ← 返回补充绑定机械臂
+            </el-button>
+          </div>
+        </template>
+
+        <div class="step2-roster-strip">
+          <span class="strip-label">本次参与运动的已绑机械臂：</span>
+          <div class="strip-chips">
+            <span v-for="binding in sessionBindings" :key="binding.module_id" class="strip-module-pill">
+              <strong>模块 {{ binding.module_id }} (SEG {{ binding.seg }})</strong>：
+              {{ binding.unit_ids.map((uid) => `臂${armNumber(uid)}`).join('、') }}
+            </span>
+          </div>
+        </div>
+
+        <div class="drawing-dispatch-bar">
+          <el-select
+            v-model="selectedDrawingKey"
+            placeholder="请选择要下发的目标图纸"
+            size="large"
+            class="drawing-select"
+            :disabled="drawingBusy"
+          >
+            <el-option
+              v-for="item in drawingOptions"
+              :key="drawingOptionKey(item)"
+              :label="item.drawingName"
+              :value="drawingOptionKey(item)"
+            />
+          </el-select>
+          <el-button
+            type="primary"
+            size="large"
+            :loading="drawingBusy"
+            :disabled="!selectedDrawingKey || drawingBusy"
+            @click="handleDispatchDrawing"
+          >
+            {{ drawingDispatched ? '重新下发图纸' : '确认下发图纸' }}
+          </el-button>
+          <el-button
+            type="success"
+            size="large"
+            :disabled="!drawingDispatched || drawingBusy"
+            @click="enterFineTuningStep"
+          >
+            图纸已下发，进入跨模块微调 →
+          </el-button>
+        </div>
+
+        <el-alert
+          v-if="!drawingOptions.length"
+          type="warning"
+          :closable="false"
+          show-icon
+          title="当前没有可用图纸"
+          description="请先前往「图纸管理」导入 JSON 图纸数据，或在个人中心调试设置中切换模拟模式。"
+          style="margin-top: 12px"
+        />
+      </el-card>
+
+      <!-- 点云三视图预览 -->
+      <el-card v-if="pointCloudViews.length" shadow="never" class="panel-card">
+        <template #header>
+          <div class="panel-header">
+            <div>
+              <span class="step-kicker">POINT CLOUD PREVIEW</span>
+              <h3>点云三视图</h3>
+            </div>
+            <el-tag v-if="drawingSimulated" type="warning" effect="light">模拟三视图</el-tag>
+          </div>
+        </template>
+        <div class="pointcloud-grid">
+          <div v-for="view in pointCloudViews" :key="view.name" class="pointcloud-view">
+            <div class="pointcloud-title">{{ view.label }}</div>
+            <img :src="view.url" :alt="view.label" class="pointcloud-image" />
+          </div>
+        </div>
+      </el-card>
+
+      <!-- 跨模块全部已绑机械臂实时反馈总表 -->
+      <el-card v-if="drawingDispatched" shadow="never" class="panel-card">
+        <template #header>
+          <div class="panel-header">
+            <div>
+              <span class="step-kicker">LIVE MOTION MONITOR</span>
+              <h3>全部已绑机械臂实时位置反馈</h3>
+            </div>
+            <el-tag :type="step2WsConnected ? 'success' : 'info'" effect="light">
+              {{ step2WsConnected ? '实时反馈监听中' : '等待反馈流连接' }}
+            </el-tag>
+          </div>
+        </template>
+        <el-table :data="step2ArmRows" border stripe size="small">
+          <el-table-column label="模块 / SEG" width="180">
+            <template #default="{ row }">
+              <strong>模块 {{ row.module_id }}</strong>
+              <span class="seg-mini">SEG {{ row.seg }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="机械臂" width="110">
+            <template #default="{ row }">机械臂 {{ row.arm }}</template>
+          </el-table-column>
+          <el-table-column label="旋转 (°)" align="right">
+            <template #default="{ row }">{{ formatLivePos(row.positions[0], '°') }}</template>
+          </el-table-column>
+          <el-table-column label="摆动 (°)" align="right">
+            <template #default="{ row }">{{ formatLivePos(row.positions[1], '°') }}</template>
+          </el-table-column>
+          <el-table-column label="伸缩 (mm)" align="right">
+            <template #default="{ row }">{{ formatLivePos(row.positions[2], 'mm') }}</template>
+          </el-table-column>
+          <el-table-column label="基准锁定" width="160" align="center">
+            <template #default="{ row }">
+              <el-tag :type="row.baselineTagType" size="small" effect="light">{{ row.baselineLabel }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="130" align="center">
+            <template #default="{ row }">
+              <el-button link type="primary" size="small" @click="enterFineTuningForArm(row.module_id, row.unit_id)">
+                微调此臂 →
+              </el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </el-card>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted } from "vue";
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { useRouter } from "vue-router";
-import { getDeviceListApi } from "@/api/rosApi";
-import { closeControlSession, getControlSession, type ControlSession } from "@/api/session";
-import { useDebugSettingsStore } from '@/stores/debugSettings';
-import { useFineTuningSessionStore } from '@/stores/fineTuningSession';
-
+import { useRouter, useRoute } from "vue-router";
+import {
+  getDeviceListApi,
+  getModuleSegMap,
+  getUnitsByDeviceApi,
+  createModule,
+  getFineTuningDrawingOptions,
+  sendCoordination,
+} from "@/api/rosApi";
+import { getConnectionSettings, type ConnectionSettings } from "@/api/connectionSettings";
+import { armIndexFromUnitId } from "@/api/deviceEncoding";
+import {
+  createDrawingBaseline,
+  observeDrawingPosition,
+  observeDrawingRunning,
+  confirmDrawingBaseline,
+  tickDrawingBaseline,
+  DRAWING_BASELINE_STABLE_MS,
+  type DrawingBaselineState,
+} from "@/api/drawingBaseline";
+import {
+  closeControlSession,
+  getControlSession,
+  resumeControlSession,
+  SESSION_REASON_LABELS,
+  type ControlSession,
+  type ControlSessionBinding,
+} from "@/api/session";
+import { useDebugSettingsStore } from "@/stores/debugSettings";
+import { useFineTuningSessionStore } from "@/stores/fineTuningSession";
 
 const router = useRouter();
+const route = useRoute();
 const debugSettings = useDebugSettingsStore();
 const sessionStore = useFineTuningSessionStore();
 
-// 进行中的微调会话：只做提示与入口，不自动跳转。
-const heldSession = ref<ControlSession | null>(null);
-const sessionBusy = ref(false);
-const heldUnitText = computed(() =>
-  (heldSession.value?.unit_ids ?? []).map((item) => String(item)).join("、") || "—"
+const activeStep = ref<1 | 2>(1);
+const connectionRevision = ref<number | null>(null);
+const drawingMode = ref<'real' | 'mock' | 'skip'>('real');
+const skipDrawingMode = computed(() => debugSettings.skipDrawingBinding || drawingMode.value === 'skip');
+
+// ---------- 8x8 模块矩阵 ----------
+const matrixSize = 8;
+const matrix: Array<Array<{ x: number; y: number }>> = [];
+for (let y = 1; y <= matrixSize; y++) {
+  const row: Array<{ x: number; y: number }> = [];
+  for (let x = 1; x <= matrixSize; x++) row.push({ x, y });
+  matrix.push(row);
+}
+
+const inputX = ref(1);
+const inputY = ref(1);
+const selectedCell = ref({ x: 1, y: 1 });
+const deviceList = ref<any[]>([]);
+const segMap = ref<Record<string, number>>({});
+
+const xyToModuleId = (x: number, y: number): number => Number(x) * 16 + Number(y);
+const currentModuleId = computed(() => xyToModuleId(selectedCell.value.x, selectedCell.value.y));
+const currentDeviceObj = computed(() =>
+  deviceList.value.find((item: any) => Number(item.DeviceAddress) === Number(currentModuleId.value)) || null,
 );
+const currentDeviceId = computed(() => Number(currentDeviceObj.value?.Device_ID || 0));
+const currentModuleSeg = computed<number | null>(() => {
+  const val = segMap.value[String(currentModuleId.value)];
+  return typeof val === 'number' && Number.isFinite(val) ? val : null;
+});
+
+const isCellRegistered = (x: number, y: number) =>
+  deviceList.value.some((item: any) => Number(item.DeviceAddress) === xyToModuleId(x, y));
+
+const segForCell = (x: number, y: number): number | null => {
+  const val = segMap.value[String(xyToModuleId(x, y))];
+  return typeof val === 'number' && Number.isFinite(val) ? val : null;
+};
+
+// ---------- 当前作业会话与跨模块已绑清单 ----------
+const heldSession = ref<ControlSession | null>(null);
+const sessionAdopted = ref(false);
+const sessionBusy = ref(false);
+const activeSessionId = ref<string | null>(null);
+const sessionBindings = ref<ControlSessionBinding[]>([]);
+
+const totalBoundArms = computed(() =>
+  sessionBindings.value.reduce((sum, item) => sum + item.unit_ids.length, 0),
+);
+
+const armNumber = (unitId: number) => {
+  const idx = armIndexFromUnitId(unitId);
+  return idx ?? unitId;
+};
+
+const boundCountForCell = (x: number, y: number) => {
+  const mid = xyToModuleId(x, y);
+  const found = sessionBindings.value.find((b) => Number(b.module_id) === mid);
+  return found ? found.unit_ids.length : 0;
+};
+
+const cellTooltip = (x: number, y: number) => {
+  const mid = xyToModuleId(x, y);
+  const seg = segForCell(x, y);
+  const reg = isCellRegistered(x, y) ? '已登记' : '未登记';
+  const bound = boundCountForCell(x, y);
+  return `模块 ${mid} (${x},${y}) · ${reg}${seg !== null ? ` · SEG ${seg}` : ''}${bound ? ` · 已绑 ${bound} 臂` : ''}`;
+};
+
+const isUnitBound = (modId: number, unitId: number) => {
+  const found = sessionBindings.value.find((b) => Number(b.module_id) === Number(modId));
+  return Boolean(found?.unit_ids.some((id) => Number(id) === Number(unitId)));
+};
+
+const heldTotalArms = computed(() => {
+  const s = heldSession.value;
+  if (!s) return 0;
+  if (s.bindings?.length) return s.bindings.reduce((sum, b) => sum + b.unit_ids.length, 0);
+  return s.unit_ids?.length || 0;
+});
+
+const heldBindingsSummary = computed(() => {
+  const s = heldSession.value;
+  if (!s) return '—';
+  const list = s.bindings?.length ? s.bindings : [{ module_id: s.module_id, seg: s.seg, unit_ids: s.unit_ids }];
+  return list
+    .map((b) => `模块${b.module_id}(SEG ${b.seg}): 臂${b.unit_ids.map(armNumber).join('/')}`)
+    .join(' · ');
+});
+
 const heldRemainingText = computed(() => {
   const expiresAt = heldSession.value?.expires_at;
-  if (!expiresAt) return "不限时";
+  if (!expiresAt) return '不限时';
   const left = new Date(expiresAt).getTime() - Date.now();
-  if (!Number.isFinite(left) || left <= 0) return "即将失效";
+  if (!Number.isFinite(left) || left <= 0) return '即将失效';
   const minutes = Math.ceil(left / 60000);
   return minutes >= 60 ? `剩余约 ${Math.round(minutes / 60)} 小时` : `剩余约 ${minutes} 分钟`;
 });
 
-const loadHeldSession = async () => {
-  if (!sessionStore.enabled) {
-    heldSession.value = null;
-    return;
-  }
-  try {
-    heldSession.value = (await getControlSession(sessionStore.ttlSeconds)).data.session;
-  } catch {
-    heldSession.value = null;
-  }
-};
+// ---------- 当前模块下机械臂列表与逐台绑定 ----------
+const currentModuleUnits = ref<any[]>([]);
+const unitsLoading = ref(false);
+const selectedUnitId = ref<number | null>(null);
+const bindingBusy = ref(false);
+const bindingUnitId = ref<number | null>(null);
+const bindingElapsed = ref(0);
+const lastBindError = ref('');
+let bindingTimer: ReturnType<typeof setInterval> | null = null;
 
-const handleResumeSession = async () => {
-  const session = heldSession.value;
-  if (!session || sessionBusy.value) return;
-  sessionBusy.value = true;
-  try {
-    await router.push({
-      name: "FineTuningPage",
-      query: {
-        module_id: session.module_id,
-        ...(session.device_id !== null ? { device_id: session.device_id } : {}),
-        ...(session.x !== null ? { x: session.x } : {}),
-        ...(session.y !== null ? { y: session.y } : {}),
-        session: session.id,
-      },
-    });
-  } finally {
-    sessionBusy.value = false;
-  }
-};
-
-const handleCloseSession = async () => {
-  const session = heldSession.value;
-  if (!session || sessionBusy.value) return;
-  try {
-    await ElMessageBox.confirm(
-      "结束会话只清除 MES 的续接记录，不会解绑设备、不会发送任何指令。之后进入微调页需要重新握手。",
-      "结束微调会话",
-      { type: "warning", confirmButtonText: "结束会话", cancelButtonText: "取消" },
-    );
-  } catch {
-    return;
-  }
-  sessionBusy.value = true;
-  try {
-    await closeControlSession(session.id);
-    sessionStore.clearSnapshot(session.id);
-    ElMessage.success("已结束会话记录");
-    await loadHeldSession();
-  } catch {
-    /* 请求失败已由拦截器提示，保留原状态 */
-  } finally {
-    sessionBusy.value = false;
-  }
-};
-
-// 矩阵数据 (8x8)
-const matrixSize = 8;
-const matrix = ref<any[]>([]);
-
-
-// 初始化矩阵
-for (let y = 1; y <= matrixSize; y++) {
-  const row = [];
-  for (let x = 1; x <= matrixSize; x++) {
-    row.push({ x, y });
-  }
-  matrix.value.push(row);
-}
-
-// 1. 输入框绑定值
-const inputX = ref(1);
-const inputY = ref(1);
-const moduleBusy = ref(false);
-const deviceList = ref<any[]>([]);
-
-// 2. 当前选中的格子
-const selectedCell = ref({ x: 1, y: 1 });
-
-// 3. 根据 x/y 计算 module_id
-const xyToModuleId = (x: number, y: number): number | undefined => {
-  const xVal = Number(x);
-  const yVal = Number(y);
-
-  if (xVal >= 1 && xVal <= 8 && yVal >= 1 && yVal <= 8) {
-    return xVal * 16 + yVal;
-  }
-
-  return undefined;
-};
-
-const currentModuleId = computed(() =>
-  xyToModuleId(inputX.value, inputY.value)
+const selectedUnitObj = computed(() =>
+  currentModuleUnits.value.find((u: any) => Number(u.Unit_ID) === Number(selectedUnitId.value)) || null,
 );
-
-const currentDeviceId = computed(() => {
-  const matched = deviceList.value.find(
-    (item: any) => Number(item.DeviceAddress) === Number(currentModuleId.value)
-  );
-  return matched ? Number(matched.Device_ID) : 0;
-});
 
 const unwrapList = (response: any): any[] => {
   if (Array.isArray(response)) return response;
   return Array.isArray(response?.data) ? response.data : [];
 };
 
-// 2. 监听下方矩阵点击：一旦格子变化，更新上方输入框
-watch(
-  selectedCell,
-  (newVal) => {
-    inputX.value = newVal.x;
-    inputY.value = newVal.y;
-  },
-  { deep: true, immediate: true }
+const loadUnitsForCurrentModule = async () => {
+  selectedUnitId.value = null;
+  lastBindError.value = '';
+  if (!currentDeviceId.value) {
+    currentModuleUnits.value = [];
+    return;
+  }
+  unitsLoading.value = true;
+  try {
+    const res = await getUnitsByDeviceApi(currentDeviceId.value);
+    const list = unwrapList(res).filter((u: any) => Number.isFinite(Number(u.Unit_ID)));
+    currentModuleUnits.value = list;
+    // 默认选中第一台尚未绑定的机械臂，方便连续上电绑定
+    const firstUnbound = list.find((u: any) => !isUnitBound(currentModuleId.value, Number(u.Unit_ID)));
+    selectedUnitId.value = Number((firstUnbound || list[0])?.Unit_ID ?? null) || null;
+  } catch {
+    currentModuleUnits.value = [];
+  } finally {
+    unitsLoading.value = false;
+  }
+};
+
+const handleCellClick = (cell: { x: number; y: number }) => {
+  if (bindingBusy.value) return;
+  selectedCell.value = { x: cell.x, y: cell.y };
+  inputX.value = cell.x;
+  inputY.value = cell.y;
+};
+
+const syncCoordFromInputs = () => {
+  if (inputX.value >= 1 && inputX.value <= 8 && inputY.value >= 1 && inputY.value <= 8) {
+    selectedCell.value = { x: Number(inputX.value), y: Number(inputY.value) };
+  }
+};
+
+const focusBoundModule = (binding: ControlSessionBinding) => {
+  if (bindingBusy.value) return;
+  if (binding.x && binding.y) {
+    selectedCell.value = { x: binding.x, y: binding.y };
+    inputX.value = binding.x;
+    inputY.value = binding.y;
+  }
+};
+
+const selectArmForBind = (unitId: number) => {
+  selectedUnitId.value = unitId;
+  lastBindError.value = '';
+};
+
+const clearBindingTimer = () => {
+  if (bindingTimer !== null) {
+    clearInterval(bindingTimer);
+    bindingTimer = null;
+  }
+};
+
+const handleBindSingleArm = async () => {
+  if (!selectedUnitObj.value || !currentDeviceId.value || currentModuleSeg.value === null || bindingBusy.value) return;
+  const targetUnitId = Number(selectedUnitObj.value.Unit_ID);
+  bindingBusy.value = true;
+  bindingUnitId.value = targetUnitId;
+  bindingElapsed.value = 0;
+  lastBindError.value = '';
+  bindingTimer = setInterval(() => { bindingElapsed.value += 1; }, 1000);
+
+  try {
+    const payload: Record<string, any> = {
+      x: selectedCell.value.x,
+      y: selectedCell.value.y,
+      module_id: currentModuleId.value,
+      device_id: currentDeviceId.value,
+      unit_ids: [targetUnitId],
+      ...(connectionRevision.value !== null ? { connection_revision: connectionRevision.value } : {}),
+      ...(activeSessionId.value ? { session_id: activeSessionId.value } : {}),
+    };
+    const res = await createModule(payload);
+    const data = res?.data || {};
+    if (!data.session_id) {
+      const errMsg = data.session_error
+        ? `物理握手完成但会话登记失败（${data.session_error}），请重试绑定`
+        : '会话登记失败，未能生成有效绑定会话，请重试绑定';
+      lastBindError.value = errMsg;
+      ElMessage.error(errMsg);
+      return;
+    }
+    activeSessionId.value = data.session_id;
+    sessionAdopted.value = true;
+    if (data.session?.bindings?.length) {
+      sessionBindings.value = data.session.bindings;
+      heldSession.value = data.session;
+    } else {
+      const existing = sessionBindings.value.find((b) => Number(b.module_id) === Number(currentModuleId.value));
+      if (existing) {
+        if (!existing.unit_ids.includes(targetUnitId)) existing.unit_ids.push(targetUnitId);
+      } else {
+        sessionBindings.value.push({
+          module_id: currentModuleId.value,
+          device_id: currentDeviceId.value,
+          x: selectedCell.value.x,
+          y: selectedCell.value.y,
+          seg: Number(data.seg ?? currentModuleSeg.value),
+          unit_ids: [targetUnitId],
+        });
+      }
+    }
+    ElMessage.success(`模块 ${currentModuleId.value} · 机械臂 ${armNumber(targetUnitId)} 绑定成功（SEG ${data.seg ?? currentModuleSeg.value}）`);
+    // 自动高亮本模块下一台未绑定的机械臂，丝滑衔接逐台上电
+    const nextUnbound = currentModuleUnits.value.find(
+      (u: any) => !isUnitBound(currentModuleId.value, Number(u.Unit_ID)),
+    );
+    if (nextUnbound) {
+      selectedUnitId.value = Number(nextUnbound.Unit_ID);
+    }
+  } catch (err: any) {
+    const detail = err?.response?.data?.detail;
+    const msg = typeof detail === 'string'
+      ? detail
+      : detail?.reason || detail?.message || '机械臂绑定握手超时或失败，请确认仅该臂上电后重试';
+    lastBindError.value = msg;
+    ElMessage.error(msg);
+  } finally {
+    clearBindingTimer();
+    bindingBusy.value = false;
+    bindingUnitId.value = null;
+  }
+};
+
+// ---------- Step 2：作业级下发图纸 + 跨模块全臂实时监控 ----------
+const drawingOptions = ref<Array<{ drawingId: number | null; drawingName: string; drawingSource: 'database' | 'builtin_mock' }>>([]);
+const selectedDrawingKey = ref('');
+const drawingBusy = ref(false);
+const drawingDispatched = ref(false);
+const drawingSimulated = ref(false);
+const pointCloudViews = ref<Array<{ name: string; label: string; url: string }>>([]);
+const step2WsConnected = ref(false);
+const livePositions = reactive<Record<string, [number | null, number | null, number | null]>>({});
+const step2Baselines = reactive<Record<string, DrawingBaselineState>>({});
+const step2Clock = ref(performance.now());
+let step2Socket: WebSocket | null = null;
+let step2TickTimer: ReturnType<typeof setInterval> | undefined;
+
+const drawingOptionKey = (item: { drawingId: number | null; drawingSource?: string }) =>
+  `${item.drawingSource || 'database'}:${item.drawingId ?? 'builtin'}`;
+
+const selectedDrawingObj = computed(() =>
+  drawingOptions.value.find((item) => drawingOptionKey(item) === selectedDrawingKey.value) || null,
 );
 
-//X/Y 输入函数
-const handleXChange = (val: number) => {
-  const x = Number(val);
+const baselineStatusInfo = (baseline: DrawingBaselineState | undefined) => {
+  void step2Clock.value;
+  if (!baseline) return { label: '待下发', tagType: 'info' as const };
+  if (baseline.status === 'locked') return { label: '基准已锁定', tagType: 'success' as const };
+  if (baseline.status === 'failed') return { label: '下发异常', tagType: 'danger' as const };
+  if (!baseline.motionObserved) return { label: '等待运动反馈', tagType: 'warning' as const };
+  if (baseline.stableSince === null) return { label: '运动观测中', tagType: 'warning' as const };
+  const remaining = Math.max(0, Math.ceil((DRAWING_BASELINE_STABLE_MS - (step2Clock.value - baseline.stableSince)) / 1000));
+  return { label: `静止锁定中 ${remaining}s`, tagType: 'primary' as const };
+};
 
-  if (x < 1 || x > 8 || Number.isNaN(x)) {
-    ElMessage.warning("请输入范围[1-8]内的 X 坐标");
-    return;
+const step2ArmRows = computed(() => {
+  const rows: Array<{
+    module_id: number;
+    seg: number;
+    unit_id: number;
+    arm: number;
+    positions: [number | null, number | null, number | null];
+    baselineLabel: string;
+    baselineTagType: 'info' | 'success' | 'warning' | 'danger' | 'primary';
+  }> = [];
+  for (const b of sessionBindings.value) {
+    for (const uid of b.unit_ids) {
+      const key = `${b.seg}:${armNumber(uid)}`;
+      const bKey = `${b.module_id}:${uid}`;
+      const info = baselineStatusInfo(step2Baselines[bKey]);
+      rows.push({
+        module_id: b.module_id,
+        seg: b.seg,
+        unit_id: uid,
+        arm: armNumber(uid),
+        positions: livePositions[key] || [null, null, null],
+        baselineLabel: info.label,
+        baselineTagType: info.tagType,
+      });
+    }
   }
+  return rows;
+});
 
-  selectedCell.value = {
-    x,
-    y: selectedCell.value.y,
+const formatLivePos = (val: number | null, unit: string) =>
+  typeof val === 'number' && Number.isFinite(val) ? `${val.toFixed(2)}${unit}` : '—';
+
+const closeStep2Socket = () => {
+  step2WsConnected.value = false;
+  if (step2TickTimer !== undefined) {
+    clearInterval(step2TickTimer);
+    step2TickTimer = undefined;
+  }
+  if (step2Socket) {
+    const old = step2Socket;
+    step2Socket = null;
+    old.close();
+  }
+};
+
+const openStep2Socket = () => {
+  if (step2Socket && step2Socket.readyState <= WebSocket.OPEN) return;
+  closeStep2Socket();
+  if (typeof WebSocket === 'undefined') return;
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(`${protocol}//${window.location.host}/api/control/feedback/ws`);
+  step2Socket = ws;
+  step2TickTimer = setInterval(() => {
+    const now = performance.now();
+    step2Clock.value = now;
+    Object.values(step2Baselines).forEach((b) => tickDrawingBaseline(b, now));
+  }, 500);
+  ws.onopen = () => { if (step2Socket === ws) step2WsConnected.value = true; };
+  ws.onclose = () => { if (step2Socket === ws) step2WsConnected.value = false; };
+  ws.onmessage = (event) => {
+    if (step2Socket !== ws) return;
+    try {
+      const fb = JSON.parse(event.data);
+      if (!fb || fb.module_id_space !== 'seg') return;
+      const did = Number(fb.device_id);
+      if (!Number.isInteger(did) || did < 1 || did > 15) return;
+      const axisIdx = (did - 1) % 3;
+      const arm = Math.floor((did - 1) / 3) + 1;
+      const seg = Number(fb.module_id);
+      const now = performance.now();
+      const expectedTypes = ['rotation_axis_encoder', 'swing_axis_encoder', 'telescope_axis_encoder'];
+      if (fb.data_type === expectedTypes[axisIdx] || fb.data_type === 'axis_encoder') {
+        const pos = Number(fb.position);
+        if (fb.position_valid !== false && Number.isFinite(pos)) {
+          const key = `${seg}:${arm}`;
+          if (!livePositions[key]) livePositions[key] = [null, null, null];
+          livePositions[key][axisIdx] = pos;
+          for (const b of sessionBindings.value) {
+            if (Number(b.seg) !== seg) continue;
+            for (const uid of b.unit_ids) {
+              if (armNumber(uid) !== arm) continue;
+              const baseline = step2Baselines[`${b.module_id}:${uid}`];
+              if (baseline) observeDrawingPosition(baseline, axisIdx, pos, now);
+            }
+          }
+        }
+      } else if (fb.data_type === 'axis_status') {
+        const bits = Number(fb.status_bits);
+        const running = fb.axis_state === 1 || (Number.isInteger(bits) && (bits & 2) !== 0);
+        if (running) {
+          for (const b of sessionBindings.value) {
+            if (Number(b.seg) !== seg) continue;
+            for (const uid of b.unit_ids) {
+              if (armNumber(uid) !== arm) continue;
+              const baseline = step2Baselines[`${b.module_id}:${uid}`];
+              if (baseline) observeDrawingRunning(baseline, now);
+            }
+          }
+        }
+      }
+    } catch { /* ignore */ }
   };
 };
 
-const handleYChange = (val: number) => {
-  const y = Number(val);
-
-  if (y < 1 || y > 8 || Number.isNaN(y)) {
-    ElMessage.warning("请输入范围[1-8]内的 Y 坐标");
-    return;
-  }
-
-  selectedCell.value = {
-    x: selectedCell.value.x,
-    y,
-  };
-};
-
-
-// 点击矩阵格子（【修复】赋值为一个新对象，防止后续操作污染矩阵原数据）
-const handleCellClick = (cell: any) => {
-  selectedCell.value = { x: cell.x, y: cell.y };
-};
-// ========== 锁定并下发：跳转到微调页面 ==========
-const handleLockAndJump = async () => {
-  if (moduleBusy.value) return;
-  const x = Number(selectedCell.value.x);
-  const y = Number(selectedCell.value.y);
-  const module_id = xyToModuleId(x, y);
-
-  if (!x || !y || x < 1 || x > 8 || y < 1 || y > 8) {
-    ElMessage.warning("请先选择 1-8 范围内的有效坐标");
-    return;
-  }
-
-  if (module_id === undefined || module_id === null) {
-    ElMessage.warning("未能获取到有效的模块编号");
-    return;
-  }
-
-  if (!currentDeviceId.value) {
-    ElMessage.warning("该坐标模块尚未在设备信息管理中登记，请先添加模块");
-    return;
-  }
-
-  moduleBusy.value = true;
+const loadDrawingOptions = async () => {
   try {
-    await router.push({
-      name: "FineTuningPage",
-      query: { module_id, device_id: currentDeviceId.value, x, y },
-    });
+    const res = await getFineTuningDrawingOptions();
+    const list = Array.isArray(res?.data) ? res.data : [];
+    drawingOptions.value = list;
+    if (!selectedDrawingKey.value && list.length) {
+      selectedDrawingKey.value = drawingOptionKey(list[0]);
+    }
+  } catch {
+    drawingOptions.value = [];
+  }
+};
+
+const goStep2 = async () => {
+  if (totalBoundArms.value === 0) {
+    ElMessage.warning('请先绑定至少 1 台机械臂');
+    return;
+  }
+  activeStep.value = 2;
+  openStep2Socket();
+  await loadDrawingOptions();
+};
+
+const handleDispatchDrawing = async () => {
+  if (!selectedDrawingObj.value || drawingBusy.value) return;
+  drawingBusy.value = true;
+  const item = selectedDrawingObj.value;
+  const gen = `wb-${Date.now()}`;
+  openStep2Socket();
+  // 在调用后端前即创建基准观测状态，完整捕获图纸下发引发的运动脉冲
+  for (const key of Object.keys(step2Baselines)) delete step2Baselines[key];
+  for (const b of sessionBindings.value) {
+    for (const uid of b.unit_ids) {
+      const posKey = `${b.seg}:${armNumber(uid)}`;
+      const seeds = livePositions[posKey] || [null, null, null];
+      step2Baselines[`${b.module_id}:${uid}`] = createDrawingBaseline({
+        generation: gen,
+        unitId: Number(uid),
+        seg: Number(b.seg),
+        connectionRevision: connectionRevision.value,
+        drawingId: item.drawingSource === 'builtin_mock' ? null : item.drawingId,
+        drawingSource: item.drawingSource || 'database',
+      }, seeds);
+    }
+  }
+  try {
+    const payload: Record<string, any> = {
+      ...(activeSessionId.value ? { session_id: activeSessionId.value } : { bindings: sessionBindings.value }),
+      drawing_id: item.drawingSource === 'builtin_mock' ? null : item.drawingId,
+      drawing_source: item.drawingSource || 'database',
+      ...(connectionRevision.value !== null ? { connection_revision: connectionRevision.value } : {}),
+    };
+    const res: any = await sendCoordination(payload);
+    drawingDispatched.value = true;
+    drawingSimulated.value = Boolean(res?.simulated);
+    const now = performance.now();
+    Object.values(step2Baselines).forEach((baseline) => confirmDrawingBaseline(baseline, now));
+    const views = res?.views || {};
+    const stamp = Date.now();
+    const labels: Record<string, string> = { top: '俯视图', front: '正视图', side: '侧视图' };
+    pointCloudViews.value = ['top', 'front', 'side']
+      .filter((k) => Boolean(views[k]))
+      .map((k) => ({
+        name: k,
+        label: labels[k],
+        url: `${views[k]}${views[k].includes('?') ? '&' : '?'}t=${stamp}`,
+      }));
+    ElMessage.success(res?.simulated ? '目标图纸模拟下发成功，已开始模拟运动与基准锁定' : '目标图纸已下发，已绑机械臂开始运动');
+  } catch {
+    Object.values(step2Baselines).forEach((baseline) => { baseline.status = 'failed'; });
+    /* 拦截器已提示 */
   } finally {
-    moduleBusy.value = false;
+    drawingBusy.value = false;
   }
 };
 
-onMounted(async () => {
-  void loadHeldSession();
-  try {
-    deviceList.value = unwrapList(await getDeviceListApi());
-  } catch (err) {
-    ElMessage.error("获取模块设备信息失败，请检查后端服务");
+// ---------- 进入 Step 3（跨模块姿态微调） ----------
+const enterFineTuningForArm = (targetModuleId?: number, targetUnitId?: number) => {
+  closeStep2Socket();
+  if (!activeSessionId.value || !sessionBindings.value.length) {
+    ElMessage.warning('请先完成机械臂绑定后再进入微调');
+    return;
   }
+  const primary = (targetModuleId
+    ? sessionBindings.value.find((b) => Number(b.module_id) === Number(targetModuleId))
+    : null) || sessionBindings.value[0];
+  if (!primary) return;
+
+  // 将步骤 2 已观测/锁定的基准状态与图纸上下文同步写入会话快照，避免进入步骤 3 后丢失运动记录
+  if (activeSessionId.value && drawingDispatched.value && selectedDrawingObj.value) {
+    const existing = sessionStore.loadSnapshot<any>(activeSessionId.value) || {};
+    const primaryBaselines: Record<string, DrawingBaselineState> = {};
+    const allModuleBaselines: Record<string, Record<string, DrawingBaselineState>> = {};
+    for (const b of sessionBindings.value) {
+      const mKey = String(b.module_id);
+      allModuleBaselines[mKey] = {};
+      for (const uid of b.unit_ids) {
+        const baseline = step2Baselines[`${b.module_id}:${uid}`];
+        if (!baseline) continue;
+        const copy = JSON.parse(JSON.stringify(baseline));
+        allModuleBaselines[mKey][String(uid)] = copy;
+        if (Number(b.module_id) === Number(primary.module_id)) {
+          primaryBaselines[String(uid)] = copy;
+        }
+      }
+    }
+    sessionStore.saveSnapshot(activeSessionId.value, {
+      ...existing,
+      drawingBaselines: Object.keys(primaryBaselines).length ? primaryBaselines : existing.drawingBaselines,
+      crossModuleDrawingBaselines: allModuleBaselines,
+      drawingSimulated: drawingSimulated.value,
+      sharedDrawingId: selectedDrawingObj.value.drawingSource === 'builtin_mock' ? 0 : Number(selectedDrawingObj.value.drawingId || 0),
+      sharedDrawingSource: selectedDrawingObj.value.drawingSource || 'database',
+      sharedDrawingViews: pointCloudViews.value.map((v) => ({ ...v })),
+    });
+  }
+
+  const query: Record<string, any> = {
+    module_id: primary.module_id,
+    device_id: primary.device_id ?? primary.module_id,
+    ...(primary.x !== null ? { x: primary.x } : {}),
+    ...(primary.y !== null ? { y: primary.y } : {}),
+    ...(activeSessionId.value ? { session: activeSessionId.value } : {}),
+    ...(targetUnitId ? { unit_id: targetUnitId } : {}),
+    from_workbench: '1',
+  };
+  if (drawingDispatched.value && selectedDrawingObj.value) {
+    query.drawing_source = selectedDrawingObj.value.drawingSource || 'database';
+    if (selectedDrawingObj.value.drawingId !== null) query.drawing_id = selectedDrawingObj.value.drawingId;
+    if (drawingSimulated.value) query.drawing_simulated = '1';
+    if (pointCloudViews.value.length) query.views_ready = '1';
+  }
+  router.push({ name: 'FineTuningPage', query });
+};
+
+const enterFineTuningStep = () => enterFineTuningForArm();
+
+// ---------- 已有会话续接与关闭 ----------
+const adoptHeldSession = async (targetStep: 1 | 2) => {
+  if (!heldSession.value) return;
+  sessionBusy.value = true;
+  try {
+    const res = await resumeControlSession(heldSession.value.id, sessionStore.ttlSeconds);
+    if (!res?.data?.valid || !res.data.session) {
+      ElMessage.warning('上次会话已失效，请重新绑定机械臂');
+      heldSession.value = null;
+      return;
+    }
+    const s = res.data.session;
+    activeSessionId.value = s.id;
+    sessionBindings.value = s.bindings?.length
+      ? s.bindings
+      : [{ module_id: s.module_id, device_id: s.device_id, x: s.x, y: s.y, seg: s.seg, unit_ids: [...s.unit_ids] }];
+    sessionAdopted.value = true;
+    if (sessionBindings.value[0]?.x && sessionBindings.value[0]?.y) {
+      selectedCell.value = { x: sessionBindings.value[0].x, y: sessionBindings.value[0].y };
+      inputX.value = sessionBindings.value[0].x;
+      inputY.value = sessionBindings.value[0].y;
+    }
+    if (targetStep === 2 && !skipDrawingMode.value) {
+      await goStep2();
+    } else {
+      activeStep.value = 1;
+      await loadUnitsForCurrentModule();
+    }
+  } finally {
+    sessionBusy.value = false;
+  }
+};
+
+const handleResumeSessionDirect = async () => {
+  const s = heldSession.value;
+  if (!s || !sessionStore.enabled) return;
+  sessionBusy.value = true;
+  try {
+    const res = await resumeControlSession(s.id, sessionStore.ttlSeconds);
+    if (!res?.data?.valid || !res.data.session) {
+      const reasonText = SESSION_REASON_LABELS[res?.data?.reason || ''] || '已失效';
+      ElMessage.warning(`上次会话不可续接（${reasonText}），请重新逐台绑定机械臂`);
+      heldSession.value = null;
+      return;
+    }
+    const validSession = res.data.session;
+    router.push({
+      name: 'FineTuningPage',
+      query: {
+        module_id: validSession.module_id,
+        ...(validSession.device_id !== null ? { device_id: validSession.device_id } : {}),
+        ...(validSession.x !== null ? { x: validSession.x } : {}),
+        ...(validSession.y !== null ? { y: validSession.y } : {}),
+        session: validSession.id,
+        from_workbench: '1',
+      },
+    });
+  } catch {
+    ElMessage.error('校验上次会话失败，请重新逐台绑定机械臂');
+    heldSession.value = null;
+  } finally {
+    sessionBusy.value = false;
+  }
+};
+
+const handleCloseSession = async () => {
+  const targetId = activeSessionId.value || heldSession.value?.id;
+  if (!targetId) return;
+  try {
+    await ElMessageBox.confirm(
+      '结束会话仅清除 MES 绑定记录，不会给下位机发解绑或运动指令。',
+      '结束本次联调会话',
+      { type: 'warning', confirmButtonText: '结束会话', cancelButtonText: '取消' },
+    );
+  } catch {
+    return;
+  }
+  sessionBusy.value = true;
+  try {
+    await closeControlSession(targetId);
+    sessionStore.clearSnapshot(targetId);
+    activeSessionId.value = null;
+    sessionBindings.value = [];
+    heldSession.value = null;
+    sessionAdopted.value = false;
+    drawingDispatched.value = false;
+    pointCloudViews.value = [];
+    activeStep.value = 1;
+    ElMessage.success('已清除本次会话记录');
+  } finally {
+    sessionBusy.value = false;
+  }
+};
+
+watch(currentModuleId, () => {
+  void loadUnitsForCurrentModule();
+});
+
+watch(activeStep, (step) => {
+  if (step !== 2) closeStep2Socket();
+});
+
+const handleConnectionChanged = (event?: Event) => {
+  const detail = (event as CustomEvent<ConnectionSettings> | undefined)?.detail;
+  if (detail) {
+    connectionRevision.value = detail.revision ?? null;
+    drawingMode.value = (detail.drawing_mode as any) || 'real';
+  } else {
+    void getConnectionSettings()
+      .then((res) => {
+        connectionRevision.value = res?.data?.revision ?? null;
+        drawingMode.value = (res?.data?.drawing_mode as any) || 'real';
+      })
+      .catch(() => {});
+  }
+  closeStep2Socket();
+  sessionStore.clearSnapshot();
+  heldSession.value = null;
+  activeSessionId.value = null;
+  sessionAdopted.value = false;
+  sessionBindings.value = [];
+  drawingDispatched.value = false;
+  pointCloudViews.value = [];
+  activeStep.value = 1;
+};
+
+const loadInitialData = async () => {
+  try {
+    const hasExplicitSession = typeof route.query.session === 'string' && route.query.session.trim().length > 0;
+    const shouldQueryHeldSession = sessionStore.enabled || hasExplicitSession;
+    const [devRes, segRes, connRes, sessRes] = await Promise.all([
+      getDeviceListApi().catch(() => []),
+      getModuleSegMap().catch(() => ({ data: { mapping: {} } })),
+      getConnectionSettings().catch(() => ({ data: { revision: 0, drawing_mode: 'real' } })),
+      shouldQueryHeldSession
+        ? getControlSession(sessionStore.ttlSeconds).catch(() => ({ data: { session: null } }))
+        : Promise.resolve({ data: { session: null } }),
+    ]);
+    deviceList.value = unwrapList(devRes);
+    segMap.value = segRes?.data?.mapping || {};
+    connectionRevision.value = connRes?.data?.revision ?? null;
+    drawingMode.value = (connRes?.data?.drawing_mode as any) || 'real';
+    heldSession.value = shouldQueryHeldSession ? (sessRes?.data?.session ?? null) : null;
+
+    // 默认聚焦到第一个已登记模块
+    const firstDev = deviceList.value[0];
+    if (firstDev && Number(firstDev.DeviceAddress) > 0) {
+      const addr = Number(firstDev.DeviceAddress);
+      const fx = Math.floor(addr / 16);
+      const fy = addr % 16;
+      if (fx >= 1 && fx <= 8 && fy >= 1 && fy <= 8) {
+        selectedCell.value = { x: fx, y: fy };
+        inputX.value = fx;
+        inputY.value = fy;
+      }
+    }
+
+    await loadUnitsForCurrentModule();
+
+    // 若从微调页点步骤条返回（?step=1|2&session=...），自动载入该会话
+    const qStep = route.query.step === '2' ? 2 : 1;
+    if (hasExplicitSession && heldSession.value?.id === route.query.session) {
+      await adoptHeldSession(qStep);
+    }
+  } catch {
+    ElMessage.error('初始化联调工作台数据失败');
+  }
+};
+
+onMounted(() => {
+  window.addEventListener?.('ros-connection-changed', handleConnectionChanged);
+  void loadInitialData();
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener?.('ros-connection-changed', handleConnectionChanged);
+  clearBindingTimer();
+  closeStep2Socket();
 });
 </script>
 
 <style scoped>
-.module-management {
-  overflow: auto;
-}
-/* 新的操作栏样式 */
-.action-bar {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  background-color: #f5f7fa;
-  padding: 12px 20px;
-  border-radius: 8px;
-  margin-bottom: 20px;
-  flex-wrap: wrap;
-  gap: 15px;
-}
-.module-info {
-  font-size: 14px;
-  color: #333;
-}
-.info-label {
-  font-weight: 500;
-  color: #606266;
-}
-.info-value {
-  font-weight: bold;
-  color: var(--mes-primary);
-  margin-right: 8px;
-}
-.action-buttons {
-  display: flex;
-  gap: 15px;
-  align-items: center;
+.workbench-header {
   flex-wrap: wrap;
 }
-.device-select {
-  display: flex;
+
+.workbench-stepper {
+  display: inline-flex;
   align-items: center;
-  gap: 10px;
-}
-.device-select label {
-  font-weight: 500;
-  color: #606266;
-}
-.matrix-container {
-  display: flex;
-  justify-content: center;
-  overflow-x: auto;
-}
-.matrix {
-  border: 1px solid var(--mes-border-light);
-  border-radius: var(--mes-radius-lg);
-  padding: 14px;
-  background-color: #ffffff;
-  box-shadow: var(--mes-shadow-card);
-  display: inline-block;
-}
-.matrix-row {
-  display: flex;
-  gap: 6px;
-  margin-bottom: 6px;
-}
-.matrix-cell {
-  width: 70px;
-  height: 50px;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: #ffffff;
   border: 1px solid var(--mes-border);
-  border-radius: 8px;
-  display: flex;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+}
+
+.wb-step {
+  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
+  gap: 6px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  font-size: 12.5px;
+  font-weight: 600;
   color: var(--mes-text-sub);
   cursor: pointer;
-  background-color: #f8fafc;
   transition: all 0.2s ease;
-}
-.matrix-cell:hover {
-  background-color: var(--el-color-primary-light-9);
-  border-color: var(--el-color-primary-light-5);
-  color: var(--mes-primary);
-  transform: translateY(-2px);
-}
-.matrix-cell.selected {
-  background: linear-gradient(135deg, #3b82f6, #1d4ed8);
-  border-color: transparent;
-  color: #fff;
-  font-weight: bold;
-  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.4);
+  font-family: inherit;
 }
 
-/* 新增的还原截图样式 */
-/* 新增的还原截图样式 (精修版) */
-.action-bar-restored {
-  background-color: #ffffff;
-  padding: 16px 24px;
-  border-radius: var(--mes-radius-lg);
-  margin-bottom: 24px;
-  border: 1px solid var(--mes-border-light);
-  border-left: 4px solid var(--mes-primary);
-  box-shadow: var(--mes-shadow-card);
-  display: flex;
-  flex-direction: column;
-  align-items: center; /* 内部元素居中 */
-  gap: 12px;
-  width: min(100%, 980px);
-  box-sizing: border-box;
-  margin-left: auto;
-  margin-right: auto; /* 整个面板整体居中 */
+.wb-step:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 
-.input-row {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  flex-wrap: wrap;
+.wb-step.is-active {
+  color: #ffffff;
+  background: linear-gradient(135deg, var(--mes-primary-light), var(--mes-primary-dark));
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.28);
 }
 
-.input-group {
-  display: flex;
-  align-items: center;
-  border: 1px solid #dcdfe6;
-  border-radius: 4px;
-  overflow: hidden;
-  background: #fff;
-  height: 36px; /* 降低整体高度，更秀气 */
+.wb-step.is-done {
+  color: #15803d;
+  background: #ecfdf5;
 }
 
-.prefix {
-  padding: 0 12px;
-  color: #606266;
-  font-size: 13px;
-  background-color: #f5f7fa;
-  border-right: 1px solid #dcdfe6;
-  line-height: 36px;
-  white-space: nowrap; /* 防止文字换行 */
+.wb-step-num {
+  font-size: 11px;
+  font-weight: 700;
+  opacity: 0.85;
 }
 
-.binary-input :deep(.el-input__wrapper) {
-  box-shadow: none !important;
-  width: 70px; /* 缩窄输入框，只需放4位数字 */
-  padding: 0;
-}
-
-/* 让二进制数字居中并使用等宽字体，更像极客面板 */
-.binary-input :deep(.el-input__inner) {
+.wb-step-count {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 18px;
   text-align: center;
-  font-family: monospace;
-  font-size: 15px;
-  letter-spacing: 1px;
+  background: rgba(255, 255, 255, 0.22);
 }
 
-.lock-btn {
-  height: 36px;
-  padding: 0 20px;
+.wb-step.is-done .wb-step-count {
+  background: #16a34a;
+  color: #ffffff;
 }
 
-.hint-text {
-  font-size: 13px;
-  color: #909399;
-}
-
-.hint-text .highlight {
-  color: var(--mes-primary);
-  font-weight: bold;
-  font-size: 14px;
-}
-
-/* 模块页视觉层级：把坐标选择作为唯一主任务，下一步动作单独突出。 */
-.module-management {
-  background:
-    radial-gradient(circle at 88% 8%, rgba(37, 99, 235, 0.08), transparent 28%),
-    var(--mes-bg);
-}
-
-.module-command-card,
-.matrix-section,
-.session-banner {
-  width: min(100%, 1040px);
-  margin: 0 auto;
+.wb-step-line {
+  width: 18px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--mes-border);
 }
 
 .session-banner {
-  margin-bottom: 18px;
-  border: 1px solid rgba(37, 99, 235, 0.25);
+  margin-bottom: 16px;
   border-left: 4px solid var(--mes-primary);
-  border-radius: 14px;
-  background: #f5f9ff;
 }
 
 .session-banner-body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 18px;
+  gap: 16px;
   flex-wrap: wrap;
 }
 
 .session-banner-text {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  min-width: 0;
-}
-
-.session-banner-text strong {
-  color: var(--mes-text-title);
-  font-size: 16px;
+  gap: 4px;
 }
 
 .session-banner-meta {
+  font-size: 12.5px;
   color: var(--mes-text-sub);
-  font-size: 12px;
 }
 
 .session-banner-actions {
   display: flex;
-  gap: 10px;
-  flex-shrink: 0;
-}
-
-.module-command-card {
-  padding: 24px 28px 20px;
-  border: 1px solid rgba(148, 163, 184, 0.24);
-  border-left: 4px solid var(--mes-primary);
-  border-radius: 18px;
-  background: rgba(255, 255, 255, 0.96);
-  box-shadow: 0 18px 45px rgba(15, 23, 42, 0.08);
-}
-
-.command-card-topline,
-.matrix-section-heading,
-.module-target-line {
-  display: flex;
-  align-items: center;
-}
-
-.command-card-topline,
-.matrix-section-heading {
-  justify-content: space-between;
-  gap: 16px;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .step-kicker {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.9px;
   color: var(--mes-primary);
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.14em;
+  margin-bottom: 2px;
 }
 
-.module-registration {
-  padding: 5px 10px;
-  border: 1px solid #fed7aa;
-  border-radius: 999px;
-  color: #b45309;
-  background: #fff7ed;
-  font-size: 12px;
+.panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 
-.module-registration.ready {
-  border-color: #bbf7d0;
-  color: #15803d;
-  background: #f0fdf4;
-}
-
-.command-card-title {
-  margin-top: 16px;
+.panel-header h3 {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 700;
   color: var(--mes-text-title);
-  font-size: 23px;
-  font-weight: 750;
-  letter-spacing: -0.02em;
 }
 
-.command-card-subtitle {
-  margin-top: 6px;
-  color: var(--mes-text-sub);
-  font-size: 13px;
-}
-
-.module-target-line {
-  gap: 9px;
-  margin-top: 15px;
-  color: var(--mes-text-sub);
-  font-size: 13px;
-}
-
-.module-target-line strong {
-  color: var(--mes-primary-dark);
-  font-size: 15px;
-}
-
-.matrix-section {
-  margin-top: 24px;
-  padding: 22px 24px 24px;
-  border: 1px solid rgba(148, 163, 184, 0.2);
-  border-radius: 18px;
-  background: rgba(255, 255, 255, 0.86);
-  box-shadow: var(--mes-shadow-card);
-}
-
-.matrix-section-heading {
-  margin-bottom: 15px;
-}
-
-.matrix-section-heading h3 {
-  margin: 5px 0 0;
-  color: var(--mes-text-title);
-  font-size: 17px;
-}
-
-.matrix-help {
-  color: var(--mes-text-faint);
+.title-seg {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 6px;
   font-size: 12px;
+  background: #eff6ff;
+  color: var(--mes-primary);
+  border: 1px solid #bfdbfe;
 }
 
-.matrix-section .matrix-container {
-  width: 100%;
+/* Step 1 三栏布局 */
+.step1-grid {
+  display: grid;
+  grid-template-columns: minmax(300px, 340px) minmax(0, 1fr) minmax(260px, 300px);
+  gap: 16px;
+  align-items: start;
 }
 
-.matrix-section .matrix {
-  width: 100%;
-  padding: 12px;
+.coord-inputs {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f8fafc;
   border: 1px solid var(--mes-border-light);
-  border-radius: 14px;
-  box-shadow: none;
+}
+
+.coord-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--mes-text-sub);
+}
+
+.coord-field .el-input-number {
+  width: 72px;
+}
+
+.coord-summary {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.coord-id {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--mes-text-title);
+}
+
+.matrix-board {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.matrix-row {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.matrix-cell {
+  position: relative;
+  height: 36px;
+  border-radius: 7px;
+  border: 1px solid var(--mes-border-light);
+  background: #f8fafc;
+  color: var(--mes-text-faint);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s ease;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  font-family: inherit;
+}
+
+.matrix-cell:hover {
+  border-color: var(--mes-primary-light);
+  color: var(--mes-primary);
+}
+
+.matrix-cell.registered {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: var(--mes-primary-dark);
+}
+
+.matrix-cell.hasBound {
+  background: #ecfdf5;
+  border-color: #86efac;
+  color: #15803d;
+}
+
+.matrix-cell.selected {
+  background: linear-gradient(135deg, var(--mes-primary-light), var(--mes-primary-dark));
+  border-color: var(--mes-primary-dark);
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.35);
+}
+
+.cell-seg-tag {
+  font-size: 9px;
+  line-height: 1;
+  opacity: 0.78;
+}
+
+.cell-bound-dot {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: #16a34a;
+  color: #ffffff;
+  font-size: 10px;
+  line-height: 15px;
+  text-align: center;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+}
+
+.matrix-legend {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 12px;
+  font-size: 11.5px;
+  color: var(--mes-text-sub);
+}
+
+.matrix-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.legend-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+.legend-dot.is-selected { background: var(--mes-primary); }
+.legend-dot.is-bound { background: #16a34a; }
+.legend-dot.is-registered { background: #bfdbfe; }
+
+/* 中栏逐台绑定 */
+.bind-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.power-on-callout {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #92400e;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.callout-badge {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #f59e0b;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.arm-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 12px;
+}
+
+.arm-slot-card {
+  text-align: left;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1.5px solid var(--mes-border);
+  background: #ffffff;
+  cursor: pointer;
+  transition: all 0.18s ease;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-family: inherit;
+}
+
+.arm-slot-card:hover:not(:disabled) {
+  border-color: var(--mes-primary-light);
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.08);
+}
+
+.arm-slot-card.is-bound {
+  background: #f0fdf4;
+  border-color: #86efac;
+}
+
+.arm-slot-card.is-selected {
+  border-color: var(--mes-primary);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+}
+
+.arm-slot-card.is-binding {
+  border-color: #f59e0b;
+  background: #fffbeb;
+}
+
+.arm-slot-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.arm-slot-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--mes-text-title);
+}
+
+.arm-slot-meta {
+  display: flex;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--mes-text-sub);
+}
+
+.arm-slot-desc {
+  font-size: 11.5px;
+  color: var(--mes-text-faint);
+}
+
+.bind-action-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid var(--mes-border);
+}
+
+.bind-target-info {
+  font-size: 13px;
+  color: var(--mes-text-main);
+}
+
+.rebind-hint {
+  color: var(--mes-text-sub);
+  font-size: 12px;
+}
+
+/* 右栏已绑定清单 */
+.roster-empty {
+  text-align: center;
+  padding: 10px 0;
+}
+
+.roster-empty-hint {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--mes-text-sub);
+  line-height: 1.5;
+}
+
+.roster-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 360px;
+  overflow: auto;
+}
+
+.roster-module-card {
+  padding: 12px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid var(--mes-border);
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.roster-module-card:hover,
+.roster-module-card.active {
+  border-color: var(--mes-primary-light);
+  background: #eff6ff;
+}
+
+.roster-module-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-size: 13px;
+  color: var(--mes-text-title);
+}
+
+.roster-seg {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: #dbeafe;
+  color: var(--mes-primary-dark);
+}
+
+.roster-arm-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.roster-footer {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--mes-border-light);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.roster-stats {
+  font-size: 12.5px;
+  color: var(--mes-text-sub);
+}
+
+.next-step-btn,
+.reset-session-btn {
+  width: 100%;
+  margin-left: 0 !important;
+}
+
+/* Step 2 图纸下发 */
+.step2-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.step2-roster-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid var(--mes-border-light);
+  margin-bottom: 16px;
+}
+
+.strip-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--mes-text-sub);
+}
+
+.strip-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.strip-module-pill {
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid var(--mes-border);
+  font-size: 12.5px;
+  color: var(--mes-text-main);
+}
+
+.drawing-dispatch-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.drawing-select {
+  min-width: 300px;
+  flex: 1;
+}
+
+.pointcloud-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.pointcloud-view {
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--mes-border);
   background: #f8fafc;
 }
 
-.matrix-section .matrix-row {
-  display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
-  gap: 8px;
-  margin-bottom: 8px;
+.pointcloud-title {
+  padding: 8px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--mes-text-title);
+  border-bottom: 1px solid var(--mes-border-light);
 }
 
-.matrix-section .matrix-row:last-child {
-  margin-bottom: 0;
+.pointcloud-image {
+  display: block;
+  width: 100%;
+  height: auto;
 }
 
-.matrix-section .matrix-cell {
-  width: auto;
-  height: 52px;
-  border-color: #e2e8f0;
-  background: #fff;
-  font-size: 13px;
+.seg-mini {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  background: #eff6ff;
+  color: var(--mes-primary);
 }
 
-.matrix-section .matrix-cell.selected {
-  border-color: transparent;
-  background: linear-gradient(135deg, #3b82f6, #1d4ed8);
-  color: #fff;
-  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.32);
-}
-
-@media (max-width: 720px) {
-  .module-command-card,
-  .matrix-section {
-    padding-left: 16px;
-    padding-right: 16px;
+@media (max-width: 1200px) {
+  .step1-grid {
+    grid-template-columns: 1fr;
   }
 
-  .command-card-topline,
-  .matrix-section-heading {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-
-  .matrix-section .matrix {
-    overflow-x: auto;
-  }
-
-  .matrix-section .matrix-row {
-    min-width: 620px;
+  .pointcloud-grid {
+    grid-template-columns: 1fr;
   }
 }
 </style>

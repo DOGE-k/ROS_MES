@@ -5,6 +5,7 @@
         <h2 class="mes-page-title">用户管理</h2>
         <p class="mes-page-sub">账号创建、权限分配、锁定与批量导入导出</p>
       </div>
+      <el-button type="primary" @click="handleAddUser">新增用户</el-button>
     </div>
     <el-row :gutter="20" class="dashboard-row">
       <el-col :span="6">
