@@ -457,9 +457,9 @@ class CANBusBridge(Node):
             )
             return
 
-        # ---- 单轴相对增量命令：position[0] 使用度/mm，发送前换算为0.01单位 ----
+        # ---- 单轴相对增量命令：上游已将度/mm换算为总线0.01单位 ----
         if 1 <= axis <= self.axis_count:
-            value = int(round(float(msg.position[0]) * 100.0))
+            value = int(msg.position[0])
             if value == 0:
                 return
             # 去重签名含 header.stamp：仅抑制同一条指令的回声/重复投递（stamp 相同）。
@@ -849,7 +849,8 @@ class CANBusBridge(Node):
                     if len(data) >= 2:
                         self.get_logger().error("🚨 节点%d 看门狗告警 Src=%d Action=%d" % (node, data[0], data[1]))
                         self._archive_event(module_id, 0, self.EVT_WDG_WARN,
-                                            {"node": node, "src": data[0], "action": data[1]}, "下位机看门狗告警")
+                                            {"node": node, "src": data[0], "action": data[1]},
+                                            "下位机看门狗告警", node=node)
                 elif mnum == 2:                                  # 节点故障
                     if len(data) >= 4:
                         self.get_logger().error(
@@ -859,7 +860,7 @@ class CANBusBridge(Node):
                         self._archive_event(module_id, 0, self.EVT_NODE_FAULT,
                                             {"node": node, "err": data[0], "sev": data[1],
                                              "tec": data[2], "rec": data[3]},
-                                            "节点故障")
+                                            "节点故障", node=node)
                 elif mnum == 3:                                  # 启动握手
                     if len(data) >= 4:
                         self.get_logger().info(
@@ -869,7 +870,7 @@ class CANBusBridge(Node):
                         self._archive_event(module_id, 0, self.EVT_BOOT,
                                             {"node": node, "ver_major": data[0], "ver_minor": data[1],
                                              "ver_patch": data[3], "node_type": data[2]},
-                                            "节点上线握手")
+                                            "节点上线握手", node=node)
             elif direction == self.DIR_EVENT and mnum == 0:      # 吸盘失压（PRI=0 臂级）
                 if not (21 <= axis <= 25) or len(data) < 6:
                     self.get_logger().warning("⚠️ 失压帧AXIS/DLC无效（AXIS=%d DLC=%d），跳过" % (axis, len(data)))
@@ -886,7 +887,7 @@ class CANBusBridge(Node):
                 )
                 self._archive_event(module_id, pressure_id, self.EVT_VACUUM_LOSS,
                                     {"pressure_raw": pressure_raw, "loss_threshold": loss_th},
-                                    "吸盘失压")
+                                    "吸盘失压", node=node)
             return
 
         # ---------------- GRP=2 运动反馈 ----------------
@@ -959,7 +960,7 @@ class CANBusBridge(Node):
                     ack_msg=ack_msg, result=result, detail=detail))
                 self._archive_event(module_id, device_id, self.EVT_CMD_ACK,
                                     {"ack_msg": ack_msg, "result": result, "detail": detail},
-                                    "命令应答")
+                                    "命令应答", node=node)
                 if result != 0:
                     self.get_logger().warning(
                         "📝 轴%d 命令应答 result=%d %s（ack_msg=%d detail=%d）"
@@ -991,7 +992,7 @@ class CANBusBridge(Node):
                 self._archive_event(module_id, device_id, self.EVT_ARRIVE,
                                     {"angle": angle, "pos_error": pos_err,
                                      "status_bits": sb, "flags": fl},
-                                    "轴到位")
+                                    "轴到位", node=node)
             elif mnum == 1:                                      # 停止通知 DLC=2
                 if len(data) < 2:
                     self.get_logger().warning(
@@ -1009,7 +1010,7 @@ class CANBusBridge(Node):
                 )
                 self._archive_event(module_id, device_id, self.EVT_STOP,
                                     {"stop_reason": data[0], "output_level": data[1]},
-                                    "轴停止")
+                                    "轴停止", node=node)
             elif mnum == 2:                                      # 轴故障事件 DLC=6
                 if len(data) < 6:
                     self.get_logger().warning("⚠️ 轴故障帧长度不足（DLC=%d），跳过" % len(data))
@@ -1025,7 +1026,7 @@ class CANBusBridge(Node):
                 self._archive_event(module_id, device_id, self.EVT_AXIS_FAULT,
                                     {"fault_bits": fault_bits, "local_action": la,
                                      "detail": det, "duration_ms": dur},
-                                    "轴故障")
+                                    "轴故障", node=node)
             elif mnum == 3:                                      # 回零状态 DLC=6
                 if len(data) < 6:
                     self.get_logger().warning(
@@ -1042,7 +1043,7 @@ class CANBusBridge(Node):
                 self.get_logger().info("🏠 轴%d 回零 result=%d base_valid=%d angle=%d" % (axis, hr, bv, angle))
                 self._archive_event(module_id, device_id, self.EVT_HOME,
                                     {"home_result": hr, "base_valid": bv, "angle": angle},
-                                    "回零状态")
+                                    "回零状态", node=node)
             elif mnum == 4:                                      # 限位事件 DLC=2
                 if len(data) < 2:
                     self.get_logger().warning(
@@ -1056,7 +1057,7 @@ class CANBusBridge(Node):
                 self.get_logger().warning("⚠️ 轴%d 限位 type=%d" % (axis, data[0]))
                 self._archive_event(module_id, device_id, self.EVT_LIMIT,
                                     {"limit_type": data[0], "output_level": data[1]},
-                                    "限位触发")
+                                    "限位触发", node=node)
             return
 
         # ---------------- GRP=4 传感器（臂级 axis 21~25）----------------
@@ -1198,6 +1199,7 @@ class CANBusBridge(Node):
                 Create_time DATETIME NOT NULL,
                 Module_id INTEGER NOT NULL,
                 Device_id INTEGER NOT NULL,
+                Node INTEGER NOT NULL,
                 Event_type INTEGER NOT NULL,
                 Creator_id INTEGER NOT NULL DEFAULT 1,
                 Work_id INTEGER NOT NULL DEFAULT 1,
@@ -1205,7 +1207,7 @@ class CANBusBridge(Node):
                 Data TEXT NOT NULL,
                 Del_flag BOOL DEFAULT false,
                 Notes TEXT,
-                PRIMARY KEY (Create_time, Device_id, Event_type)
+                PRIMARY KEY (Create_time, Device_id, Node, Event_type, Module_id)
             );
             CREATE INDEX IF NOT EXISTS idx_event_time ON Can_event_log(Create_time);
             CREATE INDEX IF NOT EXISTS idx_event_device ON Can_event_log(Device_id, Event_type);
@@ -1255,21 +1257,21 @@ class CANBusBridge(Node):
             "gyro_x": m.gyro_x, "gyro_y": m.gyro_y, "gyro_z": m.gyro_z
         }, "IMU惯性数据"))
 
-    def _insert_event_log(self, module_id, device_id, event_type, payload, note):
+    def _insert_event_log(self, module_id, device_id, event_type, payload, note, node, create_time):
         """写入 Can_event_log：Is_read=1（上行），事件详情以 JSON 存入 Data 字段"""
-        # 微秒级时间戳：同一秒内同轴可能连发多种事件（如故障+停止），秒级会触发主键冲突
-        createtime = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
         data_json = json.dumps(payload, ensure_ascii=False)
         self.db_conn.execute(
             "INSERT INTO Can_event_log"
-            " (Create_time, Module_id, Device_id, Event_type, Creator_id, Work_id, Is_read, Data, Del_flag, Notes)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (createtime, module_id, device_id, event_type, 1, 1, 1, data_json, 0, note))
+            " (Create_time, Module_id, Device_id, Node, Event_type, Creator_id, Work_id, Is_read, Data, Del_flag, Notes)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (create_time, module_id, device_id, node, event_type, 1, 1, 1, data_json, 0, note))
         self.db_dirty = True
 
-    def _archive_event(self, module_id, device_id, event_type, payload, note):
+    def _archive_event(self, module_id, device_id, event_type, payload, note, node=0):
         """归档事件类上行数据到 Can_event_log；module_id 取 CAN 帧 SEG"""
-        self._enqueue_db('event', (module_id, device_id, event_type, payload, note))
+        # 在入队时记下收到事件的时间，避免后台队列延迟改变事件发生时间。
+        create_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
+        self._enqueue_db('event', (module_id, device_id, event_type, payload, note, node, create_time))
 
     def _enqueue_db(self, kind, args):
         try:
