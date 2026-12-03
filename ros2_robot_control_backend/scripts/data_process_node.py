@@ -11,6 +11,7 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.callback_groups import ReentrantCallbackGroup
 from concurrent.futures import ThreadPoolExecutor
 import json
+import traceback
 import numpy as np
 import open3d as o3d
 from std_msgs.msg import String
@@ -52,14 +53,14 @@ MODULE_ORIGIN_Y = None
 MODULE_ORIGIN_Z = None
 MODULE_SIZE_X = None
 MODULE_SIZE_Y = None
-ARM_MIN_HEIGHT = None
-ARM_SAFE_GAP = None
+ARM_TIP_HEIGHT_AT_ZERO = None   # 臂端零位高度（替代旧 ARM_MIN_HEIGHT）
+WORKPIECE_CLEARANCE = None      # 工件离杆端间隙（替代旧 ARM_SAFE_GAP）
 TOPIC_FRONTEND_INPUT = None
 TOPIC_MODULE_ARM_TASK = None
 
 # ===================== 数据库初始化 =====================
 def init_database():
-    """创建 Point_data 表（如果不存在）"""
+    """创建 Point_data 表（V2.0：自增主键 + Create_time/Creator_id），并做结构自检"""
     try:
         db_path = resolve_db_path()
         conn = sqlite3.connect(db_path)
@@ -68,8 +69,8 @@ def init_database():
         CREATE TABLE IF NOT EXISTS Point_data (
             Point_data_id INTEGER PRIMARY KEY AUTOINCREMENT,
             Create_time   DATETIME NOT NULL,
-            Creator_id    INTEGER NOT NULL,
-            Module_id     INTEGER,
+            Creator_id    INT NOT NULL,
+            Module_id     INT,
             Point         TEXT NOT NULL,
             Arms_address  TEXT NOT NULL,
             Del_flag      BOOL DEFAULT false,
@@ -83,6 +84,12 @@ def init_database():
             raise RuntimeError(
                 f"数据库表 Point_data 仍是旧结构，缺少列 {sorted(missing)}；请先执行 V2 迁移")
         conn.commit()
+        # V2 结构自检：库仍是旧结构时直接报错，避免运行期写入静默失败
+        cols = {row[1].lower() for row in conn.execute("PRAGMA table_info(Point_data)")}
+        missing = {'point_data_id', 'create_time', 'creator_id', 'point', 'arms_address'} - cols
+        if missing:
+            raise RuntimeError(
+                f"数据库表 Point_data 仍是旧结构，缺少列 {sorted(missing)}；请先执行 V2 迁移")
         conn.close()
     except Exception as e:
         raise
@@ -102,8 +109,7 @@ def save_modules_to_database(modules):
             point_json = json.dumps(module["points"])
             arms_json = json.dumps(module["arms"])
             cursor.execute('''
-            INSERT INTO Point_data
-            (Create_time, Creator_id, Module_id, Point, Arms_address, Del_flag, Notes)
+            INSERT INTO Point_data (Create_time, Creator_id, Module_id, Point, Arms_address, Del_flag, Notes)
             VALUES (?, ?, ?, ?, ?, ?, ?)
             ''', (current_time, DEFAULT_CREATER_ID, module["module_id"], point_json, arms_json, DEFAULT_DEL_FLAG, DEFAULT_NOTES))
             success_count += 1
@@ -132,15 +138,15 @@ def update_params_from_env():
     """强制从环境变量读取参数，缺失将抛出 KeyError"""
     global MODULE_ORIGIN_X, MODULE_ORIGIN_Y, MODULE_ORIGIN_Z
     global MODULE_SIZE_X, MODULE_SIZE_Y
-    global ARM_MIN_HEIGHT, ARM_SAFE_GAP
+    global ARM_TIP_HEIGHT_AT_ZERO, WORKPIECE_CLEARANCE
     global TOPIC_FRONTEND_INPUT, TOPIC_MODULE_ARM_TASK
     MODULE_ORIGIN_X = float(os.environ['MODULE_ORIGIN_X'])
     MODULE_ORIGIN_Y = float(os.environ['MODULE_ORIGIN_Y'])
     MODULE_ORIGIN_Z = float(os.environ['MODULE_ORIGIN_Z'])
     MODULE_SIZE_X = int(os.environ['MODULE_SIZE_X'])
     MODULE_SIZE_Y = int(os.environ['MODULE_SIZE_Y'])
-    ARM_MIN_HEIGHT = float(os.environ['ARM_MIN_HEIGHT'])
-    ARM_SAFE_GAP = float(os.environ['ARM_SAFE_GAP'])
+    ARM_TIP_HEIGHT_AT_ZERO = float(os.environ['ARM_TIP_HEIGHT_AT_ZERO'])
+    WORKPIECE_CLEARANCE = float(os.environ['WORKPIECE_CLEARANCE'])
     TOPIC_FRONTEND_INPUT = os.environ['ROS_TOPIC_FRONTEND_POINTCLOUD']
     TOPIC_MODULE_ARM_TASK = os.environ['ROS_TOPIC_MODULE_ARM_TASK']
 
@@ -183,7 +189,8 @@ def move_to_origin(points):
         points[:,1] += (target_cy - cy)
     else:
         points[:,1] += (MODULE_ORIGIN_Y - min_y)
-    target_z = MODULE_ORIGIN_Z + ARM_MIN_HEIGHT + ARM_SAFE_GAP
+    # 最低点落在「臂端零位 + 抬升量」：WORKPIECE_CLEARANCE=0 时工件直接坐在杆端上
+    target_z = MODULE_ORIGIN_Z + ARM_TIP_HEIGHT_AT_ZERO + WORKPIECE_CLEARANCE
     dz = target_z - min_z
     points[:,2] += dz
     return points
@@ -207,14 +214,15 @@ def split_into_modules(points):
             if len(seg) == 0:
                 continue
             arm_x = x0 + 5
-            arm_y1 = y0 + 5
-            arm_y2 = y0 + 15
-            arm_y3 = y0 + 25
             module_id = (i + 1) * 16 + (j + 1)
+            # 统一 ID：5 臂均分模块 Y 向尺寸，arm_id 用臂级统一 ID 21~25（臂号 = arm_id - 20），
+            # 与数据库 V2.0 Unit 表 Arm_id 硬件编号口径一致
+            arms = [{"arm_id": 21 + k, "base": [arm_x, y0 + MODULE_SIZE_Y * (k + 0.5) / 5.0, 0]}
+                    for k in range(5)]
             modules.append({
                 "module_id": module_id,
                 "points": seg.tolist(),
-                "arms": [[arm_x, arm_y1, 0], [arm_x, arm_y2, 0], [arm_x, arm_y3, 0]]
+                "arms": arms
             })
     return modules
 
@@ -268,7 +276,7 @@ class DataProcessNode(Node):
             fut = self.compute_pool.submit(self._pointcloud_work, payload)
             fut.add_done_callback(self._on_work_done)
         except Exception as e:
-            self.get_logger().error(f"订阅回调异常 {str(e)}", exc_info=True)
+            self.get_logger().error(f"订阅回调异常 {e}\n{traceback.format_exc()}")
 
     def _pointcloud_work(self, json_str):
         """【完整复用ROS1业务流水线，一行业务逻辑不改】"""
@@ -368,7 +376,7 @@ class DataProcessNode(Node):
             self.pub_module_task.publish(msg_out)
             self.get_logger().info(f"📤 已发送 {len(modules)} 个模块任务到calculation_node")
         except Exception as e:
-            self.get_logger().error(f"点云处理任务失败: {str(e)}", exc_info=True)
+            self.get_logger().error(f"点云处理任务失败: {e}\n{traceback.format_exc()}")
 
     def shutdown_hook(self):
         """优雅关闭计算线程池"""
