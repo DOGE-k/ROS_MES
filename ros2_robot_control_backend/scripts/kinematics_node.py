@@ -109,9 +109,9 @@ def solve_3dof(arm_base, target_p):
     j1 = j1_clipped
 
     # 摆动轴限位裁剪（°）
-    # 用 atan2(dxy, dz) 而不是 arcsin(dxy/r)：保留 dz 的符号，目标低于基座时
-    # J2 > 90°，会被判不可达。calculation 侧的 arcsin 口径更宽松，属于那边待修，
-    # 不要为了“对齐”把这里改成 arcsin。
+    # 用 atan2(dxy, dz)，保留 dz 的符号：目标低于基座时 J2 > 90°，会被判不可达。
+    # calculation 侧的 is_reachable / find_optimal_point 已统一改为此口径，两侧结论一致，
+    # 不要在任何一侧退回 arcsin(dxy/r)。
     ideal_j2 = np.pi/2 if abs(dz) < 1e-6 else np.arctan2(dxy, dz)
     j2_deg = np.degrees(ideal_j2)
     j2_clipped = float(np.clip(j2_deg, Config.SWING_MIN_ANGLE, Config.MAX_SWING_ANGLE))

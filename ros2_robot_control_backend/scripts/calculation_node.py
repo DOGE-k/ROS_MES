@@ -202,15 +202,17 @@ class FusionPointSelector:
     def is_reachable(self, arm_base, alpha):
         """按真实可达域判定：臂长落在伸缩行程内，且摆动角不超软限位。
 
-        旧的判定只有 r ∈ [1, 60]cm，与伸缩轴 ±20mm 的实际行程差 30 倍，
-        会把 22° 的摆动目标选出来，下游再裁到 15°，臂实际够不到还照常下发。
+        角度口径与 kinematics 的 solve_3dof 完全一致：atan2(dxy, dz)，保留 dz 的符号。
+        用 arcsin(dxy/r) 时结果恒在 0~90°，目标低于基座也会被判成小角度可达，
+        下游再按 >90° 判不可达，两侧结论打架；atan2 在 dz<0 时给出 >90°，两边同口径。
         """
         d = np.asarray(alpha) - np.asarray(arm_base)
         r = float(np.linalg.norm(d))
         if r < 1e-6:
             return False
         dxy = float(np.linalg.norm(d[:2]))
-        phi = np.degrees(np.arcsin(np.clip(dxy / r, -1.0, 1.0)))
+        dz = float(d[2])
+        phi = float(np.degrees(np.arctan2(dxy, dz)))
         return (Config.ARM_MIN_EXTEND <= r <= Config.ARM_MAX_EXTEND) and (phi <= Config.MAX_SWING_ANGLE)
 
     def find_optimal_point(self, base, points):
@@ -219,8 +221,8 @@ class FusionPointSelector:
         local = points - base
         r = np.linalg.norm(local, axis=1)
         dxy = np.linalg.norm(local[:, :2], axis=1)
-        r_safe = np.where(r < 1e-6, 1e-6, r)
-        phi = np.arcsin(np.clip(dxy / r_safe, -1, 1))
+        # 与 is_reachable / kinematics 同口径：atan2(dxy, dz)，低于基座的点得到 >90°
+        phi = np.arctan2(dxy, local[:, 2])
         # 硬约束：臂长在伸缩行程内 + 摆动角在软限位内（phi 只做惩罚会选出够不到的点）
         valid_mask = (r >= Config.ARM_MIN_EXTEND) & (r <= Config.ARM_MAX_EXTEND) & \
                      (phi <= np.radians(Config.MAX_SWING_ANGLE))
