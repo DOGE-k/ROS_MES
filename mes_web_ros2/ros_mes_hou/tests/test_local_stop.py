@@ -161,7 +161,7 @@ class LocalStopTest(unittest.TestCase):
         manager = BatchManager(sessions=self.Session)
         with self.Session() as db:
             db.add(models.FineTuningBatch(
-                id="batch-1", request_id="request-1", target_key="0:1", module_id=17, unit_id=32, seg=0,
+                id="batch-1", request_id="request-1", target_key="0:1", module_id=17, unit_id=32,
                 creator_id=1, status="executing", message="running",
                 request_json=json.dumps({"_execution": {"mode": "real", "safety_mode": "real"}}),
                 progress_json=json.dumps([{"parameter_name": "rotation", "device_id": 1, "position": 2, "status": "sent_unconfirmed"}]),
@@ -179,7 +179,7 @@ class LocalStopTest(unittest.TestCase):
         manager = BatchManager(sessions=self.Session)
         with self.Session() as db:
             db.add(models.FineTuningBatch(
-                id="batch-2", request_id="request-2", target_key="0:1", module_id=17, unit_id=32, seg=0,
+                id="batch-2", request_id="request-2", target_key="0:1", module_id=17, unit_id=32,
                 creator_id=1, status="executing", message="running",
                 request_json=json.dumps({"_execution": {"mode": "real", "safety_mode": "real"}}),
                 progress_json=json.dumps([{"parameter_name": "rotation", "device_id": 1, "position": 2, "status": "pending"}]),
@@ -274,7 +274,7 @@ class LocalStopTest(unittest.TestCase):
         manager = BatchManager(sessions=self.Session)
         with self.Session() as db:
             db.add(models.FineTuningBatch(
-                id="batch-arm", request_id="request-arm", target_key="0:1", module_id=17, unit_id=32, seg=0,
+                id="batch-arm", request_id="request-arm", target_key="0:1", module_id=17, unit_id=32,
                 creator_id=1, status="executing", message="running",
                 request_json=json.dumps({"_execution": {"mode": "real", "safety_mode": "real"}}),
                 progress_json=json.dumps([{"parameter_name": "rotation", "device_id": 1, "position": 2, "status": "pending"}]),

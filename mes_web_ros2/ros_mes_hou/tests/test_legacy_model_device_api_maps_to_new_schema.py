@@ -42,7 +42,7 @@ class LegacyModelDeviceApiMapsToNewSchemaTest(unittest.TestCase):
         self.db.commit()
 
         created = device_api.create_device(
-            device_schemas.DeviceCreate(Model_ID=1, DeviceAddress=17, Devicedescript="module one"),
+            device_schemas.DeviceCreate(Module_id=0, Model_ID=1, DeviceAddress=17, Devicedescript="module one"),
             self.db,
         )
 

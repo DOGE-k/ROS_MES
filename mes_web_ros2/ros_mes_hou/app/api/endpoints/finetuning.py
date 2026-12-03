@@ -83,6 +83,11 @@ def save_config(
     if config.drawing_source == "builtin_mock" and connection["drawing_mode"] != "mock":
         raise HTTPException(422, "内置模拟图纸不能作为真实图纸保存")
 
+    try:
+        crud.resolve_config_targets(db, config)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
     ros_zero = None
     if config.calibrated:
         try:
@@ -103,8 +108,8 @@ def save_config(
     data = {
         "id": db_config.id,
         "module_id": db_config.module_id,
-        "unit_id": db_config.unit_id,
-        "sensor_id": db_config.sensor_id,
+        "unit_id": config.unit_id,
+        "sensor_id": int(config.sensor_id),
         "config": crud.parse_config(db_config),
         "creater_id": db_config.creater_id,
         "create_time": str(db_config.create_time),

@@ -93,8 +93,8 @@ def build_fine_tuning_publish_payload(
     # V2.1 三轴布局：微调轴 device_id 必须落在 1~15 轴号空间
     if not (1 <= device_id <= 15):
         raise RosbridgeError(f"微调 device_id={device_id} 非法（V2.1 三轴布局允许轴号 1~15）")
-    if module_id <= 0:
-        raise RosbridgeError(f"微调 module_id={module_id} 非法（必须由前端下发正整数模块号）")
+    if (profile.name == "ros2" and not 0 <= module_id <= 14) or (profile.name != "ros2" and module_id <= 0):
+        raise RosbridgeError(f"微调 module_id={module_id} 非法（ROS2 为 CAN SEG 0~14，ROS1 为正整数模块号）")
 
     # 伸缩轴单位契约（2026-10-25 ROS 端 3ed42f3 定稿）：话题边界两向均为 mm
     # （CAN 层的 0.01mm 由 ROS 节点内部换算），旋转/摆动为度——后端全部原样透传。
@@ -148,8 +148,8 @@ def build_module_confirm_publish_payload(
         raise RosbridgeError(
             f"模块确认参数非法：module_id={module_id!r}, seg={seg!r}, arm={arm!r}"
         ) from exc
-    if module_id <= 0:
-        raise RosbridgeError(f"模块确认 module_id={module_id} 非法（必须为正整数）")
+    if (profile.name == "ros2" and not 0 <= module_id <= 14) or (profile.name != "ros2" and module_id <= 0):
+        raise RosbridgeError(f"模块确认 module_id={module_id} 非法（ROS2 为 CAN SEG 0~14，ROS1 为正整数）")
     if not (0 <= seg <= 14):
         raise RosbridgeError(f"模块确认 seg={seg} 非法（允许范围 0~14）")
     if not (1 <= arm <= 5):
@@ -167,7 +167,15 @@ def build_module_confirm_publish_payload(
 
 
 def resolve_module_seg(module_id: int) -> int:
-    """从后端显式配置中取得业务模块对应的 ROS SEG。"""
+    """ROS2 的模块号即 SEG；ROS1 兼容模式仍读显式映射。"""
+    if get_active_profile().name == "ros2":
+        try:
+            seg = int(module_id)
+        except (TypeError, ValueError) as exc:
+            raise RosbridgeError(f"V2 Module_id={module_id!r} 不是合法 SEG") from exc
+        if not 0 <= seg <= 14:
+            raise RosbridgeError(f"V2 Module_id={seg} 超出 CAN SEG 范围 0~14")
+        return seg
     try:
         module_id = int(module_id)
         mapping = json.loads(settings.ROS_MODULE_SEG_MAP or "{}")
@@ -195,7 +203,9 @@ def resolve_arm_from_unit_id(unit_id: int) -> int:
         unit_id = int(unit_id)
     except (TypeError, ValueError) as exc:
         raise RosbridgeError(f"机械臂 unit_id 非法：{unit_id!r}") from exc
-    # 调试数据允许直接使用 1~5；正式种子数据使用 32 的倍数。
+    # V2 Arm_id 为 21~25；旧调用仍可使用 1~5 或 32 的倍数。
+    if 21 <= unit_id <= 25:
+        return unit_id - 20
     if 1 <= unit_id <= 5:
         return unit_id
     if unit_id > 0 and unit_id % 32 == 0:
@@ -216,8 +226,8 @@ def build_axis_zero_publish_payload(
     profile = profile or get_active_profile()
     arm = resolve_arm_from_unit_id(unit_id)
     module_id = int(module_id)
-    if module_id <= 0:
-        raise RosbridgeError(f"校零 module_id={module_id} 非法（必须由前端下发正整数模块号）")
+    if (profile.name == "ros2" and not 0 <= module_id <= 14) or (profile.name != "ros2" and module_id <= 0):
+        raise RosbridgeError(f"校零 module_id={module_id} 非法（ROS2 为 CAN SEG 0~14，ROS1 为正整数模块号）")
     return {
         "topic": profile.topics["axis_zero"],
         "message_type": profile.message_type("IntCmd"),

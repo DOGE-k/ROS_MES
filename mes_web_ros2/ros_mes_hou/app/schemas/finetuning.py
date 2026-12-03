@@ -34,7 +34,7 @@ class FineTuningResponse(BaseModel):
     id: int
     module_id: int
     unit_id: int
-    module_address: Optional[int] = None
+    module_address: Optional[str] = None
     module_descript: Optional[str] = None
     parameter_name: str
     old_value: Optional[float] = None
@@ -70,7 +70,7 @@ class BatchAdjustment(BaseModel):
 
 class FineTuningBatchCreate(BaseModel):
     request_id: str = Field(min_length=8, max_length=80, pattern=r"^[a-zA-Z0-9_-]+$")
-    module_id: int = Field(gt=0)
+    module_id: int = Field(ge=0)
     unit_id: int = Field(gt=0)
     connection_revision: Optional[int] = Field(default=None, ge=0)
     adjustments: List[BatchAdjustment] = Field(min_length=1, max_length=3)

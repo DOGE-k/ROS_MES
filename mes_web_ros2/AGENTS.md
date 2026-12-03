@@ -52,14 +52,11 @@
 
 ## 数据库结构变更
 
-本目录的 `models.py` **目前仍是 V1 结构**（从 `../mes_web/` 复制而来），与 V2 设计 CSV 不一致。
+本目录的 `models.py` 已按用户提供的《数据库设计V2.0（统一ID命名版）》Excel 对齐，共 23 张表、230 个字段。旧 Python 属性以 synonym 兼容，数据库仅使用 V2 列名。
 
 > **硬约束：凡涉及新增数据库表/字段、修改表结构或给接口/持久化 JSON 新增字段，动手前必须先列出字段名、类型、空值/默认值、用途及影响范围交给用户审核，待用户明确通过后再改代码，并提醒同步飞书数据库设计文档。**
 
-在 `models_v2.py` 落地前：
-
-- **不要把 `DATABASE_URL` 指向 `ros_database_v2.db` 后直接依赖 `ensure_schema()`**。它会把 V2 库对齐成 V1 结构，破坏 ROS 方设计的表。
-- 改字段仍按 V1 规则走（见下），但 V2 专用字段要等 `models_v2.py`。
+V2 专用拒绝启动护栏已移除，未知列保护与事务回滚仍保留。`ensure_schema()` 不负责重命名、主外键语义迁移或历史数据搬迁；已有 V1 库须先备份，再通过专用迁移方案处理，不能靠重启完成 V1→V2。
 
 改字段只需改 `ros_mes_hou/app/db/models.py`，**不用改任何建表脚本**。后端启动顺序为 `create_all()` → `ensure_schema()`：前者建缺失的表，后者把已存在的表对齐到 `models.py`。
 
@@ -80,7 +77,7 @@ cd mes_web_ros2/ros_mes_hou && python tools/check_schema_drift.py
 | 改默认值 | 不同步已有列 | 需要时人工 `ALTER` |
 | 删列 | 拒绝重建，库中保留 | 确认可丢弃后调 `ensure_schema(allow_drop_columns=True)` |
 | 改主键/外键 | 不校验；仅整表重建时按 ORM 重写 | 人工评估 |
-| 全新部署的种子数据 | `create_all` 不插数据 | 首次部署仍需跑 `../sqlite_create.py` |
+| 全新部署的种子数据 | `create_all` 不插数据 | V2 种子方案须单独核对；根 `sqlite_create.py` 未随本次修改，不自动运行 |
 
 安全边界（有意为之，不要绕过）：库中存在 ORM 未定义的列时 `ensure_schema()` **报错回滚**，不静默删数据；`NOT NULL` 列已有 NULL 行时**跳过该表**并告警。重建在显式 `BEGIN`/`ROLLBACK` 中进行——pysqlite 默认隔离级别会隐式提交 DDL，`engine.begin()` 挡不住。
 

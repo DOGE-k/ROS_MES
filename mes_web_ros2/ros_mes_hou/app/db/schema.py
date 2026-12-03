@@ -298,64 +298,6 @@ def format_report(report):
     return "\n".join(lines)
 
 
-def _v2_schema_guard(bind, existing):
-    """ROS2 线专用护栏：库是 ROS 方设计的 V2 结构时，拒绝按 models.py（V1）对齐。
-
-    为什么需要：
-        本目录的 models.py 目前仍是 V1 结构（从 ROS1 线复制而来）。而 V2 数据库
-        由 ROS 方按《数据库设计V2.0（统一ID命名版）》设计，表名/列名/主键语义都
-        与 V1 不同（例如 Drawings_version vs DrawingsVersion、Creator_id vs
-        creater_id、Unit_id 从业务号变自增主键）。
-        ensure_schema() 是"把已存在的表对齐到 models.py"的工具，指向 V2 库时
-        会试图把 V2 结构改写成 V1，破坏 ROS 方设计的表。
-
-    判定依据（任一命中即认为是 V2 库）：
-        - 存在 V2 特有的下划线表名（Drawings_version / Tasks_tracing / Sensor_logs）
-        - 任一表存在 V2 特有的列（Creator_id / User_name / Arm_id / Is_lock）
-
-    放行方式：确认要按 models.py 对齐时，设环境变量
-        SCHEMA_ALIGN_V2=1
-    """
-    import os
-
-    if os.getenv("SCHEMA_ALIGN_V2", "").strip() in ("1", "true", "True", "yes"):
-        return
-
-    v2_only_tables = {"Drawings_version", "Tasks_tracing", "Sensor_logs"}
-    hit_tables = v2_only_tables & set(existing)
-
-    v2_only_columns = {"Creator_id", "User_name", "Arm_id", "Is_lock", "Drawing_name"}
-    hit_columns = []
-    if not hit_tables:
-        inspector = inspect(bind)
-        for tname in existing:
-            try:
-                cols = {c["name"] for c in inspector.get_columns(tname)}
-            except Exception:
-                continue
-            found = v2_only_columns & cols
-            if found:
-                hit_columns.append((tname, sorted(found)))
-
-    if not hit_tables and not hit_columns:
-        return
-
-    evidence = []
-    if hit_tables:
-        evidence.append("V2 表名: " + ", ".join(sorted(hit_tables)))
-    for tname, cols in hit_columns[:3]:
-        evidence.append(f"V2 列: {tname}.{', '.join(cols)}")
-
-    raise RuntimeError(
-        "检测到 V2 数据库结构，拒绝按 models.py（V1 结构）自动对齐。\n"
-        "本目录 models.py 仍是 V1；V2 库由 ROS 方设计，表名/列名/主键语义均不同。\n"
-        "证据: " + "；".join(evidence) + "\n"
-        "处理方式：\n"
-        "  1) V2 线未定稿前，把 DATABASE_URL 指回独立库或换用 models_v2.py；\n"
-        "  2) 确实要按当前 models.py 覆盖对齐，设 SCHEMA_ALIGN_V2=1 后重启。"
-    )
-
-
 def ensure_schema(bind=None, dry_run=False, allow_drop_columns=False):
     """把已存在的表对齐到 models.py。幂等，可重复调用。
 
@@ -369,9 +311,6 @@ def ensure_schema(bind=None, dry_run=False, allow_drop_columns=False):
 
     inspector = inspect(bind)
     existing = set(inspector.get_table_names())
-
-    # ROS2 线护栏：库是 V2 结构时不要按 V1 models.py 改写
-    _v2_schema_guard(bind, existing)
 
     plans = []
     for table in _all_tables():

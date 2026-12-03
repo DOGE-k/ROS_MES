@@ -101,7 +101,9 @@ def snapshot(row):
                 message = message.replace(old_warning, step["warning"])
     return {
         "id": row.id, "request_id": row.request_id, "module_id": row.module_id,
-        "unit_id": row.unit_id, "seg": row.seg, "status": row.status,
+        "unit_id": row.unit_id, "seg": (int(row.target_key.removeprefix("mock:").split(":")[0])
+                                        if row.target_key else resolve_module_seg(row.module_id)),
+        "status": row.status,
         "message": ("【后端模拟】" if simulated else "") + message, "steps": steps,
         "target_locked": row.target_key is not None,
         "simulated": simulated, "execution_mode": context.get("mode", "real"),
@@ -280,7 +282,7 @@ class BatchManager:
                       "status": "pending"} for item in json.loads(canonical)["adjustments"]]
             row = models.FineTuningBatch(
                 id=str(uuid.uuid4()), request_id=request.request_id, target_key=("mock:" if mode == "mock" else "") + f"{seg}:{arm}",
-                module_id=request.module_id, unit_id=request.unit_id, seg=seg, creator_id=creator_id,
+                module_id=request.module_id, unit_id=request.unit_id, creator_id=creator_id,
                 request_json=json.dumps({**json.loads(canonical), "_execution": {
                     "mode": mode, "safety_mode": safety_mode, "url": getattr(client, "url", None),
                     "revision": getattr(client, "connection_revision", None),

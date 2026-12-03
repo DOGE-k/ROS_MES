@@ -34,7 +34,7 @@
 | ⬜ | 2026-12-01 | 机械臂运动期防后端事件循环阻塞（SQLite WAL + 批次异步落库与检查节流）+ 前端超时提示区分与去重 | `mes_web/ros_mes_hou/app/db/database.py`、`app/ros/finetuning_batch.py`；`mes_web/ros_mes_front/src/utils/request.ts` | ROS1 提交 `f1d2367`；与 ROS 版本无关，可直接移植：① 文件型 SQLite 连接启用 `WAL / synchronous=NORMAL / busy_timeout=30000`；② `BatchManager._execute()` 全部 DB 读写改为 `asyncio.to_thread` 且 `_check()` 结合 `_state_epoch` 按 `0.25s` 节流；③ `request.ts` 区分请求超时与服务未启动并对 3s 内同类错误去重防刷屏 |
 | ⬜ | 2026-12-01 | 后端业务日志完整度增强：取消请求路径截断 + 补齐绑定/会话/图纸/校零/批次拦截日志 | `mes_web/ros_mes_hou/app/core/logging_setup.py`、`request_log.py`、`app/api/deps.py`、`endpoints/module.py`、`control.py`、`coordination.py`、`finetuning.py`、`app/ros/control_session.py`、`finetuning_batch.py`、`tests/test_logging_completeness.py` | ROS1 提交 `f1d2367`；与 ROS 版本无关，可直接移植：① `RouterFormatter` 取消 34 字符截断以完整打印 UUID 与 query；② 中间件补充操作员 `ContextVar`（不打 Token）；③ 逐台绑定、会话创建/续接/结束/失效、作业级图纸下发、保存/校零及批次拦截补齐结构化 `INFO/WARNING` 日志，同时保持高频轮询默认 `DEBUG` 降噪 |
 | ⬜ | 2026-12-01 | 伸缩轴自适应看门狗总上限调整为 3 分钟（120s → 180s） | `mes_web/ros_mes_hou/app/ros/finetuning_batch.py`、`tests/test_finetuning_batch.py` | 工作区未提交（随本次提交入库）；`DEFAULT_MOTION_LIMITS["telescopic"].max_timeout = 180.0`，移植看门狗时直接按 180s 落库 |
-| ⬜ | 2026-11-30 | **【大一练手待办】ROS2 数据库模型 V2.0 改造（含对齐 ROS1 新功能字段）** | 参考 `mes_web/ros_mes_hou/app/db/models.py` 与本目录 [ROS2 数据库设计评审](ROS2_数据库设计评审.md) | **代码暂未动**；等飞书《数据库设计 V2.0（统一 ID 命名版）》按评审修正定稿后：① 按 V2.0 下划线规范重写 `mes_web_ros2/ros_mes_hou/app/db/models.py`；② 补齐 5 张 MES 专用表并同步 ROS1 新功能字段（含 `Control_sessions.Bindings_json`、`Control_stop_holds.Scope` 支持 `module/arm/axis`、`Control_safety` 双行真机/模拟隔离、`Fine_tuning` 20 列、`Fine_tuning_batches` 进度 JSON）；③ 适配 `resolve_arm_from_unit_id()`、`resolve_module_seg()` 与 `Tasks.Status` 五态；④ 重跑 `dump_schema_md.py --write` 及全量单测 |
+| 🟨 | 2026-12-03 | **ROS2 数据库模型 V2.0 改造（模型已对齐，网页流程待跟进）** | `ros_mes_hou/app/db/models.py`、`schema.py`、相关调用与测试 | 按用户提供 Excel 落地23表230字段，移除V2护栏；配置外键改存行主键，ROS2模块号直接作为SEG，臂号支持21~25；数据库文档已生成。任务五态仅对齐列类型/默认值，网页及任务业务流程未改；跨模块绑定工作台等清单项仍待独立移植。历史V1数据未迁移。 |
 | ⬜ | 2026-11-30 | **【大一练手待办】编写 ROS2 专用自建库脚本（对应 ROS1 `sqlite_create.py`）** | 参考仓库根 `sqlite_create.py`（ROS1 版已于 2026-11-30 对齐 22 ORM 表 + `can_event_log`） | **代码暂未动**；新建 ROS2 专用建库脚本（如 `sqlite_create_v2.py` 指向 `ros_database_v2.db`，勿改动 ROS1 的 `sqlite_create.py`）：按 V2.0 定稿表结构建全量表（业务表 + 5 张 MES 专用表 + `Can_event_log`）、插入默认管理员与 V2.0 编号规则初始设备（`Module_id=0`、`Arm_id=21~25`、`Device_id` 1~15/31~35/36~40），并用隔离临时库跑 `tools/check_schema_drift.py` 验证零漂移 |
 
 **登记模板**（新行照这个格式追加，不要另创列）：
@@ -128,14 +128,14 @@ ROS1 提交号填在「二、已完成」对应的行里；若该功能已提交
 
 | 项目 | 状态 | 阻塞原因 |
 |---|---|---|
-| **V2 数据库模型** | ⚠️ | `models.py` 仍是 V1 结构；V2 设计 CSV 有 7 处硬错误待 ROS 方修正，见 [ROS2 数据库设计评审](ROS2_数据库设计评审.md) |
-| **编号语义适配** | ⚠️ | `resolve_arm_from_unit_id()` 目前只认 `1~5` 和 `32/64/96/128/160`；V2 用 `Arm_id=21~25`、`Unit_id` 变自增主键，需改函数体 |
-| **`resolve_module_seg()`** | ⚠️ | V1 读 `ROS_MODULE_SEG_MAP`（业务号→SEG）；V2 下 `Module_id` 本身就是 SEG，映射逻辑要改 |
-| **5 张 MES 专用表** | ⚠️ | `control_safety`、`control_sessions`、`control_stop_holds`、`fine_tuning_batches`、`ros_debug_settings` 在 V2 设计 CSV 中缺失，需确认是否补进 V2 库 |
-| **`Fine_tuning` 9 个字段** | ⚠️ | V2 CSV 只有 11 列，缺 `requested_delta`/`observed_position`/`observed_delta`/`deviation`/`position_error`/`outcome`/`outcome_by`/`outcome_at`/`module_address`，微调偏差分析会失效 |
-| **`Tasks_tracing.operate_type`** | ⚠️ | V2 只定义 `0启动/1暂停/2恢复`，缺 `3结束/4编辑/5调度入流水线/6删除` |
+| **V2 数据库模型** | ✅ | 已按用户提供 Excel 对齐23表230字段，见本线数据库表结构文档；源表第176行存在日志主键描述冲突，按172/181行明确键定义执行 |
+| **编号语义适配** | ✅ | ROS2设备目录使用21~25及V2轴/压力/陀螺编号；配置外键解析为行主键；保留ROS1协议兼容测试 |
+| **`resolve_module_seg()`** | ✅ | ROS2 下 Module_id 直接作为 SEG（0~14）；ROS1 协议兼容测试仍保留显式映射 |
+| **5 张 MES 专用表** | ✅ | 用户提供的定稿Excel已包含，全部纳入ORM，含Bindings_json及真机/模拟安全双行结构 |
+| **`Fine_tuning` 9 个字段** | ✅ | 用户提供Excel已包含，含Expected_value及完整实测/偏差/结论字段，已对齐 |
+| **`Tasks_tracing.operate_type`** | ✅ | 用户提供Excel已列出0~6操作码，模型字段类型及说明已对齐 |
 | **`Tasks.Status` 语义** | ⚠️ | V1 四态（0就绪/1运行中/2已暂停/3已结束）→ V2 五态（0待分配/1已分配/2进行中/3已完成/4已暂停），前端状态映射需重写 |
-| **V2 库防误对齐** | ⚠️ | `ensure_schema()` 会把库对齐到 `models.py`（V1 结构）。`models_v2.py` 落地前，`DATABASE_URL` 指向 `ros_database_v2.db` 有风险，需加 `SCHEMA_VERSION` 保护 |
+| **V2 库防误对齐** | ✅ | 模型已为V2，专用拒绝护栏已移除；未知列拒绝重建和事务回滚保留。V1历史库的数据迁移仍需独立方案 |
 | **ROS 侧 13 个节点** | ⚠️ | 属 ROS 团队范围。ROS1 有 18 个节点，ROS2 只有 8 个（launch 里仅 3 个）：`control_node`、`rotation_node`、`swing_node`、`telescopic_node`、`module_confirme_node`、`sensor_control_node`、`softstop_node`、`axis_status_aggregator`、`imu_average_calculator_node`、`web_data_node`、`zlg_bus`、`tuo_luo_yi`、`rosbridge_wrapper` |
 
 ---

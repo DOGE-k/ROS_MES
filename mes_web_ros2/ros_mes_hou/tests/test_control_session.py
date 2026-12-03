@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 from datetime import timedelta
 
 from sqlalchemy import create_engine
@@ -22,6 +23,9 @@ class ControlSessionTest(unittest.TestCase):
     """会话记录只做 MES 侧登记与失效判定，不发送任何指令。"""
 
     def setUp(self):
+        profile = patch.dict("os.environ", {"ROS_VERSION": "2"})
+        profile.start()
+        self.addCleanup(profile.stop)
         self.engine = create_engine(
             "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
         Base.metadata.create_all(bind=self.engine)
@@ -32,9 +36,10 @@ class ControlSessionTest(unittest.TestCase):
         self.engine.dispose()
 
     def _create(self, **overrides):
-        payload = dict(module_id=17, seg=3, unit_ids=[32, 64], device_id=3,
+        payload = dict(module_id=3, seg=3, unit_ids=[21, 22], device_id=3,
                        x=1, y=2, connection_revision=5)
         payload.update(overrides)
+        payload["module_id"] = payload["seg"]
         with self.Session() as db:
             return self.manager.create(db, **payload)
 
@@ -46,14 +51,14 @@ class ControlSessionTest(unittest.TestCase):
 
         self.assertEqual(state["reason"], None)
         self.assertEqual(state["session"]["id"], record["id"])
-        self.assertEqual(state["session"]["module_id"], 17)
+        self.assertEqual(state["session"]["module_id"], 3)
         self.assertEqual(state["session"]["seg"], 3)
-        self.assertEqual(state["session"]["unit_ids"], [32, 64])
+        self.assertEqual(state["session"]["unit_ids"], [21, 22])
         self.assertEqual(state["session"]["connection_revision"], 5)
 
     def test_new_handshake_supersedes_previous_session_on_same_seg(self):
         first = self._create()
-        second = self._create(unit_ids=[96], device_id=4)
+        second = self._create(unit_ids=[23], device_id=4)
 
         with self.Session() as db:
             stale = self.manager.resume(db, first["id"], ttl_seconds=1800, current_revision=5)
@@ -64,8 +69,8 @@ class ControlSessionTest(unittest.TestCase):
         self.assertTrue(fresh["valid"])
 
     def test_new_handshake_supersedes_previous_session_on_shared_unit(self):
-        first = self._create(seg=1, unit_ids=[32])
-        second = self._create(seg=9, unit_ids=[32])
+        first = self._create(seg=1, unit_ids=[21])
+        second = self._create(seg=9, unit_ids=[21])
 
         with self.Session() as db:
             stale = self.manager.resume(db, first["id"], ttl_seconds=1800, current_revision=5)
@@ -155,8 +160,8 @@ class ControlSessionTest(unittest.TestCase):
         self.assertEqual(state["reason"], REASON_MISSING)
 
     def test_invalidate_all_clears_every_active_session(self):
-        first = self._create(seg=1, unit_ids=[32])
-        second = self._create(seg=2, unit_ids=[64])
+        first = self._create(seg=1, unit_ids=[21])
+        second = self._create(seg=2, unit_ids=[22])
 
         with self.Session() as db:
             self.assertEqual(self.manager.invalidate_all(db, REASON_CONNECTION_CHANGED), 2)

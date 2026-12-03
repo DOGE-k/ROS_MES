@@ -30,53 +30,46 @@ OUT_MD = os.path.join(os.path.dirname(BACKEND), "docs", "ROS_MES_数据库表结
 TABLE_CN = {
     "Users": "用户表",
     "Drawings": "图纸表",
-    "DrawingsVersion": "图纸版本表",
+    "Drawings_version": "图纸版本表",
     "Tasks": "任务表",
-    "TasksTracing": "任务跟踪表",
-    "works": "工作表",
-    "workflows": "工作流表",
-    "work_flow_relations": "工作流关系表",
+    "Tasks_tracing": "任务跟踪表",
+    "Works": "工作表",
+    "Workflows": "工作流表",
+    "Work_flow_relations": "工作流关系表",
     "Type": "自适应工装型号表",
     "Module": "模块表",
     "Unit": "机械臂单元表",
-    "sensors": "传感器表",
-    "sensor_log": "传感器日志表",
-    "calculation": "计算解析数据日志表",
-    "point_data": "点云图解析数据表",
-    "fine_tuning": "微调记录表",
-    "fine_tuning_config": "微调配置表",
-    "fine_tuning_batches": "微调批次表",
-    "control_sessions": "模块握手会话表",
-    "control_stop_holds": "局部停记录表",
-    "control_safety": "全局安全状态表",
-    "ros_debug_settings": "ROS 调试设置表",
+    "Sensors": "传感器表",
+    "Sensor_logs": "传感器日志表",
+    "Calculation": "计算解析数据日志表",
+    "Point_data": "点云图解析数据表",
+    "Fine_tuning": "微调记录表",
+    "Fine_tuning_config": "微调配置表",
+    "Can_event_log": "can回传事件记录表",
+    "Fine_tuning_batches": "微调批次表",
+    "Control_sessions": "模块握手会话表 —— 含 ROS1 跨模块累加绑定扩展",
+    "Control_stop_holds": "分级局部停记录表",
+    "Control_safety": "全局安全状态表",
+    "Ros_debug_settings": "ROS 连接与调试设置表"
 }
 
-# ROS 侧归档表：后端只保留 ORM 定义，不做读写；语义由 ROS 侧定义。
 ROS_ARCHIVE = {
-    "sensor_log": "ROS 侧写入的传感器归档表，后端不消费。`sensor_id` 实际是 AXIS 设备号"
-                  "（1~15 轴 / 21~25 臂级），不是 `sensors.id` 行主键；"
-                  "`sqlite_create.py` 里声明的外键为遗留项，SQLite 未启用 FK 校验。",
-    "can_event_log": "ROS 侧写入的 CAN 事件归档表，后端不消费，`models.py` 中无 ORM 定义"
-                     "（由 `sqlite_create.py` 与 `hardware_node.py` 建表写入）。",
-    "calculation": "ROS 侧写入的计算解析日志，后端不消费。",
-    "point_data": "ROS 侧写入的点云解析结果，后端不消费。",
+    "Sensor_logs": "ROS 传感器归档，Sensor_id 引用 Sensors.Sensor_id 数据库主键。",
+    "Can_event_log": "ROS CAN 事件归档；现已纳入 ORM，使用五列联合主键。",
+    "Calculation": "ROS 计算解析归档；Calculation_id 自增，时间允许重复。",
+    "Point_data": "ROS 点云解析归档；Point_data_id 自增，时间允许重复。"
 }
 
-# 表级说明。新增表时在这里补，缺省为空。
 TABLE_NOTE = {
-    "fine_tuning": "字段语义（初始值/应到值/到位实测/偏差/结论）见接口字段文档 §2.4.4。"
-                   "`new_value` 允许为空：缺少初始值时无法算应到值。",
-    "Tasks": "`Status` 取值 \"0\"就绪 / \"1\"运行中 / \"2\"已暂停 / \"3\"已结束，"
-             "前端 `TaskManage.vue` 的 statusLabel() 只映射这四个值。",
-    "TasksTracing": "`operate_type`：0启动 / 1暂停 / 2唤醒 / 3结束 / 4编辑 / "
-                    "5调度入流水线 / 6删除。",
-    "Unit": "`Unit_ID` 为业务臂号 32/64/96/128/160（调试数据允许 1~5）；"
-            "21~25 是 AXIS 臂级设备号，不是本字段取值。",
-    "fine_tuning_batches": "幂等请求 + 逐轴进度 + 目标锁；完成后人工关闭时 `target_key` 置空。",
-    "control_safety": "固定单行。MES 急停/解除的发送状态与联锁代次，不是设备状态表。",
-    "ros_debug_settings": "固定单行。当前服务连接模式与地址，逐项自动保存；`revision` 递增通知前端刷新。",
-    "fine_tuning_config": "微调页面配置 JSON 快照。",
+    "Module": "Module_row_id 为数据库自增主键；Module_id 为显式指定且唯一的 CAN SEG（0~14），两者不可混用。",
+    "Unit": "Unit_id 为数据库主键；Arm_id 为硬件臂号 21~25；(Module_id, Arm_id) 唯一。",
+    "Sensors": "Sensor_id 为数据库主键；Device_id 为硬件编号；同一模块的 Device_id 唯一。",
+    "Tasks": "Status 为整数：0待分配 / 1已分配 / 2进行中 / 3已完成 / 4已暂停。现有网页任务状态流程待独立适配。",
+    "Fine_tuning": "Expected_value 为应到值，缺少初始位置时为空；Module_address 按设计为 TEXT。",
+    "Fine_tuning_config": "Unit_id / Sensor_id 存数据库行主键；兼容接口仍收发硬件臂号/传感器编号，写入前按模块解析。",
+    "Control_sessions": "Module_id 即 SEG，Module_row_id 是模块行主键；Bindings_json 为可空绑定快照。",
+    "Control_safety": "Safety_id=1 为真机，2 为模拟；不能视为固定单行。",
+    "Sensor_logs": "采用 Excel 第172/181行的自增主键和普通联合索引；第176行描述仍写联合主键，与明确键定义冲突。未修改源文件。"
 }
 
 
@@ -163,8 +156,7 @@ def build():
         lines.append("| %d | `%s` | %s | %d | %s |"
                      % (i, name, TABLE_CN.get(name, "-"), n, owner))
     lines.append("")
-    lines.append("合计 **%d** 张 ORM 表。另有 `can_event_log` 由 ROS 侧建表写入，"
-                 "`models.py` 无 ORM 定义，不在上表内。" % len(order))
+    lines.append("合计 **%d** 张 ORM 表，按《数据库设计V2.0（统一ID命名版）》对齐；历史库的数据迁移需另行执行。" % len(order))
     lines.append("")
     lines.append("---")
     lines.append("")
