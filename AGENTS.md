@@ -1,5 +1,9 @@
 # ROS_MES 仓库 AI 入口
 
+**先读两份 AI 文档再动手：**
+1. [AI_PROJECT.md](AI_PROJECT.md) — 项目压缩框架、设计决策、硬约束（违反必出事故）
+2. [docs/AI_PITFALLS.md](docs/AI_PITFALLS.md) — 踩坑库，排错前先查，避免重复踩坑
+
 **本仓库的前后端有两条独立的线。动手前先确认改哪一条，改完按规则登记。**
 
 | | `mes_web/`（ROS1 线） | `mes_web_ros2/`（ROS2 线） |
@@ -10,12 +14,12 @@
 | `ROS_VERSION` | 1 | 2 |
 | AI 入口 | [mes_web/AGENTS.md](mes_web/AGENTS.md) | [mes_web_ros2/AGENTS.md](mes_web_ros2/AGENTS.md) |
 
-两条线代码互不引用、数据库互不共用、端口互不冲突，可同时运行。
+两条线代码互不引用、数据库互不共用、前后端端口互不冲突（8000/5173 vs 8001/5174），**前后端可同时跑**；但 ROS 只有一套（rosbridge 都是 9010），**同时跑时只有一个后端能接 ROS，ROS1/ROS2 不能同时启动**。
 
 ## 先确认在改哪条线
 
 1. 任务点名了 ROS1 / ROS2 / 目录名 → 按点名的来。
-2. 没点名 → **默认 ROS1 线 `mes_web/`**，并在回复里说明这个默认，不要默默选。
+2. 没点名 / 范围不清 → **先问人，禁止自己猜**（不要默认任何一条线）。AI 动手前必须先报"改哪些文件、改什么内容"，人确认了才动 Edit。
 3. 进目录后**先读该目录的 `AGENTS.md`**，它才是这条线的完整规则。
 
 ## 目录路由
@@ -61,9 +65,15 @@ git log --grep="\[需移植ROS2\]" --oneline
 
 **两线一致性只靠这份清单维持。** 不在 ROS1 改完就顺手把 ROS2 也改了——ROS2 侧要等清单驱动、按自己的节奏移植，否则两边会以不同的假设各改一半。
 
+**3. 同步 AI 文档（视改动类型）** ——
+- 改动涉及**设计决策**（如换通信方式、换库、改双线策略）→ 更新 [AI_PROJECT.md](AI_PROJECT.md) 第 3 节；
+- 改动涉及**硬约束**（限位、轴号、CAN 协议、命令格式）→ 更新 [AI_PROJECT.md](AI_PROJECT.md) 第 4 节；
+- 解决了一个**新坑**（排错过程、根因、解法）→ 按末尾格式追加到 [docs/AI_PITFALLS.md](docs/AI_PITFALLS.md)；
+- 普通功能开发、字段新增、页面改动 → 不用动这两份，只写改动记录。
+
 ## 容易踩的坑
 
 - **两个目录结构完全相同**，`grep`、全局搜索会同时命中两份。看到重复结果先分清是哪条线，别在两份里各改一半。
-- **端口别撞**：同时启动时 ROS1 用 8000/5173，ROS2 用 8001/5174；`rosbridge` 端口也要区分。
-- **库别指错**：两线的 `.env` 各自指向不同的库。ROS2 线的 `models.py` 仍是 V1 结构，别把 `DATABASE_URL` 指到 ROS 方设计的 V2 库后依赖 `ensure_schema()`——它会试图把 V2 改成 V1，已有护栏拦截，别绕过。
+- **ROS 只有一套**：两线 rosbridge 都是 9010，ROS1/ROS2 **不能同时启动**；同时跑只允许"前端+后端"，且只有一个后端接 ROS。
+- **库别指错**：`.env` 被 gitignore，仓库里没有预置。不复制 `deploy/config/backend.env` 并改 **三项**（`ROS_VERSION=2`、`DATABASE_URL=.../ros_database_v2.db`、`PORT=8001`——漏了 PORT 会抢 8000），两线都会连到根 `ros_database.db`（V1）。模板里的 `ROS_MODULE_SEG_MAP` 是示例值，必须换成真实映射。ROS2 线的 `models.py` 仍是 V1 结构，别把 `DATABASE_URL` 指到 ROS 方设计的 V2 库后依赖 `ensure_schema()`——它会试图把 V2 改成 V1，已有护栏拦截，别绕过。
 - **别跨线复制粘贴当“同步”**：跨线同步走移植清单，逐条确认语义。

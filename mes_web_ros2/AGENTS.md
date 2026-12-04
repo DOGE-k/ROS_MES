@@ -13,13 +13,13 @@
 | 前端端口 | 5173 | **5174** |
 | 数据库 | 仓库根 `ros_database.db` | 仓库根 **`ros_database_v2.db`** |
 | `ROS_VERSION` | 1 | **2** |
-| `ROS_SCRIPTS_DIR` | `robot_control_backend/scripts` | **`ros2_robot_control_backend/scripts`** |
-| `ROS_MODULE_SEG_MAP` | `{"17": 0}`（业务号→SEG） | `{}`（模块号即 SEG） |
+| `ROS_SCRIPTS_DIR` | `robot_control_backend/scripts` | 本侧代码未使用该键；ROS2 节点分两代（`scripts/` 老版 + `scripts_me/` V2 栈），见根 `AI_PROJECT.md` §5 |
+| `ROS_MODULE_SEG_MAP` | `{"17": 0}`（必填，业务号→SEG） | 同左，**必须显式配置；`{}` 会导致所有下发 422** |
 | 消息类型串 | `pkg/Msg` | `pkg/msg/Msg` |
 | `header.stamp` | `secs/nsecs` | `sec/nanosec` |
 | 原生 rospy 节点 | 启动 | 不启动 |
 
-端口与库路径都写在 `.env`（后端）和 `.env.development`（前端）里，不硬编码在代码中。
+前端 `.env.development` 已预置 ROS2 配置；**后端 `.env` 需自行从 `deploy/config/backend.env` 复制**（仓库无预置，缺省即 ROS1 profile + V1 库，`load_dotenv()` 找不到文件会静默用默认值）。
 
 ## 工作范围
 
@@ -113,4 +113,4 @@ npm run dev          # 起在 5174
 - **改代码前先确认在哪个目录。** 两个目录结构相同，容易改错。
 - ROS1 线新增功能后，记得登记到 [ROS2 移植清单](docs/ROS2_移植清单.md)。
 - 两条线的 `docs/` 是各自独立的副本，**不会自动同步**。共享契约以根 `docs/` 为准。
-- 同时启动时：ROS1 用 8000/5173，ROS2 用 8001/5174，rosbridge 端口也要区分（ROS1 默认 9090，ROS2 需另配）。
+- 同时启动时：ROS1 用 8000/5173，ROS2 用 8001/5174（前后端端口不冲突，前端+后端可同时跑）；**但两线 rosbridge 都是 9010**，ROS1/ROS2 **不能同时启动**，同时跑时只有一个后端接 ROS。

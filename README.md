@@ -43,7 +43,7 @@ ROS1 与 ROS2 的前后端已拆成两个独立目录，代码互不引用、数
 
 **开发约定**：在 ROS1 线新增功能后，须登记到 [ROS2 移植清单](mes_web_ros2/docs/ROS2_移植清单.md)，建议 commit message 加 `[需移植ROS2]` 标记。
 
-> 后端内置 ROS1/ROS2 适配层：`.env` 中 `ROS_VERSION=1`（默认）或 `2` 切换，协议差异集中在各线的 `app/ros/profile.py`。ROS2 线已预置 `.env`，直接启动即走 ROS2 profile。
+> 后端内置 ROS1/ROS2 适配层：`.env` 中 `ROS_VERSION=1`（默认）或 `2` 切换，协议差异集中在各线的 `app/ros/profile.py`。注意 `.env` 被 gitignore、仓库里没有预置——ROS2 线需从 `deploy/config/backend.env` 复制并改成 `ROS_VERSION=2` + `ros_database_v2.db` 后，启动才走 ROS2 profile。
 
 ## 快速启动
 
@@ -91,7 +91,7 @@ npm run dev
 
 ### ROS2 线启动（端口 8001 / 5174）
 
-ROS2 线的 `venv/`、`node_modules/` 未随目录复制，首次需自行安装。`.env` 与 `.env.development` 已预置好 ROS2 配置，无需改代码。
+ROS2 线的 `venv/`、`node_modules/` 未随目录复制，首次需自行安装。`.env.development`（前端）已预置好 ROS2 配置；后端 `.env` 被 gitignore、仓库里没有，需从 `deploy/config/backend.env` 复制并改成 `ROS_VERSION=2` + `ros_database_v2.db`。
 
 ```powershell
 # 后端（首次先建 venv 并装依赖）
