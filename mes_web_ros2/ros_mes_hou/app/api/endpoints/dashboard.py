@@ -12,10 +12,14 @@ router = APIRouter()
 
 def get_recent_fine_tuning_count(db: Session, today_start: datetime) -> int:
     inspector = inspect(db.bind)
-    if not inspector.has_table("fine_tuning"):
-        return 0
+    table_name = models.FineTuning.__tablename__
+    if not inspector.has_table(table_name):
+        if inspector.has_table("fine_tuning"):
+            table_name = "fine_tuning"
+        else:
+            return 0
 
-    columns = {column["name"] for column in inspector.get_columns("fine_tuning")}
+    columns = {column["name"] for column in inspector.get_columns(table_name)}
     if "Create_time" in columns:
         return (
             db.query(func.count(models.FineTuning.id))
@@ -27,7 +31,7 @@ def get_recent_fine_tuning_count(db: Session, today_start: datetime) -> int:
     if time_column in columns:
         return (
             db.execute(
-                text(f'SELECT COUNT(*) FROM fine_tuning WHERE "{time_column}" >= :today_start'),
+                text(f'SELECT COUNT(*) FROM "{table_name}" WHERE "{time_column}" >= :today_start'),
                 {"today_start": today_start},
             ).scalar()
             or 0

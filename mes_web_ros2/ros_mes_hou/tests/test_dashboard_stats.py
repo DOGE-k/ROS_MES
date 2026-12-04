@@ -1,10 +1,11 @@
+from datetime import datetime, timezone
 import unittest
 
 from sqlalchemy import create_engine
 from sqlalchemy import text
 from sqlalchemy.orm import sessionmaker
 
-from app.api.endpoints.dashboard import get_dashboard_stats
+from app.api.endpoints.dashboard import get_dashboard_stats, get_recent_fine_tuning_count
 from app.db import models
 from app.db.database import Base
 
@@ -152,6 +153,33 @@ class DashboardStatsTest(unittest.TestCase):
 
             self.assertEqual(response["code"], 200)
             self.assertIn("taskCount", response["data"])
+        finally:
+            db.close()
+
+    def test_recent_fine_tuning_count_reads_v2_pascal_case_table(self):
+        engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+        Base.metadata.create_all(bind=engine)
+        SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+        db = SessionLocal()
+        try:
+            now = datetime.now(timezone.utc)
+            today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            db.add(
+                models.FineTuning(
+                    Module_id=0,
+                    Arm_id=21,
+                    Parameter_name="rotation",
+                    Old_value=0.0,
+                    Observed_position=1.0,
+                    Creator_id=1,
+                    Create_time=now,
+                    Del_flag=False,
+                )
+            )
+            db.commit()
+
+            self.assertEqual(get_recent_fine_tuning_count(db, today_start), 1)
         finally:
             db.close()
 

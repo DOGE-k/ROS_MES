@@ -13,6 +13,12 @@
 
 ---
 
+## 2026-12-04（修复仪表盘微调表名大小写识别，已完成）
+
+- 合并 PR #39 后顺手修复 `ros_mes_hou/app/api/endpoints/dashboard.py` 中 `get_recent_fine_tuning_count()` 硬编码检查小写 `"fine_tuning"` 表名的问题：改为优先使用 `models.FineTuning.__tablename__`（`"Fine_tuning"`）并兼容旧 `"fine_tuning"` 表名，避免 SQLite 区分大小写导致首页今日微调次数恒为 0。
+
+---
+
 ## 2026-12-03（ROS2 数据库 V2 模型对齐与护栏移除，已完成）
 
 - 依据用户提供的只读《数据库设计V2.0（统一ID命名版）.xlsx》Sheet1，对齐 `app/db/models.py` 的23张表、230个字段；源文件 SHA256：`0B0A3716B55DE01BFD9A59F37824EC07E58AA0472222C34A6593C7D2EE22BFA9`。飞书与Excel均未改写。
