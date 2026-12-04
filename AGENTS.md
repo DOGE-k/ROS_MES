@@ -71,6 +71,25 @@ git log --grep="\[需移植ROS2\]" --oneline
 - 解决了一个**新坑**（排错过程、根因、解法）→ 按末尾格式追加到 [docs/AI_PITFALLS.md](docs/AI_PITFALLS.md)；
 - 普通功能开发、字段新增、页面改动 → 不用动这两份，只写改动记录。
 
+## 改完跑什么测试（对照表）
+
+**测试全绿才能提交。红的不许过夜。** 按你改了哪条线、哪层，对号跑：
+
+| 改了什么 | 跑什么 |
+|----------|--------|
+| `mes_web/` 后端 Python | `cd mes_web/ros_mes_hou && pytest tests/ -x` |
+| `mes_web/` 前端 Vue | `cd mes_web/ros_mes_front && npm test` |
+| `mes_web_ros2/` 后端 | `cd mes_web_ros2/ros_mes_hou && pytest tests/ -x` |
+| 任一线 `models.py` | 先跑 `python tools/check_schema_drift.py` 看会动哪些表 |
+| **ROS 节点纯逻辑**（分帧/编码/打包，不依赖 ROS） | 新人任务：填 `test_hardware_node_logic.py` 骨架里的 TODO 断言，填完 `pytest test_hardware_node_logic.py -v` 全绿；不确定对照 `test_hardware_node_logic_reference.py`（参考答案） |
+| **ROS 节点改动**（无 ROS 环境） | 至少 `python -m py_compile 改的文件.py` + 手动 `ros2 run` 起来无 Traceback |
+| 改了两线共用契约（msg 定义 / 话题名 / 接口） | 跑对应线 `test_ros1_contract_baseline.py` 或 `test_ros2_contract_*.py` |
+
+**分级 diff 审查**：
+- 改动 < 50 行：自己读一遍 `git diff` 再提交；
+- 改动 > 50 行 或 动共享资源（robot_control_backend / docs / deploy）：**组长过 diff**；
+- 任何涉及 CAN / 协议 / 硬件的改动：**无条件组长过 diff**。
+
 ## 容易踩的坑
 
 - **两个目录结构完全相同**，`grep`、全局搜索会同时命中两份。看到重复结果先分清是哪条线，别在两份里各改一半。
