@@ -2,6 +2,8 @@
 
 面向自适应工装产线的 MES 系统：Web 前端下发任务与微调指令，FastAPI 后端经 rosbridge 与 ROS 机器人控制节点通信，实现图纸管理、工作流编排、任务调度、机械臂姿态微调与压力/陀螺仪实时监控。
 
+设计文档与团队规范见飞书知识库 https://ecnsz08w18yg.feishu.cn/wiki/FhgDwMNOFi0nosk1n8WcjPranlc
+
 ## 系统架构
 
 ```
