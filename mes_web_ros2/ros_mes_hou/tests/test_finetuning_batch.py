@@ -337,7 +337,7 @@ class FineTuningBatchTest(unittest.IsolatedAsyncioTestCase):
     def persist_history(self, steps, message, batch_id="legacy_batch"):
         with self.sessions() as db:
             db.add(models.FineTuningBatch(
-                id=batch_id, request_id=batch_id, module_id=17, unit_id=32, seg=0,
+                id=batch_id, request_id=batch_id, module_id=17, unit_id=32,
                 creator_id=1, target_key=None, request_json="{}",
                 progress_json=json.dumps(steps, ensure_ascii=False), status="completed", message=message,
             ))

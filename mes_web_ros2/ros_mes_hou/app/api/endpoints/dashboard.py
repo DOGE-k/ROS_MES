@@ -16,17 +16,18 @@ def get_recent_fine_tuning_count(db: Session, today_start: datetime) -> int:
         return 0
 
     columns = {column["name"] for column in inspector.get_columns("fine_tuning")}
-    if "create_time" in columns:
+    if "Create_time" in columns:
         return (
             db.query(func.count(models.FineTuning.id))
             .filter(models.FineTuning.create_time >= today_start)
             .scalar()
             or 0
         )
-    if "adjusted_at" in columns:
+    time_column = "create_time" if "create_time" in columns else "adjusted_at"
+    if time_column in columns:
         return (
             db.execute(
-                text("SELECT COUNT(*) FROM fine_tuning WHERE adjusted_at >= :today_start"),
+                text(f'SELECT COUNT(*) FROM fine_tuning WHERE "{time_column}" >= :today_start'),
                 {"today_start": today_start},
             ).scalar()
             or 0

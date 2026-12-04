@@ -258,19 +258,20 @@ class MarkOutcomeEndpointTest(unittest.IsolatedAsyncioTestCase):
 class EnsureSchemaTest(unittest.TestCase):
     def legacy_database(self):
         path = os.path.join(tempfile.mkdtemp(), "legacy.db")
+        dependency_engine = create_engine("sqlite:///" + path)
+        Base.metadata.create_all(dependency_engine, tables=[t for t in Base.metadata.tables.values() if t.name != "Fine_tuning"])
+        dependency_engine.dispose()
         connection = sqlite3.connect(path)
         connection.executescript("""
-            CREATE TABLE "Users" (User_ID INTEGER NOT NULL, PRIMARY KEY (User_ID));
-            CREATE TABLE "Unit" (Module_ID INTEGER NOT NULL, Unit_ID INTEGER NOT NULL, PRIMARY KEY (Module_ID, Unit_ID));
-            CREATE TABLE fine_tuning (
-                id INTEGER NOT NULL, module_id INTEGER NOT NULL, unit_id INTEGER NOT NULL,
-                module_address INTEGER, module_descript TEXT, parameter_name VARCHAR(100) NOT NULL,
-                old_value FLOAT, new_value FLOAT NOT NULL, creater_id INTEGER NOT NULL,
-                create_time DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, notes TEXT, del_flag BOOLEAN,
-                PRIMARY KEY (id),
-                CONSTRAINT fk_fine_tuning_unit FOREIGN KEY (module_id, unit_id) REFERENCES "Unit" (Module_ID, Unit_ID)
+            CREATE TABLE Fine_tuning (
+                Fine_tuning_id INTEGER NOT NULL, Module_id INTEGER NOT NULL, Arm_id INTEGER NOT NULL,
+                Module_address TEXT, Module_descript TEXT, Parameter_name VARCHAR(100) NOT NULL,
+                Old_value FLOAT, Expected_value FLOAT NOT NULL, Creator_id INTEGER NOT NULL,
+                Create_time DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, Notes TEXT, Del_flag BOOLEAN,
+                PRIMARY KEY (Fine_tuning_id),
+                CONSTRAINT fk_fine_tuning_unit FOREIGN KEY (Module_id, Arm_id) REFERENCES "Unit" (Module_id, Arm_id)
             );
-            INSERT INTO fine_tuning (id, module_id, unit_id, parameter_name, old_value, new_value, creater_id, notes)
+            INSERT INTO Fine_tuning (Fine_tuning_id, Module_id, Arm_id, Parameter_name, Old_value, Expected_value, Creator_id, Notes)
             VALUES (7, 17, 32, 'rotation', 47.25, 2.0, 1, 'batch=old; mode=real');
         """)
         connection.commit()
@@ -282,14 +283,14 @@ class EnsureSchemaTest(unittest.TestCase):
         engine = create_engine("sqlite:///" + path)
         try:
             ensure_schema(engine)
-            columns = {column["name"]: column for column in inspect(engine).get_columns("fine_tuning")}
-            self.assertTrue(columns["new_value"]["nullable"])
-            for name in ("requested_delta", "observed_position", "observed_delta", "deviation",
-                         "position_error", "outcome", "outcome_by", "outcome_at"):
+            columns = {column["name"]: column for column in inspect(engine).get_columns("Fine_tuning")}
+            self.assertTrue(columns["Expected_value"]["nullable"])
+            for name in ("Requested_delta", "Observed_position", "Observed_delta", "Deviation",
+                         "Position_error", "Outcome", "Outcome_by", "Outcome_at"):
                 self.assertIn(name, columns)
             connection = sqlite3.connect(path)
             try:
-                rows = list(connection.execute("SELECT id, old_value, new_value, notes FROM fine_tuning"))
+                rows = list(connection.execute("SELECT Fine_tuning_id, Old_value, Expected_value, Notes FROM Fine_tuning"))
             finally:
                 connection.close()
             self.assertEqual([(7, 47.25, 2.0, "batch=old; mode=real")], rows)
@@ -304,7 +305,7 @@ class EnsureSchemaTest(unittest.TestCase):
             ensure_schema(engine)
             connection = sqlite3.connect(path)
             try:
-                self.assertEqual(1, list(connection.execute("SELECT COUNT(*) FROM fine_tuning"))[0][0])
+                self.assertEqual(1, list(connection.execute("SELECT COUNT(*) FROM Fine_tuning"))[0][0])
             finally:
                 connection.close()
         finally:

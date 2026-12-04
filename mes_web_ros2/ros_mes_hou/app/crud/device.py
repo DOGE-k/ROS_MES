@@ -1,3 +1,4 @@
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.db import models
@@ -31,10 +32,13 @@ def get_device_by_model_and_address(db: Session, model_id: int, address: int):
 
 
 def create_device(db: Session, data: schemas.DeviceCreate):
+    if db.query(models.Module).filter(models.Module.Module_id == data.Module_id).first():
+        raise HTTPException(409, "该 CAN SEG 已登记，不能重复使用")
     existing = get_device_by_model_and_address(db, data.Model_ID, data.DeviceAddress)
     if existing:
         return None
     db_item = models.Module(
+        Module_id=data.Module_id,
         Type_ID=data.Model_ID,
         ModuleAddress=str(data.DeviceAddress),
         Moduledescript=data.Devicedescript,

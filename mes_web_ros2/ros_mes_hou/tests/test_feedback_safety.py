@@ -276,7 +276,8 @@ class RosbridgeDeliverySafetyTest(unittest.TestCase):
                 with patch("app.ros.rosbridge.websockets") as websocket:
                     websocket.connect = Mock(return_value=socket)
                     client = RosbridgeClient(profile, url="ws://test-only")
-                    result = client.dispatch("fine_tuning", build_fine_tuning_publish_payload("rotation", 2, 17, 1, profile))
+                    module_id = 0 if profile.name == "ros2" else 17
+                    result = client.dispatch("fine_tuning", build_fine_tuning_publish_payload("rotation", 2, module_id, 1, profile))
                     # 无回执 = 未确认，且绝不因为"写进 socket"就宣称设备已收到
                     self.assertFalse(result["confirmed"])
                     self.assertEqual(result["confirmation_status"], "unconfirmed")

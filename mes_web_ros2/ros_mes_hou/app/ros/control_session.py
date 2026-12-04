@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, Optional
 
 from app.db import models
+from app.ros.rosbridge import resolve_module_seg
 
 REASON_CLOSED = "closed"
 REASON_SUPERSEDED = "superseded"
@@ -51,7 +52,7 @@ class ControlSessionManager:
             "device_id": row.device_id,
             "x": row.x,
             "y": row.y,
-            "seg": int(row.seg),
+            "seg": resolve_module_seg(row.module_id),
             "unit_ids": [int(item) for item in unit_ids if isinstance(item, (int, str))],
             "connection_revision": row.connection_revision,
             "creator_id": row.creator_id,
@@ -75,7 +76,7 @@ class ControlSessionManager:
                 row_units = {int(item) for item in json.loads(row.unit_ids_json or "[]")}
             except (TypeError, ValueError):
                 row_units = set()
-            if (seg is not None and int(row.seg) == int(seg)) or (targets and row_units & targets):
+            if (seg is not None and resolve_module_seg(row.module_id) == int(seg)) or (targets and row_units & targets):
                 row.invalidated_at = utcnow_naive()
                 row.invalid_reason = reason
                 count += 1
@@ -97,15 +98,17 @@ class ControlSessionManager:
                device_id: Optional[int] = None, x: Optional[int] = None, y: Optional[int] = None,
                connection_revision: Optional[int] = None, creator_id: int = 1) -> Dict[str, Any]:
         units = [int(item) for item in unit_ids]
+        if resolve_module_seg(module_id) != int(seg):
+            raise ValueError("会话模块号与 SEG 不一致")
+        module = db.query(models.Module).filter_by(Module_id=int(module_id)).first()
         # 先作废旧会话再登记，避免刚写入的记录被自己的清理逻辑命中。
         self.invalidate(db, seg=seg, unit_ids=units, reason=REASON_SUPERSEDED)
         row = models.ControlSession(
             id=str(uuid.uuid4()),
             module_id=int(module_id),
-            device_id=device_id,
+            Module_row_id=module.Module_row_id if module is not None else None,
             x=x,
             y=y,
-            seg=int(seg),
             unit_ids_json=json.dumps(units),
             connection_revision=connection_revision,
             creator_id=creator_id,

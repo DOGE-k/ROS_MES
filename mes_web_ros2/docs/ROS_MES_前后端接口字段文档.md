@@ -647,7 +647,7 @@ ROS 模拟时，串口/硬件检查和大屏底层工具不拉起 ROS/串口脚�
 - **传感器**：`id, sensor_ID, sensordescript, IsRead, Module_ID, Unit_ID, Unit_address, ...`；GET `/`、GET `/by_unit/{id}`、GET/PUT/DELETE `/{id}`、POST `/`（`Unit_ID`✔、配置内 `sensordescript`✔，归属通过 `Module_ID`/`Device_ID` 或 `unit_row_id` 指定；`sensor_ID`、`Unit_address` 可省略，由后端生成；显式传值须与配置一致；同模块业务号重复 409）
 - `/model/tree` 节点结构（`TreeNode`）：`{id:"model-<Type_ID>"|"device-<Module_ID>"|"unit-<id>"|"sensor-<id>", label, type, raw_id, arm_type?, sensor_type?, module_id?, device_id?, children?}`
 
-**设备配置接口（2026-11-04）**：`GET /api/device/config`，免认证，无需 ROS 或数据库读写，返回 `{code, message, data}`。`data` 结构：
+**设备配置接口（以下示例为 ROS1 兼容模式；ROS2 V2 编号见第10节）**：`GET /api/device/config`，免认证，无需 ROS 或数据库读写，返回 `{code, message, data}`。`data` 结构：
 
 ```json
 {
@@ -666,45 +666,25 @@ ROS 模拟时，串口/硬件检查和大屏底层工具不拉起 ROS/串口脚�
 
 ---
 
-## 10. 数据库表字段（基准补充）
+## 10. 数据库表字段（ROS2 V2，2026-12-03）
 
-SQLite（`ros_database.db`，项目根），当前模型 22 张表，模型在 `app/db/models.py`，历史建库种子脚本为仓库根的 `sqlite_create.py`。时间字段 `DateTime(timezone=True)` 默认 `now()`；业务表普遍带软删除 `del_flag` 与 `Notes`。
+ROS2 的 `app/db/models.py` 已按用户提供的《数据库设计V2.0（统一ID命名版）》Excel 对齐为 23 张表、230 个字段，数据库默认 `ros_database_v2.db`。字段类型、可空性、默认值及约束见自动生成的[数据库表结构](ROS_MES_数据库表结构.md)。飞书与源 Excel 均只读。
 
-**字段级完整清单见 [数据库表结构](ROS_MES_数据库表结构.md)**（由 `ros_mes_hou/tools/dump_schema_md.py` 从 `models.py` 自动生成，`tests/test_db_schema_doc_in_sync.py` 校验一致性）。本节只列关键字段与跨表约定，字段级的类型/可空/默认值/外键以自动生成的表结构文档为准。
-
-2026-11-06 新增 `fine_tuning_batches`、`control_safety` 及页面配置表 `ros_debug_settings`。后端启动时已有的 `create_all` 会仅创建缺失表，无需重建/清空现有库，**不要为本次升级运行根种子脚本**。
-
-2026-11-14：`create_all` 之后新增 `app/db/schema.py` 的 `ensure_schema()` 结构对齐。启动顺序为 `create_all` → `ensure_schema` → `runtime_settings.load()`。批次执行及恢复按单后端工作进程设计，当前不支持多 worker/多实例同时控制；重启后未完成批次转待核实并保留锁，不恢复动作。连接快照复用 JSON，不对已有业务表追加列。
-
-2026-11-24：`ensure_schema()` 重写为**从 `models.py` 自动推导**，不再维护手抄的列清单与建表 DDL。它对比 ORM 定义与实际库结构，按需补列（含 `NOT NULL` 带默认值、`UNIQUE` 等无法直接 `ADD COLUMN` 的情况自动改走整表重建）、放宽/收紧 `NOT NULL`、补建缺失索引；已对齐时一条 SQL 都不执行。**改完 `models.py` 重启后端即自动生效，无需手工改建表脚本**。安全边界：库中存在 ORM 未定义的列时拒绝重建并回滚（避免静默删数据）；`NOT NULL` 列已有 NULL 行时跳过该表。重建在显式 `BEGIN`/`ROLLBACK` 中进行，失败不改变库。重启前可用 `python tools/check_schema_drift.py` 只读查看本次会影响哪些表。字段级结构见[数据库表结构](ROS_MES_数据库表结构.md)。
-
-| 表 | 关键字段 | 说明 |
+| 对象 | 数据库行主键 | 硬件/协议编号与接口兼容名 |
 |---|---|---|
-| `Users` | User_ID(PK), Username, Password(bcrypt), Type_ID(1=管理员/2=操作员), Creator_ID(自引用FK), Createtime, Islock, Locktime, Name, Headimage, Birthday, Sex, Modifytime, del_flag, Notes | 用户 |
-| `fine_tuning` | id(PK), module_id+unit_id(联合FK→Unit), module_address?, module_descript?, parameter_name(rotation/swing/telescopic), old_value?(=初始值 start_position), requested_delta?(=微调量), new_value?(=应到 expected_position，非实测), observed_position?(=到位实测), observed_delta?, deviation?(=MES 自算偏差), position_error?(=固件自报误差), outcome?(moved/no_motion/unknown), outcome_by?→Users, outcome_at?, creater_id→Users, create_time, notes, del_flag | 微调记录，字段语义见 2.4.4 节 |
-| `fine_tuning_batches` | id(UUID PK), request_id(Unique), target_key(可空 Unique，真实 SEG:arm / 模拟 mock:SEG:arm), module_id, unit_id, seg, creator_id, request_json, progress_json, status, message, cancel_requested, created_at, updated_at | 幂等请求、逐轴进度与目标锁；完成/人工关闭后 target_key 置空 |
-| `control_safety` | id(PK，1=真实、2=模拟), state, generation | MES 急停/解除发送状态及联锁版本，不是设备状态表；两种环境互不清除 |
-| `control_stop_holds` | id(PK), mode(real/mock), scope(module/axis), module_id, device_id?, state(requested/held/cleared), message, creator_id, created_at, cleared_at?, cleared_reason? | 分级局部停（整模块停 / 单轴停）的记录与解除 |
-| `control_sessions` | id(UUID PK), module_id, device_id?, x?, y?, seg, unit_ids_json, connection_revision?, creator_id, created_at, last_active_at?, invalidated_at?, invalid_reason? | 模块握手会话，页面刷新后据此续接；`unit_ids_json` 记录本次绑定的机械臂 |
-| `ros_debug_settings` | id(PK，单例 1), revision, config_json | 当前服务连接模式和地址，逐项自动保存 |
-| `fine_tuning_config` | id(PK), module_id, unit_id, sensor_id(联合FK), config_json(整份JSON), creater_id, ... | 微调配置快照 |
-| `Drawings` | Drawing_ID(PK), Drawingname, Drawingdescripte, Drawingfile(路径), Creator_ID→Users, Createtime, Modifytime, NewVersion_ID→DrawingsVersion, del_flag | 图纸 |
-| `DrawingsVersion` | DrawingsVersion_ID(PK), Drawing_ID→Drawings, Drawingfile, Creator_ID, Modify_ID, ... | 图纸版本 |
-| `works` | Work_ID(PK), Workname, WorkDescript, Drawing_ID?, Module_ID?, unit_id?(→Unit.id), sensor_id?(→sensors.id), data, creater_id, ... | 工作 |
-| `workflows` | Workflow_ID(PK), Workflowname, WorkflowDescript, creater_id, ... | 工作流 |
-| `work_flow_relations` | work_flow_relation_ID(PK), Workflow_ID, Work_ID, flow_seq(执行顺序), ... | 工作流-工作关系 |
-| `Type` | Type_ID(PK), Typename, Typedescripte, ... | 自适应工装型号 |
-| `Module` | Module_ID(PK), Type_ID→Type, Moduledescript, ModuleAddress(=(x<<4)\|y), ... | 模块 |
-| `Unit` | id(PK 代理), Unit_ID(业务臂号 32/64/96/128/160), UnitDescript, Module_ID→Module；Unique(Module_ID,Unit_ID) | 机械臂 |
-| `sensors` | id(PK 代理), sensor_ID(业务号), sensordescript, IsRead, Module_ID+Unit_ID(联合FK→Unit), Unit_address；Unique(Module_ID,sensor_ID) | 传感器（每臂 8 类） |
-| `sensor_log` | Createtime+sensor_id(复合PK), creater_id, Work_ID, isread, data, ... | 传感器日志。**ROS 侧写、后端不消费**；`sensor_id` 存的是 AXIS 设备号（1~15 轴 / 21~25 臂级），不是 `sensors.id`；建库脚本声明的外键为遗留项，SQLite 未启用 FK 校验 |
-| `can_event_log` | Createtime+device_id+event_type(复合PK), module_id, creater_id, Work_ID, isread, data, Notes | CAN 事件归档。**ROS 侧写、后端不消费**，`models.py` 无 ORM 定义，由 `sqlite_create.py` 与 `hardware_node.py` 建表写入 |
-| `Tasks` | Task_ID(PK), Taskname, Taskdescripte, Workflow_ID?, Drawing_ID?, creater_id, TaskAssignment_id?(指派人), Status("0"~"3"), ... | 任务 |
-| `TasksTracing` | TasksTracing_ID(PK), Task_ID, operate_type, Workflow_ID, operater_ID, operate_time, Notes | 任务跟踪 |
-| `calculation` | Createtime(PK), creater_id, Work_ID, Module_ID?, Unit_ID?, device_ID?, isread, coord, position, ... | 计算解析日志 |
-| `point_data` | Createtime(PK), creater_id, Module_ID?, point, arms_address, ... | 点云解析数据 |
+| 模块 | `Module.Module_row_id` 自增 | `Module.Module_id` 为唯一 CAN SEG 0~14；旧响应 `Module_ID/Device_ID` 均表示 SEG |
+| 机械臂 | `Unit.Unit_id` 自增 | `Arm_id` 为21~25；旧 CRUD 的 `Unit_ID`、微调接口的 `unit_id` 仍传硬件臂号 |
+| 传感器 | `Sensors.Sensor_id` 自增 | `Device_id` 为硬件编号；旧 CRUD 的 `sensor_ID`、配置接口的 `sensor_id` 仍传硬件编号 |
+| 配置 | `Fine_tuning_config.Fine_tuning_config_id` | `Unit_id/Sensor_id` 外键存行主键，由后端按模块和硬件编号解析；请求 JSON 及响应的兼容编号不变 |
+| 会话 | `Control_sessions.Session_id` | `Module_id` 即 SEG；`Module_row_id` 从模块记录解析，不使用坐标地址代替行主键 |
 
-> 注意：`schemas/device.py`、`schemas/model.py` 的 `Device_*`/`Model_*` 是 **Module 表 / Type 表的对外别名**，库中无独立 Devices/Model 表。种子账号与初始密码见建库脚本（部署时自行设置，文档不复制凭据）；Module_ID=17、源码种子定义五臂 Unit_ID=32/64/96/128/160、每臂 8 传感器；现有部署数据库登记数量必须另行核查。
+`POST /device/` 在原字段外必须提供 `Module_id: integer`（0~14）；缺少或越界返回422，SEG已登记返回409，不自动分配 SEG。示例：`{"Module_id":0,"Model_ID":1,"DeviceAddress":17,"Devicedescript":"模块一"}`。网页新增模块表单尚未增加此输入，因此须通过 API 实操或后续单独适配表单；本次没有修改网页文件。
+
+ROS2 下 `/device/config` 返回臂号21~25，轴号1~15、压力31~35、陀螺36~40；电机/编码器共用轴地址，只展示一条轴登记选项。ROS1协议兼容测试仍使用旧编号。不得将根 `sqlite_create.py` 的旧种子直接写入新库。
+
+配置保存先校验机械臂与传感器归属，再发送校零命令；归属非法返回422且不发命令。微调历史的 `Module_address` 按设计改为字符串。`Tasks.Status` 数据库为整数五态，但任务接口及网页流程仍待独立适配，不能将本次模型变更视为任务功能迁移完成。
+
+启动顺序仍为 `create_all` → `ensure_schema` → `runtime_settings.load()`。专用 V2 拒绝启动护栏已移除，未知列拒绝重建、NULL保护、事务回滚与只读检查保留。`ensure_schema()` 不自动重命名或搬迁 V1 历史数据，也不逐项校验已有库的主外键。升级已有库必须另行安排数据迁移；本次仅在隔离测试库建表和写入。
 
 ---
 

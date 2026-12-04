@@ -27,8 +27,8 @@ from app.db.schema import (  # noqa: E402
     recover_interrupted_rebuild,
 )
 
-# 只挑 fine_tuning 做样本：它外键指向 Users/Unit，能顺带验证依赖表复制
-TARGET = "fine_tuning"
+# 只挑 Fine_tuning 做样本：它外键指向 Users/Unit，能顺带验证依赖表复制
+TARGET = "Fine_tuning"
 
 
 class SchemaSyncTestBase(unittest.TestCase):
@@ -43,45 +43,38 @@ class SchemaSyncTestBase(unittest.TestCase):
             os.remove(self.path)
 
     def make_legacy(self, extra_sql="", rows_sql=None, parameter_name_not_null=True):
-        """建一个"旧版" fine_tuning：new_value NOT NULL、缺 8 个新列。
+        """建一个"旧版" Fine_tuning：Expected_value NOT NULL、缺 8 个新列。
 
-        parameter_name_not_null=False 时把 parameter_name 建成可空，用于验证
+        parameter_name_not_null=False 时把 Parameter_name 建成可空，用于验证
         "收紧 NOT NULL"这条分支（ORM 要求 NOT NULL，库里却可空）。
         """
-        pn = ("parameter_name VARCHAR(100) NOT NULL" if parameter_name_not_null
-              else "parameter_name VARCHAR(100)")
+        pn = ("Parameter_name VARCHAR(100) NOT NULL" if parameter_name_not_null
+              else "Parameter_name VARCHAR(100)")
+        Base.metadata.create_all(self.engine, tables=[t for t in Base.metadata.tables.values() if t.name != TARGET])
         conn = sqlite3.connect(self.path)
         conn.executescript("""
-            CREATE TABLE "Users" (
-                "User_ID" INTEGER NOT NULL PRIMARY KEY,
-                Username VARCHAR(50) NOT NULL
-            );
-            CREATE TABLE "Unit" (
-                id INTEGER NOT NULL PRIMARY KEY,
-                Module_ID INTEGER NOT NULL,
-                Unit_ID INTEGER NOT NULL
-            );
-            CREATE TABLE fine_tuning (
-                id INTEGER NOT NULL,
-                module_id INTEGER NOT NULL,
-                unit_id INTEGER NOT NULL,
-                module_address INTEGER,
-                module_descript TEXT,
+            CREATE TABLE Fine_tuning (
+                Fine_tuning_id INTEGER NOT NULL,
+                Module_id INTEGER NOT NULL,
+                Arm_id INTEGER NOT NULL,
+                Module_address TEXT,
+                Module_descript TEXT,
                 %s,
-                old_value FLOAT,
-                new_value FLOAT NOT NULL,
-                creater_id INTEGER NOT NULL,
-                create_time DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                notes TEXT,
-                del_flag BOOLEAN,
-                PRIMARY KEY (id)
+                Old_value FLOAT,
+                Expected_value FLOAT NOT NULL,
+                Creator_id INTEGER NOT NULL,
+                Create_time DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                Notes TEXT,
+                Del_flag BOOLEAN,
+                PRIMARY KEY (Fine_tuning_id)
             );
-            CREATE INDEX ix_fine_tuning_id ON fine_tuning (id);
+            CREATE INDEX ix_Fine_tuning_Fine_tuning_id ON Fine_tuning (Fine_tuning_id);
         """ % pn + extra_sql)
         if rows_sql:
             conn.executescript(rows_sql)
         conn.commit()
         conn.close()
+        self.engine.dispose()  # 外部 sqlite3 DDL 后丢弃连接池中的旧 schema 缓存。
 
     def signature(self, table=TARGET):
         """可比较的列指纹：类型用字符串，避免 TypeEngine 对象比较不等。"""
@@ -112,16 +105,16 @@ class SchemaSyncTestBase(unittest.TestCase):
 class IdempotentTest(SchemaSyncTestBase):
     def test_second_run_changes_nothing(self):
         self.make_legacy(rows_sql=(
-            "INSERT INTO fine_tuning (id,module_id,unit_id,parameter_name,old_value,new_value,creater_id)"
+            "INSERT INTO Fine_tuning (Fine_tuning_id,Module_id,Arm_id,Parameter_name,Old_value,Expected_value,Creator_id)"
             " VALUES (1,17,32,'rotation',47.25,2.0,1);"
         ))
         ensure_schema(self.engine)
         first = self.signature()
-        data_first = self.rows("SELECT id, old_value, new_value FROM fine_tuning")
+        data_first = self.rows("SELECT Fine_tuning_id, Old_value, Expected_value FROM Fine_tuning")
 
         ensure_schema(self.engine)
         second = self.signature()
-        data_second = self.rows("SELECT id, old_value, new_value FROM fine_tuning")
+        data_second = self.rows("SELECT Fine_tuning_id, Old_value, Expected_value FROM Fine_tuning")
 
         self.assertEqual(first, second)
         self.assertEqual(data_first, data_second)
@@ -137,28 +130,28 @@ class IdempotentTest(SchemaSyncTestBase):
 class RebuildTest(SchemaSyncTestBase):
     def test_relaxes_new_value_and_adds_missing_columns(self):
         self.make_legacy(rows_sql=(
-            "INSERT INTO fine_tuning (id,module_id,unit_id,parameter_name,old_value,new_value,creater_id,notes)"
+            "INSERT INTO Fine_tuning (Fine_tuning_id,Module_id,Arm_id,Parameter_name,Old_value,Expected_value,Creator_id,Notes)"
             " VALUES (7,17,32,'rotation',47.25,2.0,1,'batch=old');"
         ))
         ensure_schema(self.engine)
 
         cols = self.columns()
-        self.assertTrue(cols["new_value"]["nullable"], "new_value 应放宽为可空")
-        for name in ("requested_delta", "observed_position", "observed_delta", "deviation",
-                     "position_error", "outcome", "outcome_by", "outcome_at"):
+        self.assertTrue(cols["Expected_value"]["nullable"], "Expected_value 应放宽为可空")
+        for name in ("Requested_delta", "Observed_position", "Observed_delta", "Deviation",
+                     "Position_error", "Outcome", "Outcome_by", "Outcome_at"):
             self.assertIn(name, cols)
 
         # 数据必须原样保留
         self.assertEqual(
             [(7, 47.25, 2.0, "batch=old")],
-            self.rows("SELECT id, old_value, new_value, notes FROM fine_tuning"),
+            self.rows("SELECT Fine_tuning_id, Old_value, Expected_value, Notes FROM Fine_tuning"),
         )
 
     def test_rebuild_restores_indexes(self):
         """DROP TABLE 会带走索引，重建后必须按 ORM 定义补回。"""
         self.make_legacy()
         before = {i["name"] for i in inspect(self.engine).get_indexes(TARGET)}
-        self.assertIn("ix_fine_tuning_id", before)
+        self.assertIn("ix_Fine_tuning_Fine_tuning_id", before)
 
         ensure_schema(self.engine)
 
@@ -174,7 +167,7 @@ class RebuildTest(SchemaSyncTestBase):
     def test_new_nullable_column_with_timestamp_default_is_added(self):
         """ADD COLUMN 不能带非常量默认值，这类列必须走重建才能加上。"""
         self.make_legacy()
-        # del_flag 是 BOOLEAN 可空、无默认值，可直加；这里验证新增列都在
+        # Del_flag 是 BOOLEAN 可空、无默认值，可直加；这里验证新增列都在
         ensure_schema(self.engine)
         cols = self.columns()
         for col in models.FineTuning.__table__.columns:
@@ -184,8 +177,8 @@ class RebuildTest(SchemaSyncTestBase):
 class SafetyTest(SchemaSyncTestBase):
     def test_refuses_rebuild_when_database_has_unknown_column(self):
         """库里有 ORM 未定义的列时，重建等于静默删数据，必须拒绝。"""
-        self.make_legacy(extra_sql="ALTER TABLE fine_tuning ADD COLUMN legacy_only TEXT;")
-        # 让这张表必须走重建：new_value 是 NOT NULL
+        self.make_legacy(extra_sql="ALTER TABLE Fine_tuning ADD COLUMN legacy_only TEXT;")
+        # 让这张表必须走重建：Expected_value 是 NOT NULL
         with self.assertRaises(RuntimeError) as ctx:
             ensure_schema(self.engine)
         self.assertIn("legacy_only", str(ctx.exception))
@@ -194,46 +187,46 @@ class SafetyTest(SchemaSyncTestBase):
 
     def test_allow_drop_columns_permits_rebuild(self):
         self.make_legacy(
-            extra_sql="ALTER TABLE fine_tuning ADD COLUMN legacy_only TEXT;",
-            rows_sql=("INSERT INTO fine_tuning "
-                      "(id,module_id,unit_id,parameter_name,old_value,new_value,creater_id) "
+            extra_sql="ALTER TABLE Fine_tuning ADD COLUMN legacy_only TEXT;",
+            rows_sql=("INSERT INTO Fine_tuning "
+                      "(Fine_tuning_id,Module_id,Arm_id,Parameter_name,Old_value,Expected_value,Creator_id) "
                       "VALUES (3,17,32,'rotation',1.0,2.0,1);"),
         )
         ensure_schema(self.engine, allow_drop_columns=True)
         cols = self.columns()
         self.assertNotIn("legacy_only", cols)
-        self.assertEqual([(3,)], self.rows("SELECT id FROM fine_tuning"))
+        self.assertEqual([(3,)], self.rows("SELECT Fine_tuning_id FROM Fine_tuning"))
 
     def test_tighten_not_null_skipped_when_nulls_exist(self):
         """库里可空、ORM 要求 NOT NULL，但已有 NULL 行 → 跳过，不能删数据。"""
-        # parameter_name 在 ORM 里是 NOT NULL，这里建成可空并插入一行 NULL
+        # Parameter_name 在 ORM 里是 NOT NULL，这里建成可空并插入一行 NULL
         self.make_legacy(
             parameter_name_not_null=False,
-            rows_sql=("INSERT INTO fine_tuning "
-                      "(id,module_id,unit_id,parameter_name,old_value,new_value,creater_id) "
+            rows_sql=("INSERT INTO Fine_tuning "
+                      "(Fine_tuning_id,Module_id,Arm_id,Parameter_name,Old_value,Expected_value,Creator_id) "
                       "VALUES (1,17,32,NULL,1.0,2.0,1);"),
         )
         ensure_schema(self.engine)
 
         # 有 NULL 行，不能收紧；数据必须还在
-        self.assertTrue(self.columns()["parameter_name"]["nullable"],
+        self.assertTrue(self.columns()["Parameter_name"]["nullable"],
                         "存在 NULL 行时不应收紧 NOT NULL")
-        self.assertEqual([(1, None)], self.rows("SELECT id, parameter_name FROM fine_tuning"))
+        self.assertEqual([(1, None)], self.rows("SELECT Fine_tuning_id, Parameter_name FROM Fine_tuning"))
 
     def test_tighten_not_null_applied_when_no_nulls(self):
         """没有 NULL 行时，收紧 NOT NULL 应正常完成。"""
         self.make_legacy(
             parameter_name_not_null=False,
-            rows_sql=("INSERT INTO fine_tuning "
-                      "(id,module_id,unit_id,parameter_name,old_value,new_value,creater_id) "
+            rows_sql=("INSERT INTO Fine_tuning "
+                      "(Fine_tuning_id,Module_id,Arm_id,Parameter_name,Old_value,Expected_value,Creator_id) "
                       "VALUES (1,17,32,'rotation',1.0,2.0,1);"),
         )
         ensure_schema(self.engine)
 
-        self.assertFalse(self.columns()["parameter_name"]["nullable"],
+        self.assertFalse(self.columns()["Parameter_name"]["nullable"],
                          "无 NULL 行时应收紧为 NOT NULL")
         self.assertEqual([(1, "rotation")],
-                         self.rows("SELECT id, parameter_name FROM fine_tuning"))
+                         self.rows("SELECT Fine_tuning_id, Parameter_name FROM Fine_tuning"))
 
 
 class RecoveryTest(SchemaSyncTestBase):
@@ -241,7 +234,7 @@ class RecoveryTest(SchemaSyncTestBase):
         self.make_legacy()
         conn = sqlite3.connect(self.path)
         try:
-            conn.execute("CREATE TABLE fine_tuning%s (id INTEGER)" % TMP_SUFFIX)
+            conn.execute("CREATE TABLE Fine_tuning%s (Fine_tuning_id INTEGER)" % TMP_SUFFIX)
             conn.commit()
         finally:
             conn.close()
@@ -257,30 +250,30 @@ class RecoveryTest(SchemaSyncTestBase):
         conn = sqlite3.connect(self.path)
         try:
             conn.executescript("""
-                CREATE TABLE fine_tuning__rebuild (
-                    id INTEGER NOT NULL PRIMARY KEY,
-                    module_id INTEGER NOT NULL,
-                    unit_id INTEGER NOT NULL,
-                    parameter_name VARCHAR(100) NOT NULL,
-                    old_value FLOAT,
-                    new_value FLOAT,
-                    requested_delta FLOAT,
-                    observed_position FLOAT,
-                    observed_delta FLOAT,
-                    deviation FLOAT,
-                    position_error FLOAT,
-                    outcome VARCHAR(20),
-                    outcome_by INTEGER,
-                    outcome_at DATETIME,
-                    creater_id INTEGER NOT NULL,
-                    create_time DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                    notes TEXT,
-                    del_flag BOOLEAN,
-                    module_address INTEGER,
-                    module_descript TEXT
+                CREATE TABLE Fine_tuning__rebuild (
+                    Fine_tuning_id INTEGER NOT NULL PRIMARY KEY,
+                    Module_id INTEGER NOT NULL,
+                    Arm_id INTEGER NOT NULL,
+                    Parameter_name VARCHAR(100) NOT NULL,
+                    Old_value FLOAT,
+                    Expected_value FLOAT,
+                    Requested_delta FLOAT,
+                    Observed_position FLOAT,
+                    Observed_delta FLOAT,
+                    Deviation FLOAT,
+                    Position_error FLOAT,
+                    Outcome VARCHAR(20),
+                    Outcome_by INTEGER,
+                    Outcome_at DATETIME,
+                    Creator_id INTEGER NOT NULL,
+                    Create_time DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                    Notes TEXT,
+                    Del_flag BOOLEAN,
+                    Module_address TEXT,
+                    Module_descript TEXT
                 );
-                INSERT INTO fine_tuning__rebuild
-                    (id,module_id,unit_id,parameter_name,old_value,new_value,creater_id)
+                INSERT INTO Fine_tuning__rebuild
+                    (Fine_tuning_id,Module_id,Arm_id,Parameter_name,Old_value,Expected_value,Creator_id)
                 VALUES (9,17,32,'rotation',5.0,6.0,1);
             """)
             conn.commit()
@@ -291,7 +284,7 @@ class RecoveryTest(SchemaSyncTestBase):
 
         self.assertNotIn(TARGET + TMP_SUFFIX, self.tables())
         self.assertEqual([(9, 5.0, 6.0)],
-                         self.rows("SELECT id, old_value, new_value FROM fine_tuning"))
+                         self.rows("SELECT Fine_tuning_id, Old_value, Expected_value FROM Fine_tuning"))
 
     def test_recover_helper_returns_false_when_no_temp_table(self):
         self.make_legacy()

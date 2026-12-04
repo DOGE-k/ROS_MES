@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class DeviceBase(BaseModel):
@@ -12,6 +12,7 @@ class DeviceBase(BaseModel):
 
 
 class DeviceCreate(DeviceBase):
+    Module_id: int = Field(ge=0, le=14, description="模块 CAN SEG，必须显式指定")
     creater_id: int = 1
 
 

@@ -72,7 +72,7 @@ def create_fine_tuning_record(
     db_record = models.FineTuning(
         module_id=module_id,
         unit_id=unit_id,
-        module_address=module_id,
+        module_address=str(module_id),
         module_descript=None,
         parameter_name=parameter_name,
         old_value=start,
@@ -87,11 +87,26 @@ def create_fine_tuning_record(
     return db_record
 
 
+def resolve_config_targets(db: Session, config: schemas.FineTuningConfigCreate):
+    """接口仍传硬件编号；V2 配置外键必须存对应数据库行主键。"""
+    unit = db.query(models.Unit).filter_by(
+        Module_id=config.module_id, Arm_id=config.unit_id, Del_flag=False,
+    ).first()
+    sensor = db.query(models.Sensor).filter_by(
+        Module_id=config.module_id, Arm_id=config.unit_id,
+        Device_id=int(config.sensor_id), Del_flag=False,
+    ).first()
+    if unit is None or sensor is None:
+        raise ValueError("机械臂或传感器未登记在指定模块/机械臂中")
+    return unit, sensor
+
+
 def save_fine_tuning_config(
     db: Session,
     config: schemas.FineTuningConfigCreate,
     creater_id: int = 1,
 ):
+    unit_record, sensor = resolve_config_targets(db, config)
     config_dict: Dict[str, Any] = config.model_dump()
     # 备注列：校零保存时写入"校零…"，普通微调保存留空
     notes = config.notes
@@ -111,8 +126,8 @@ def save_fine_tuning_config(
             notes = "校零：三轴基准初始值按 0 记录（人工下发归位后保存）"
     db_config = models.FineTuningConfig(
         module_id=config.module_id,
-        unit_id=config.unit_id,
-        sensor_id=int(config.sensor_id),
+        Unit_id=unit_record.Unit_id,
+        Sensor_id=sensor.Sensor_id,
         config_json=json.dumps(config_dict, ensure_ascii=False),
         creater_id=creater_id,
         notes=notes,
