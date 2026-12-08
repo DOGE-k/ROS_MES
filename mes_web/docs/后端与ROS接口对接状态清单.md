@@ -66,6 +66,8 @@ CmdAck 同一话题混合不同编号空间，`header` 目前也没有可靠的�
 
 微调输入及下发使用本次相对增量，后端以发令前 `start_position` 计算单次动作到位增量 `observed_delta` 与偏差。普通图纸模式主反馈以图纸运动结束后连续有效静止 10 秒锁定的位置为固定基准，`reference_source="drawing_settled"`，后续微调按该固定值计算 `current`。无图纸调试模式沿动作起点口径，来源为 `command_start`。新配置保存 `position_mode="relative"`、`reference_source`、`initial/reference_position`、相对 `current` 与 `raw_current`，旧请求省略来源时默认 `command_start`。历史批次查询继续恢复单次动作相对结果。字段和恢复规则见[接口文档 2.4.3 节](ROS_MES_前后端接口字段文档.md)。
 
+ROS1 微调页按模块、SEG、机械臂和基准周期维护各轴累计。「微调总量」只计入已完成且未标记未动的指令增量。「实际微调总量」使用反馈位置和固定基准，调试模式首笔缺少后端起点时可用可信的提交前编码器位置。限位中断后的部分位移可通过有效反馈计入实际累计。跨模块交接与首笔中断均通过前端夹具验证，现场待联调。
+
 2026-11-14 记录语义对齐：单个轴的一次下发涉及三个不同的量，接口与页面统一叫「初始值（`start_position`）→ 微调量（`position`/`requested_delta`）→ 应到（`expected_position`）」，设备侧回来的是「到位实测（`observed_angle`）」，两者之差才是「偏差（`deviation`）」。`deviation` 的参照系固定为本次 `start_position`，不用图纸固定基准——连续批次各自收敛是正常现象，用基准算会假报超差。固件 `pos_error/100` 单独记为 `position_error`，与 MES 自算偏差来源不同，两者都保留。记录表 `new_value` 旧实现存的是 `old_value + position` 却被当作实测值读取，现改为存应到值并新增 `requested_delta`、`observed_position`、`observed_delta`、`deviation`、`position_error`、`outcome`、`outcome_by`、`outcome_at`。字段对照见[接口文档 2.4.4 节](ROS_MES_前后端接口字段文档.md)。
 
 运动结论由人工判断补齐：批次结束时收到到位写 `moved`，没有到位证据（超时、中断、发令前被拦、反馈断线）写 `unknown` 表示待核实；操作员看现场确认没动时通过 `POST /api/control/finetuning/batches/{batch_id}/axes/{parameter_name}/outcome` 标为 `no_motion`，可撤销。该接口只写判定，不发送运动指令、不改实测字段。选择标记而不是删除记录行，是因为记录行是“CAN 帧已发出”的证据，删掉后无法区分“没发”和“发了没动”。

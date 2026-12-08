@@ -223,6 +223,7 @@ test('over-limit cmd_ack opens centered ElMessageBox.alert with axis name and up
     '@/api/deviceEncoding': evaluate(read('../src/api/deviceEncoding.ts'), {}),
     '@/api/feedbackState': evaluate(read('../src/api/feedbackState.ts'), {}),
     '@/api/drawingBaseline': evaluate(read('../src/api/drawingBaseline.ts'), {}),
+    '@/api/tuningTotals': evaluate(read('../src/api/tuningTotals.ts'), {}),
     '@/stores/debugSettings': debugModule,
   }, {
     window: { location: { protocol: 'http:', host: 'localhost' }, addEventListener() {}, removeEventListener() {} },
@@ -288,9 +289,10 @@ test('workbench hides held session when session hold is off and validates sessio
       expires_at: null, invalidated_at: null, invalid_reason: null,
     };
     const localMap = new Map(sessionHoldEnabled ? [['mes.finetuning.session.settings', JSON.stringify({ enabled: true, ttlMinutes: 30 })]] : []);
+    const snapshots = new Map();
     const sessionModule = evaluate(read('../src/stores/fineTuningSession.ts'), { vue, pinia }, {
       localStorage: { getItem: (k) => (localMap.has(k) ? localMap.get(k) : null), setItem: (k, v) => localMap.set(k, v), removeItem: (k) => localMap.delete(k) },
-      sessionStorage: { getItem: () => null, setItem() {}, removeItem() {}, length: 0, key: () => null },
+      sessionStorage: { getItem: (k) => snapshots.get(k) ?? null, setItem: (k, v) => snapshots.set(k, v), removeItem: (k) => snapshots.delete(k) },
     });
     const debugModule = evaluate(read('../src/stores/debugSettings.ts'), { vue, pinia });
     const scope = vue.effectScope();
@@ -310,6 +312,7 @@ test('workbench hides held session when session hold is off and validates sessio
       '@/api/connectionSettings': { getConnectionSettings: async () => ({ data: { revision: 1, drawing_mode: 'skip' } }) },
       '@/api/deviceEncoding': evaluate(read('../src/api/deviceEncoding.ts'), {}),
       '@/api/drawingBaseline': evaluate(read('../src/api/drawingBaseline.ts'), {}),
+      '@/api/tuningTotals': evaluate(read('../src/api/tuningTotals.ts'), {}),
       '@/api/session': {
         SESSION_REASON_LABELS: { connection_changed: '连接设置已变更', expired: '已超过保持时长' },
         getControlSession: async () => { sessionReads += 1; return { data: { session: held } }; },
@@ -323,9 +326,10 @@ test('workbench hides held session when session hold is off and validates sessio
       performance: { now: () => 1000 },
       setInterval: () => 1, clearInterval() {},
       console: { warn() {}, error() {}, log() {} },
-    }, 'Object.assign(module.exports, { heldSession, handleResumeSessionDirect, loadInitialData });'));
+    }, `Object.assign(module.exports, { heldSession, handleResumeSessionDirect, loadInitialData,
+      activeSessionId, sessionBindings, drawingOptions, selectedDrawingKey, handleDispatchDrawing, enterFineTuningForArm });`));
     await page.loadInitialData();
-    return { page, warnings, navigations, getCounts: () => ({ sessionReads, resumeCalls }) };
+    return { page, warnings, navigations, held, snapshots, getCounts: () => ({ sessionReads, resumeCalls }) };
   };
 
   // 会话保持关闭：绝不拉取旧会话，也不允许直接进微调
@@ -344,4 +348,63 @@ test('workbench hides held session when session hold is off and validates sessio
   assert.equal(stale.navigations.length, 0);
   assert.equal(stale.page.heldSession.value, null);
   assert.ok(stale.warnings.some((w) => w.includes('连接设置已变更')));
+
+  await t.test('a fresh drawing starts current totals and entering again preserves same-generation history', async () => {
+    const { page, snapshots, held } = await runWorkbench({ sessionHoldEnabled: true, resumeResult: { valid: true } });
+    const snapshotKey = 'mes.finetuning.session.snapshot.sess-old';
+    snapshots.set(snapshotKey, JSON.stringify({
+      tuningTotals: { 32: { generation: 'old', sent: { 'done:rotation': 5 } } },
+      armProfiles: { 1: { unitId: 32, batch: { id: 'marked-no-motion', seg: 0 } } },
+    }));
+    page.activeSessionId.value = held.id;
+    page.sessionBindings.value = held.bindings;
+    page.drawingOptions.value = [{ drawingId: 7, drawingName: 'drawing', drawingSource: 'database' }];
+    page.selectedDrawingKey.value = 'database:7';
+    await page.handleDispatchDrawing();
+    page.enterFineTuningForArm();
+
+    const first = JSON.parse(snapshots.get(snapshotKey));
+    const totals = first.tuningTotals['17:0:32'];
+    assert.equal(totals.generation, first.drawingBaselines[32].generation);
+    assert.equal(totals.schemaVersion, 2);
+    assert.deepEqual(totals.sent, {});
+    assert.deepEqual(totals.excludedBatchIds, ['done', 'marked-no-motion']);
+
+    delete totals.schemaVersion;
+    totals.sent['legacy:rotation'] = 5;
+    snapshots.set(snapshotKey, JSON.stringify(first));
+    page.enterFineTuningForArm();
+    assert.deepEqual(JSON.parse(snapshots.get(snapshotKey)).tuningTotals['17:0:32'], totals);
+  });
+
+  await t.test('a workbench drawing starts separate ledgers for every bound module, SEG and arm', async () => {
+    const { page, snapshots, held } = await runWorkbench({ sessionHoldEnabled: true, resumeResult: { valid: true } });
+    const key = 'mes.finetuning.session.snapshot.sess-old';
+    page.activeSessionId.value = held.id;
+    page.sessionBindings.value = [...held.bindings, { module_id: 18, device_id: 18, seg: 1, unit_ids: [32, 64] }];
+    page.drawingOptions.value = [{ drawingId: 7, drawingName: 'drawing', drawingSource: 'database' }];
+    page.selectedDrawingKey.value = 'database:7';
+    await page.handleDispatchDrawing();
+    page.enterFineTuningForArm(17, 32);
+
+    const first = JSON.parse(snapshots.get(key));
+    const generation = first.drawingBaselines[32].generation;
+    for (const scope of ['17:0:32', '18:1:32', '18:1:64']) {
+      assert.equal(first.tuningTotals[scope].generation, generation);
+      assert.deepEqual(first.tuningTotals[scope].sent, {});
+    }
+    first.tuningTotals['18:1:32'].sent['old:rotation'] = 5;
+    first.armProfiles = { 3: { unitId: 32, batch: { id: 'old-partial', module_id: 18, seg: 1 } } };
+    snapshots.set(key, JSON.stringify(first));
+    page.enterFineTuningForArm(18, 64);
+    assert.equal(JSON.parse(snapshots.get(key)).tuningTotals['18:1:32'].sent['old:rotation'], 5);
+
+    await page.handleDispatchDrawing();
+    page.enterFineTuningForArm(17, 32);
+    const next = JSON.parse(snapshots.get(key));
+    assert.notEqual(next.tuningTotals['18:1:32'].generation, generation);
+    assert.deepEqual(next.tuningTotals['18:1:32'].sent, {});
+    assert.deepEqual(next.tuningTotals['18:1:32'].excludedBatchIds, ['old', 'old-partial']);
+    assert.deepEqual(next.tuningTotals['17:0:32'].excludedBatchIds, []);
+  });
 });

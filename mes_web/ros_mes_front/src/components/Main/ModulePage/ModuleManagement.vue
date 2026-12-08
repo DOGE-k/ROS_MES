@@ -508,6 +508,7 @@ import {
 } from "@/api/rosApi";
 import { getConnectionSettings, type ConnectionSettings } from "@/api/connectionSettings";
 import { armIndexFromUnitId } from "@/api/deviceEncoding";
+import { legacyTuningTotals, resetDrawingTuningTotals, tuningTotalsKey } from "@/api/tuningTotals";
 import {
   createDrawingBaseline,
   observeDrawingPosition,
@@ -941,7 +942,7 @@ const handleDispatchDrawing = async () => {
   if (!selectedDrawingObj.value || drawingBusy.value) return;
   drawingBusy.value = true;
   const item = selectedDrawingObj.value;
-  const gen = `wb-${Date.now()}`;
+  const gen = `wb-${globalThis.crypto?.randomUUID?.() || `${Date.now()}_${Math.random().toString(36).slice(2)}`}`;
   openStep2Socket();
   // 在调用后端前即创建基准观测状态，完整捕获图纸下发引发的运动脉冲
   for (const key of Object.keys(step2Baselines)) delete step2Baselines[key];
@@ -1007,23 +1008,46 @@ const enterFineTuningForArm = (targetModuleId?: number, targetUnitId?: number) =
     const existing = sessionStore.loadSnapshot<any>(activeSessionId.value) || {};
     const primaryBaselines: Record<string, DrawingBaselineState> = {};
     const allModuleBaselines: Record<string, Record<string, DrawingBaselineState>> = {};
+    const totals = { ...existing.tuningTotals };
+    const singleModule = sessionBindings.value.length === 1;
     for (const b of sessionBindings.value) {
       const mKey = String(b.module_id);
       allModuleBaselines[mKey] = {};
       for (const uid of b.unit_ids) {
         const baseline = step2Baselines[`${b.module_id}:${uid}`];
         if (!baseline) continue;
-        const copy = JSON.parse(JSON.stringify(baseline));
+        const key = tuningTotalsKey(Number(b.module_id), Number(b.seg), Number(uid));
+        const legacy = legacyTuningTotals(existing, b, uid, singleModule);
+        const priorBaseline = existing.crossModuleDrawingBaselines?.[mKey]?.[uid] ??
+          (legacy || singleModule ? existing.drawingBaselines?.[uid] : undefined);
+        const sameGeneration = priorBaseline?.generation === baseline.generation && priorBaseline.seg === baseline.seg &&
+          priorBaseline.unitId === baseline.unitId && priorBaseline.connectionRevision === baseline.connectionRevision;
+        const copy = JSON.parse(JSON.stringify(sameGeneration && priorBaseline.status === 'locked' ? priorBaseline : baseline));
         allModuleBaselines[mKey][String(uid)] = copy;
         if (Number(b.module_id) === Number(primary.module_id)) {
           primaryBaselines[String(uid)] = copy;
         }
+        if (!baseline.confirmed || baseline.status === 'failed' || baseline.seg !== Number(b.seg) ||
+            baseline.unitId !== Number(uid) || baseline.connectionRevision !== connectionRevision.value) continue;
+        const prior = totals[key] ?? legacy;
+        // 同周期的旧账本可能缺失或已有未知历史，保留其原始状态。
+        if (sameGeneration) {
+          if (prior) totals[key] = prior;
+          continue;
+        }
+        const oldBatches = Object.values(existing.armProfiles ?? {}).flatMap((profile: any) => {
+          const batch = profile?.batch;
+          return Number(profile?.unitId) === Number(uid) && batch?.id && batch.seg === baseline.seg &&
+            (batch.module_id == null ? singleModule : Number(batch.module_id) === Number(b.module_id)) ? [batch.id] : [];
+        });
+        totals[key] = resetDrawingTuningTotals(baseline.generation, prior, oldBatches);
       }
     }
     sessionStore.saveSnapshot(activeSessionId.value, {
       ...existing,
       drawingBaselines: Object.keys(primaryBaselines).length ? primaryBaselines : existing.drawingBaselines,
       crossModuleDrawingBaselines: allModuleBaselines,
+      tuningTotals: totals,
       drawingSimulated: drawingSimulated.value,
       sharedDrawingId: selectedDrawingObj.value.drawingSource === 'builtin_mock' ? 0 : Number(selectedDrawingObj.value.drawingId || 0),
       sharedDrawingSource: selectedDrawingObj.value.drawingSource || 'database',

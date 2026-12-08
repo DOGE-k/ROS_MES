@@ -166,7 +166,7 @@
                   <span v-if="axisInitialVisible" class="real-time-tag">初始值: {{ displayAxisInitial(0) }}</span>
                   <div class="axis-target-summary">
                     <span class="real-time-tag is-target">应到: {{ displayAxisTarget(0) }}</span>
-                    <span class="real-time-tag" title="同一基准以来已下发的带符号增量累计，不含未下发输入；不代表设备已运动">微调总量: {{ displayAxisTotal(0) }}</span>
+                    <span class="real-time-tag" :title="axisTotalTitle">微调总量: {{ displayAxisTotal(0) }}</span>
                     <span class="real-time-tag" :title="'ROS 实测位置减固定基准 · ' + fieldStatusLabel(adjustmentKeys[0])">实际微调总量: {{ displayAxisActualTotal(0) }}</span>
                   </div>
                 </div>
@@ -200,7 +200,7 @@
                   <span v-if="axisInitialVisible" class="real-time-tag">初始值: {{ displayAxisInitial(1) }}</span>
                   <div class="axis-target-summary">
                     <span class="real-time-tag is-target">应到: {{ displayAxisTarget(1) }}</span>
-                    <span class="real-time-tag" title="同一基准以来已下发的带符号增量累计，不含未下发输入；不代表设备已运动">微调总量: {{ displayAxisTotal(1) }}</span>
+                    <span class="real-time-tag" :title="axisTotalTitle">微调总量: {{ displayAxisTotal(1) }}</span>
                     <span class="real-time-tag" :title="'ROS 实测位置减固定基准 · ' + fieldStatusLabel(adjustmentKeys[1])">实际微调总量: {{ displayAxisActualTotal(1) }}</span>
                   </div>
                 </div>
@@ -232,7 +232,7 @@
                   <span v-if="axisInitialVisible" class="real-time-tag">初始值: {{ displayAxisInitial(2) }}</span>
                   <div class="axis-target-summary">
                     <span class="real-time-tag is-target">应到: {{ displayAxisTarget(2) }}</span>
-                    <span class="real-time-tag" title="同一基准以来已下发的带符号增量累计，不含未下发输入；不代表设备已运动">微调总量: {{ displayAxisTotal(2) }}</span>
+                    <span class="real-time-tag" :title="axisTotalTitle">微调总量: {{ displayAxisTotal(2) }}</span>
                     <span class="real-time-tag" :title="'ROS 实测位置减固定基准 · ' + fieldStatusLabel(adjustmentKeys[2])">实际微调总量: {{ displayAxisActualTotal(2) }}</span>
                   </div>
                 </div>
@@ -450,6 +450,7 @@ import {
   tickDrawingBaseline, interruptDrawingBaseline, restoreDrawingBaseline, type DrawingBaselineState,
   DRAWING_BASELINE_STABLE_MS, DRAWING_BASELINE_MAX_SAMPLE_GAP_MS,
 } from '@/api/drawingBaseline';
+import { legacyTuningTotals, newTuningTotals, resetDrawingTuningTotals, tuningTotalsKey, type AxisTuningTotals } from '@/api/tuningTotals';
 import {
   armIndexFromUnitId,
   axisDeviceId,
@@ -535,14 +536,22 @@ const confirmedUnitIds = ref<number[]>([]);
 const confirmedSeg = ref<number | null>(null);
 const feedbackMarks = reactive(emptyFeedbackMarks());
 const drawingBaselines = reactive<Record<string, DrawingBaselineState>>({});
+const crossModuleDrawingBaselines = reactive<Record<string, Record<string, DrawingBaselineState>>>({});
 // 只供展示的本机会话累计，不参与应到计算或运动下发。
-interface AxisTuningTotals {
-  generation: string;
-  origins: Array<number | null>;
-  sent: Record<string, number>;
-  excludedBatchIds?: string[];
-}
 const tuningTotals = reactive<Record<string, AxisTuningTotals>>({});
+interface DebugOriginEvidence {
+  preview: number | null;
+  sample: { position: number; receivedAt: number } | null;
+  submission: { requestId: string; position: number | null } | null;
+  started: boolean;
+}
+const debugOrigins = reactive(new WeakMap<AxisTuningTotals, DebugOriginEvidence[]>());
+const debugOriginEvidence = (totals: AxisTuningTotals, index: number) => {
+  if (!debugOrigins.has(totals)) {
+    debugOrigins.set(totals, [0, 1, 2].map(() => ({ preview: null, sample: null, submission: null, started: false })));
+  }
+  return debugOrigins.get(totals)![index];
+};
 const feedbackClock = ref(performance.now());
 const feedbackConnected = ref(false);
 const timeouts = feedbackTimeouts(import.meta.env);
@@ -708,38 +717,58 @@ const displayAxisCurrent = (index: number) => {
   return actual === null ? '—' : actual.toFixed(2);
 };
 const activeTuningTotals = () => {
-  const totals = tuningTotals[String(initConfig.unitId)];
-  const generation = isDebugMode.value ? 'debug' : activeDrawingBaseline.value?.generation;
+  const totals = tuningTotals[tuningTotalsKey(Number(moduleId.value), confirmedSeg.value, initConfig.unitId)];
+  const baseline = activeDrawingBaseline.value;
+  const generation = isDebugMode.value ? 'debug' : baseline?.confirmed && baseline.status !== 'failed' ? baseline.generation : null;
   return totals?.generation === generation ? totals : null;
 };
+const axisTotalTitle = computed(() => {
+  const totals = activeTuningTotals();
+  if (totals && totals.schemaVersion !== 2) {
+    return isDebugMode.value ? '历史累计待核实，开始新会话后重新统计' : '历史累计待核实，重新下发图纸后重新统计';
+  }
+  return '同一基准以来，已完成且未标记未动的指令增量（含正负方向）';
+});
 const displayAxisTotal = (index: number) => {
   const totals = activeTuningTotals();
-  if (!totals) return '—';
+  if (totals?.schemaVersion !== 2) return '—';
   const value = Object.entries(totals.sent).reduce((sum, [key, delta]) =>
     key.endsWith(':' + adjustmentKeys[index]) ? sum + delta : sum, 0);
   return formatStepSigned(Math.abs(value) < 0.005 ? 0 : value, axisUnitOf(index));
 };
 const displayAxisActualTotal = (index: number) => {
   const totals = activeTuningTotals();
-  const origin = isDebugMode.value ? totals?.origins[index]
+  const evidence = totals && debugOrigins.get(totals)?.[index];
+  const debugOrigin = totals && (totals.origins[index] ?? (!evidence?.started ? evidence?.preview : null));
+  const origin = isDebugMode.value ? debugOrigin
     : activeDrawingBaseline.value?.status === 'locked' ? activeDrawingBaseline.value.values?.[index] : null;
   const current = finiteFeedbackNumber(armList.device[index].current);
-  if (!totals || origin == null || current === null || feedbackMarks[adjustmentKeys[index]].receivedAt === null) return '—';
+  if (origin == null || current === null || feedbackMarks[adjustmentKeys[index]].receivedAt === null) return '—';
   const value = current - origin;
   return formatStepSigned(Math.abs(value) < 0.005 ? 0 : value, axisUnitOf(index));
 };
-// 后端同批次轮询、结论标记和恢复不能重复累计。pending 未下发，不计入。
+// 同批次同轴的结果覆盖原账，重复轮询或人工判定不会重复累计。
 const recordTuningTotals = (batch: FineTuningBatch) => {
   const totals = activeTuningTotals();
-  if (!totals || !batch.id || totals.excludedBatchIds?.includes(batch.id)) return;
+  if (totals?.schemaVersion !== 2 || batch.seg !== confirmedSeg.value || !batch.id || totals.excludedBatchIds?.includes(batch.id)) return;
   for (const step of batch.steps) {
     const index = adjustmentKeys.indexOf(step.parameter_name as AxisParameterName);
+    if (index < 0) continue;
+    if (isDebugMode.value && step.status !== 'pending' && totals.origins[index] === null) {
+      const evidence = debugOriginEvidence(totals, index);
+      if (!evidence.started) {
+        evidence.started = true;
+        const submitted = evidence.submission;
+        totals.origins[index] = stepNumber(step.start_position) ?? (submitted?.requestId === batch.request_id ? submitted.position : null);
+      }
+    }
+    const key = batch.id + ':' + step.parameter_name;
     const delta = stepNumber(step.position);
-    if (index < 0 || step.status === 'pending' || delta === null) continue;
-    const firstForAxis = !Object.keys(totals.sent).some(key => key.endsWith(':' + step.parameter_name));
-    totals.sent[batch.id + ':' + step.parameter_name] = delta;
-    const start = stepNumber(step.start_position);
-    if (isDebugMode.value && firstForAxis && start !== null) totals.origins[index] = start;
+    if (step.status === 'completed' && step.outcome !== 'no_motion' && delta !== null) {
+      totals.sent[key] = delta;
+    } else {
+      delete totals.sent[key];
+    }
   }
 };
 // 本轴在当前批次里已登记的步骤（pending 表示还没轮到，不算已下发）
@@ -1033,7 +1062,7 @@ const togglePointCloudViews = () => {
   showPointCloudViews.value = !showPointCloudViews.value;
 };
 
-const updateAxisCurrent = (index: number, position: number) => {
+const updateAxisCurrent = (index: number, position: number, validEncoderSample = false) => {
   const axis = armList.device[index] as any;
   // 基准初始值固定为 0：首帧反馈只更新实测值，不能当基准
   axis.initial = 0;
@@ -1042,7 +1071,12 @@ const updateAxisCurrent = (index: number, position: number) => {
   axis.referenceReady = finiteFeedbackNumber(axis.referencePosition) !== null;
   markReceived(adjustmentKeys[index]);
   const totals = activeTuningTotals();
-  if (isDebugMode.value && totals && totals.origins[index] === null) totals.origins[index] = position;
+  if (validEncoderSample && isDebugMode.value && totals?.schemaVersion === 2 && totals.origins[index] === null) {
+    const evidence = debugOriginEvidence(totals, index);
+    if (evidence.started) return;
+    evidence.sample = { position, receivedAt: performance.now() };
+    evidence.preview ??= position;
+  }
 };
 
 const syncActiveDrawingSamples = () => {
@@ -1082,7 +1116,7 @@ const observeDrawingFeedback = (feedback: any) => {
 };
 
 const applyMockInitialFeedback = () => {
-  [0, 1, 2].forEach((index) => updateAxisCurrent(index, 0));
+  [0, 1, 2].forEach((index) => updateAxisCurrent(index, 0, true));
 };
 
 const applyImuFeedback = (feedback: any) => {
@@ -1370,13 +1404,16 @@ const applyFeedback = (feedback: any) => {
     feedback.data_type === "swing_axis_encoder" ||
     feedback.data_type === "telescope_axis_encoder"
   ) {
-    if (position === null || feedback.position_valid === false) {
-      return;
-    }
     const index = feedbackDeviceIndex[Number(feedback.device_id)];
     const expectedTypes = ['rotation_axis_encoder', 'swing_axis_encoder', 'telescope_axis_encoder'];
     if (index !== undefined && (feedback.data_type === 'axis_encoder' || feedback.data_type === expectedTypes[index])) {
-      updateAxisCurrent(index, position);
+      if (position === null || feedback.position_valid === false) {
+        const totals = activeTuningTotals();
+        const evidence = totals && debugOrigins.get(totals)?.[index];
+        if (evidence) evidence.sample = null;
+        return;
+      }
+      updateAxisCurrent(index, position, true);
       feedbackConnected.value = true;
     }
     return;
@@ -1602,7 +1639,7 @@ const confirmInitConfig = async () => {
       for (const key of Object.keys(drawingBaselines)) delete drawingBaselines[key];
       for (const key of Object.keys(tuningTotals)) delete tuningTotals[key];
       if (isDebugMode.value) for (const unitId of confirmedUnitIds.value) {
-        tuningTotals[String(unitId)] = { generation: 'debug', origins: [null, null, null], sent: {} };
+        tuningTotals[tuningTotalsKey(Number(moduleId.value), confirmedSeg.value, unitId)] = newTuningTotals('debug');
       }
     }
     let firstDrawingResponse: any = null;
@@ -1621,17 +1658,10 @@ const confirmInitConfig = async () => {
           generation: drawingGeneration, unitId, seg: Number(drawingSeg), connectionRevision: drawingRevision,
           drawingId: builtinDrawing ? null : drawingId, drawingSource: builtinDrawing ? 'builtin_mock' : 'database',
         }, seeds);
-        const oldTotals = tuningTotals[String(unitId)];
-        const priorBatchIds = Object.keys(oldTotals?.sent || {}).map(key => key.slice(0, key.lastIndexOf(':')));
-        if (batchState.value?.unit_id === unitId && batchState.value.id) priorBatchIds.push(batchState.value.id);
-        tuningTotals[String(unitId)] = { generation: drawingGeneration, origins: [null, null, null], sent: {},
-          excludedBatchIds: [...new Set([...(oldTotals?.excludedBatchIds || []), ...priorBatchIds])] };
       }
       // 若为重新下发图纸，清空其他模块旧缓存基准（全部已绑模块均会随作业级图纸重新运动）
       if (dialogMode.value === 'redraw') {
-        for (const key of Object.keys(crossModuleProfiles)) {
-          if (crossModuleProfiles[key]?.baseline) delete crossModuleProfiles[key].baseline;
-        }
+        for (const key of Object.keys(crossModuleDrawingBaselines)) delete crossModuleDrawingBaselines[key];
       }
       if (!noRosDebug && !feedbackSocket) connectFeedbackSocket();
       for (const unit of confirmedUnits) {
@@ -1652,7 +1682,27 @@ const confirmInitConfig = async () => {
         }
         firstDrawingResponse ||= response;
       }
-      drawingScope.forEach(unitId => confirmDrawingBaseline(drawingBaselines[String(unitId)], performance.now()));
+      const confirmedAt = performance.now();
+      for (const binding of sessionBindings.value) {
+        const bindingModule = Number(binding.module_id);
+        const isActiveModule = bindingModule === Number(moduleId.value);
+        const baselines = isActiveModule ? drawingBaselines : (crossModuleDrawingBaselines[bindingModule] = {});
+        for (const unitId of binding.unit_ids) {
+          const key = tuningTotalsKey(bindingModule, Number(binding.seg), Number(unitId));
+          const baseline = isActiveModule ? baselines[unitId] : createDrawingBaseline({
+            generation: drawingGeneration, unitId: Number(unitId), seg: Number(binding.seg),
+            connectionRevision: drawingRevision, drawingId: builtinDrawing ? null : drawingId,
+            drawingSource: builtinDrawing ? 'builtin_mock' : 'database',
+          });
+          if (!baseline) continue;
+          if (!isActiveModule && (firstDrawingResponse?.simulated || builtinDrawing)) baseline.motionObserved = true;
+          confirmDrawingBaseline(baseline, confirmedAt);
+          baselines[unitId] = baseline;
+          const oldBatches = [batchState.value, ...Object.values(armProfiles).map(profile => profile.batch)]
+            .filter(batch => batch?.id && batch.module_id === bindingModule && batch.seg === Number(binding.seg) && batch.unit_id === Number(unitId));
+          tuningTotals[key] = resetDrawingTuningTotals(drawingGeneration, tuningTotals[key], oldBatches.map(batch => batch.id));
+        }
+      }
     }
 
     const activeUnit = confirmedUnits[0];
@@ -1757,6 +1807,19 @@ const applyBatch = (batch: FineTuningBatch, preserveDrafts = false) => {
     batchTimer = undefined;
   }
   saveActiveProfile();
+};
+
+const applyRecoveredBatch = (batch: FineTuningBatch, preserveDrafts: boolean) => {
+  const totals = activeTuningTotals();
+  if (totals?.schemaVersion === 2 && batch.id && batch.module_id === Number(moduleId.value) &&
+      batch.unit_id === initConfig.unitId && batch.seg === confirmedSeg.value && batch.request_id !== batchState.value?.request_id &&
+      !totals.excludedBatchIds?.includes(batch.id) &&
+      !batch.steps.some(step => Object.prototype.hasOwnProperty.call(totals.sent, `${batch.id}:${step.parameter_name}`))) {
+    // 由活动批次接口发现的记录可能来自重下图纸前或其他标签页。
+    // 恢复其控制状态，但后续轮询和人工标记也不能让它进入本地新周期。
+    totals.excludedBatchIds = [...(totals.excludedBatchIds ?? []), batch.id];
+  }
+  applyBatch(batch, preserveDrafts);
 };
 
 // 手动点“刷新执行状态”时回执一次，自动轮询保持静默，避免每秒弹提示
@@ -1895,6 +1958,22 @@ const confirmAdjustments = async () => {
     }
   });
   const requestId = globalThis.crypto?.randomUUID?.() || `batch_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  const totals = activeTuningTotals();
+  if (isDebugMode.value && totals?.schemaVersion === 2) {
+    const now = performance.now();
+    for (const item of pending) {
+      const index = adjustmentKeys.indexOf(item.parameter_name);
+      if (totals.origins[index] !== null) continue;
+      const evidence = debugOriginEvidence(totals, index);
+      const sample = evidence.sample;
+      if (!evidence.started) {
+        const usableSample = sample && (feedbackConnected.value || noRosDebug) &&
+          !feedbackMarks[item.parameter_name].historical && now - sample.receivedAt < timeouts.axis &&
+          sample.position === finiteFeedbackNumber(armList.device[index].current);
+        evidence.submission = { requestId, position: usableSample ? sample.position : null };
+      }
+    }
+  }
   batchState.value = { id: '', request_id: requestId, module_id: Number(moduleId.value), unit_id: Number(initConfig.unitId), seg: Number(confirmedSeg.value),
     status: 'submitting', message: '正在登记本次调整', target_locked: true, steps: pending.map(item => ({ ...item, device_id: 0, status: 'pending' })) };
   const submittingBatch = batchState.value;
@@ -1916,7 +1995,7 @@ const confirmAdjustments = async () => {
       try {
         const active = await getActiveFineTuningBatch(Number(moduleId.value), Number(initConfig.unitId));
         if (!isCurrent()) return;
-        if (active.data) { applyBatch(active.data); startBatchPolling(); return; }
+        if (active.data) { applyRecoveredBatch(active.data, false); startBatchPolling(); return; }
         batchState.value.target_locked = false;
         batchState.value.status = 'blocked';
         busy.value = false;
@@ -2086,6 +2165,9 @@ const buildSessionSnapshot = () => {
     sharedDrawingViews: sharedDrawingViews.value.map((item) => ({ ...item })),
     armProfiles: profiles,
     drawingBaselines: JSON.parse(JSON.stringify(drawingBaselines)),
+    crossModuleDrawingBaselines: JSON.parse(JSON.stringify({
+      ...crossModuleDrawingBaselines, [Number(moduleId.value)]: drawingBaselines,
+    })),
     tuningTotals: JSON.parse(JSON.stringify(tuningTotals)),
   };
 };
@@ -2114,6 +2196,37 @@ const clearSessionState = () => {
 
 const notifySessionUnavailable = (reason: string | null) => {
   ElMessage.warning(`上次会话不可续接：${SESSION_REASON_LABELS[reason || ""] || "已失效"}，请重新握手`);
+};
+
+const restoreBindingTotals = (snapshot: any, binding: ControlSessionBinding, singleModule: boolean) => {
+  const module = Number(binding.module_id);
+  for (const uid of binding.unit_ids.map(Number)) {
+    const key = tuningTotalsKey(module, Number(binding.seg), uid);
+    const saved = snapshot?.tuningTotals?.[key] ?? legacyTuningTotals(snapshot, binding, uid, singleModule);
+    const generation = isDebugMode.value ? 'debug' : crossModuleDrawingBaselines[module]?.[uid]?.generation;
+    if (!saved || saved.generation !== generation ||
+        (saved.schemaVersion !== undefined && saved.schemaVersion !== 2) ||
+        !Array.isArray(saved.origins) || saved.origins.length !== 3 ||
+        !saved.origins.every((value: unknown) => value === null || typeof value === 'number' && Number.isFinite(value)) ||
+        !saved.sent || typeof saved.sent !== 'object' || Array.isArray(saved.sent) ||
+        !Object.values(saved.sent).every(value => typeof value === 'number' && Number.isFinite(value)) ||
+        (saved.excludedBatchIds !== undefined && (!Array.isArray(saved.excludedBatchIds) ||
+          !saved.excludedBatchIds.every((value: unknown) => typeof value === 'string')))) continue;
+    const restored: AxisTuningTotals = JSON.parse(JSON.stringify(saved));
+    if (restored.schemaVersion === undefined && Object.keys(restored.sent).length === 0) restored.schemaVersion = 2;
+    tuningTotals[key] = restored;
+    if (!isDebugMode.value || restored.schemaVersion !== 2) continue;
+    // 快照只留每臂最近一批。有过批次时，空原点可能来自更早一次无起点的中断。
+    const hasBatch = Object.values(snapshot?.armProfiles ?? {}).some((profile: any) => {
+      const batch = profile?.batch;
+      return Number(profile?.unitId) === uid && batch && Number(batch.module_id) === module && Number(batch.seg) === Number(binding.seg);
+    });
+    if (hasBatch || Object.keys(restored.sent).length > 0) {
+      for (let index = 0; index < 3; index++) {
+        if (restored.origins[index] === null) debugOriginEvidence(tuningTotals[key], index).started = true;
+      }
+    }
+  }
 };
 
 const restoreSessionContext = async (session: ControlSession, expectedModuleId: number | null = null) => {
@@ -2152,33 +2265,33 @@ const restoreSessionContext = async (session: ControlSession, expectedModuleId: 
   confirmedSeg.value = rawSeg;
   confirmedConnectionRevision.value = session.connection_revision ?? null;
   confirmedUnitIds.value = (targetBinding?.unit_ids ?? session.unit_ids).map((item) => Number(item));
+  const bindings = session.bindings?.length ? session.bindings : [{
+    module_id: Number(moduleId.value), device_id: initConfig.deviceId, seg: rawSeg,
+    x: moduleX.value, y: moduleY.value, unit_ids: confirmedUnitIds.value,
+  }];
   for (const key of Object.keys(drawingBaselines)) delete drawingBaselines[key];
-  for (const [key, saved] of Object.entries(snapshot?.drawingBaselines ?? {})) {
-    const baseline = restoreDrawingBaseline(saved);
-    if (baseline && baseline.seg === confirmedSeg.value && baseline.connectionRevision === confirmedConnectionRevision.value &&
-        confirmedUnitIds.value.includes(baseline.unitId) && key === String(baseline.unitId)) drawingBaselines[key] = baseline;
-  }
-
+  for (const key of Object.keys(crossModuleDrawingBaselines)) delete crossModuleDrawingBaselines[key];
   for (const key of Object.keys(tuningTotals)) delete tuningTotals[key];
-  for (const [key, raw] of Object.entries(snapshot?.tuningTotals ?? {})) {
-    const saved = raw as AxisTuningTotals;
-    const generation = isDebugMode.value ? 'debug' : drawingBaselines[key]?.generation;
-    if (!confirmedUnitIds.value.includes(Number(key)) || !saved || saved.generation !== generation ||
-        !Array.isArray(saved.origins) || saved.origins.length !== 3 ||
-        !saved.origins.every(value => value === null || stepNumber(value) !== null) ||
-        !saved.sent || typeof saved.sent !== 'object' || Array.isArray(saved.sent) ||
-        !Object.values(saved.sent).every(value => stepNumber(value) !== null) ||
-        (saved.excludedBatchIds !== undefined && (!Array.isArray(saved.excludedBatchIds) ||
-          !saved.excludedBatchIds.every(value => typeof value === 'string')))) continue;
-    tuningTotals[key] = JSON.parse(JSON.stringify(saved));
-  }
-  if (isDebugMode.value && route.query.from_workbench === '1') {
-    for (const uid of confirmedUnitIds.value) {
-      if (!tuningTotals[String(uid)]) {
-        tuningTotals[String(uid)] = { generation: 'debug', origins: [null, null, null], sent: {} };
+  for (const binding of bindings) {
+    const module = Number(binding.module_id);
+    const baselines = crossModuleDrawingBaselines[module] = {} as Record<string, DrawingBaselineState>;
+    for (const uid of binding.unit_ids.map(Number)) {
+      const saved = snapshot?.crossModuleDrawingBaselines?.[module]?.[uid] ??
+        (module === Number(moduleId.value) ? snapshot?.drawingBaselines?.[uid] : undefined);
+      const baseline = restoreDrawingBaseline(saved);
+      if (baseline && baseline.unitId === uid && baseline.seg === Number(binding.seg) &&
+          baseline.connectionRevision === confirmedConnectionRevision.value &&
+          (!snapshot?.sharedDrawingSource || snapshot.sharedDrawingSource === baseline.drawingSource) &&
+          (!snapshot?.sharedDrawingId || Number(snapshot.sharedDrawingId) === baseline.drawingId)) baselines[uid] = baseline;
+    }
+    restoreBindingTotals(snapshot, binding, bindings.length === 1);
+    if (isDebugMode.value && !snapshot && route.query.from_workbench === '1') {
+      for (const uid of binding.unit_ids) {
+        tuningTotals[tuningTotalsKey(module, Number(binding.seg), Number(uid))] = newTuningTotals('debug');
       }
     }
   }
+  Object.assign(drawingBaselines, crossModuleDrawingBaselines[Number(moduleId.value)]);
 
   const unitRes: any = await getUnitsByDeviceApi(initConfig.deviceId);
   const units = Array.isArray(unitRes) ? unitRes : Array.isArray(unitRes.data) ? unitRes.data : [];
@@ -2206,7 +2319,8 @@ const restoreSessionContext = async (session: ControlSession, expectedModuleId: 
   const rowId = Number(snapshot?.selectedArmRowId || 0) || Number(fallbackUnit.id);
   const profile = armProfiles[String(rowId)];
   // 快照里的臂可能已被删除或不再属于本次绑定，必须改用仍在会话中的臂
-  const profileUsable = Boolean(profile?.configured) && confirmedUnitIds.value.includes(Number(profile.unitId));
+  const profileUsable = Boolean(profile?.configured) && armIdList.value.some((unit: any) =>
+    Number(unit.id) === rowId && Number(unit.Unit_ID) === Number(profile.unitId) && confirmedUnitIds.value.includes(Number(unit.Unit_ID)));
   if (profileUsable) {
     selectedArmRowId.value = rowId;
     restoreArmProfile(profile);
@@ -2250,31 +2364,18 @@ const restoreSessionContext = async (session: ControlSession, expectedModuleId: 
 
   // 若从工作台步骤 2 刚下发完图纸进入，继承步骤 2 的图纸上下文、三视图与跨模块基准观测状态
   if (route.query.from_workbench === '1' && !isDebugMode.value) {
-    const qDrawingId = Number(route.query.drawing_id || 0);
-    const qDrawingSource = route.query.drawing_source === 'builtin_mock' ? 'builtin_mock' : 'database';
+    const cachedBaseline = activeDrawingBaseline.value;
+    const qDrawingId = Number(route.query.drawing_id ?? (cachedBaseline?.confirmed ? cachedBaseline.drawingId : 0));
+    const qDrawingSource = (route.query.drawing_source ?? (cachedBaseline?.confirmed ? cachedBaseline.drawingSource : null)) === 'builtin_mock'
+      ? 'builtin_mock' : 'database';
     const isSimulatedDrawing = route.query.drawing_simulated === '1' || snapshot?.drawingSimulated === true || qDrawingSource === 'builtin_mock';
     if (isSimulatedDrawing) drawingSimulated.value = true;
-    // 预载步骤 2 缓存的跨模块基准状态，切到其他模块时直接继承
-    if (snapshot?.crossModuleDrawingBaselines && typeof snapshot.crossModuleDrawingBaselines === 'object') {
-      for (const [mKey, modBaselines] of Object.entries(snapshot.crossModuleDrawingBaselines as Record<string, Record<string, any>>)) {
-        if (!modBaselines || typeof modBaselines !== 'object') continue;
-        for (const [uKey, rawB] of Object.entries(modBaselines)) {
-          const restored = restoreDrawingBaseline(rawB);
-          if (!restored) continue;
-          if (Number(mKey) === Number(moduleId.value) && confirmedUnitIds.value.includes(Number(uKey)) && !drawingBaselines[uKey]) {
-            drawingBaselines[uKey] = restored;
-          } else if (Number(mKey) !== Number(moduleId.value)) {
-            const cmKey = `${mKey}:${uKey}`;
-            crossModuleProfiles[cmKey] = { ...(crossModuleProfiles[cmKey] || {}), baseline: JSON.parse(JSON.stringify(restored)) };
-          }
-        }
-      }
-    }
     if ((qDrawingId > 0 || qDrawingSource === 'builtin_mock') && !initConfig.drawingId && initConfig.drawingSource !== 'builtin_mock') {
       sharedDrawingId.value = qDrawingSource === 'builtin_mock' ? 0 : qDrawingId;
       sharedDrawingSource.value = qDrawingSource;
       initConfig.drawingId = sharedDrawingId.value;
       initConfig.drawingSource = sharedDrawingSource.value;
+      pointCloudViews.value = sharedDrawingViews.value.map(v => ({ ...v }));
       if (route.query.views_ready === '1') {
         const rev = confirmedConnectionRevision.value !== null ? `?connection_revision=${confirmedConnectionRevision.value}` : '';
         sharedDrawingViews.value = [
@@ -2315,11 +2416,15 @@ const restoreSessionContext = async (session: ControlSession, expectedModuleId: 
       }
     }
   }
+  if (!sessionStore.enabled && snapshot?.tuningTotals) {
+    // 关闭续接时，账本只用于当次交接。保留快照里的基准，避免下一次把上次交接的初始零误作历史累计。
+    delete snapshot.tuningTotals;
+    sessionStore.saveSnapshot(session.id, snapshot);
+  }
   return true;
 };
 
 // 跨模块已绑定清单与切换支持（配合三步式联调工作台）
-const crossModuleProfiles = reactive<Record<string, any>>({});
 const sessionBindings = computed<ControlSessionBinding[]>(() => {
   if (activeSession.value?.bindings?.length) {
     return activeSession.value.bindings;
@@ -2356,52 +2461,41 @@ const switchToBoundArm = async (binding: ControlSessionBinding, targetUnitId: nu
     if (matched) await handleArmSwitch(Number(matched.id));
     return;
   }
-  // 跨模块切换：先保存当前模块下该臂状态
-  saveActiveProfile(true);
-  crossModuleProfiles[`${moduleId.value}:${initConfig.unitId}`] = {
-    profile: armProfiles[String(initConfig.unitRowId)]
-      ? JSON.parse(JSON.stringify(armProfiles[String(initConfig.unitRowId)]))
-      : null,
-    baseline: drawingBaselines[String(initConfig.unitId)]
-      ? JSON.parse(JSON.stringify(drawingBaselines[String(initConfig.unitId)]))
-      : null,
-    totals: tuningTotals[String(initConfig.unitId)]
-      ? JSON.parse(JSON.stringify(tuningTotals[String(initConfig.unitId)]))
-      : null,
-  };
-
-  // 切换到目标模块上下文
-  moduleId.value = Number(binding.module_id);
-  moduleX.value = binding.x ?? null;
-  moduleY.value = binding.y ?? null;
-  initConfig.deviceId = Number(binding.device_id ?? binding.module_id);
-  moduleDisplay.value = moduleX.value !== null && moduleY.value !== null
-    ? `模块 ${moduleId.value} (${moduleX.value},${moduleY.value})`
-    : `模块 ${moduleId.value}`;
-  confirmedSeg.value = Number(binding.seg);
-  confirmedUnitIds.value = binding.unit_ids.map(item => Number(item));
-
+  const targetModule = Number(binding.module_id);
+  const targetDevice = Number(binding.device_id ?? binding.module_id);
+  const switchGeneration = ++configurationGeneration;
   try {
-    const unitRes: any = await getUnitsByDeviceApi(initConfig.deviceId);
+    const unitRes: any = await getUnitsByDeviceApi(targetDevice);
+    if (configurationGeneration !== switchGeneration || busy.value) return;
     const units = Array.isArray(unitRes) ? unitRes : Array.isArray(unitRes?.data) ? unitRes.data : [];
-    const boundUnits = units.filter((item: any) => confirmedUnitIds.value.includes(Number(item.Unit_ID)));
-    armIdList.value = boundUnits.length ? boundUnits : units;
-    const targetUnit = armIdList.value.find((item: any) => Number(item.Unit_ID) === Number(targetUnitId)) || armIdList.value[0];
+    const unitIds = binding.unit_ids.map(Number);
+    const boundUnits = units.filter((item: any) => unitIds.includes(Number(item.Unit_ID)));
+    const targetUnit = boundUnits.find((item: any) => Number(item.Unit_ID) === Number(targetUnitId));
     if (!targetUnit) {
       ElMessage.warning(`模块 ${binding.module_id} 下未找到机械臂 ${targetUnitId}`);
       return;
     }
 
-    for (const key of Object.keys(armProfiles)) delete armProfiles[key];
+    // 模块下的所有臂都保留各自的基准，操作记录以 Unit 行 ID 保存在原有会话快照中。
+    saveActiveProfile(true);
+    crossModuleDrawingBaselines[Number(moduleId.value)] = { ...drawingBaselines };
+    moduleId.value = targetModule;
+    moduleX.value = binding.x ?? null;
+    moduleY.value = binding.y ?? null;
+    initConfig.deviceId = targetDevice;
+    moduleDisplay.value = moduleX.value !== null && moduleY.value !== null
+      ? `模块 ${moduleId.value} (${moduleX.value},${moduleY.value})`
+      : `模块 ${moduleId.value}`;
+    confirmedSeg.value = Number(binding.seg);
+    confirmedUnitIds.value = unitIds;
+    armIdList.value = boundUnits;
     for (const key of Object.keys(drawingBaselines)) delete drawingBaselines[key];
-    for (const key of Object.keys(tuningTotals)) delete tuningTotals[key];
-
-    const savedKey = `${binding.module_id}:${targetUnit.Unit_ID}`;
-    const saved = crossModuleProfiles[savedKey];
-    if (saved?.baseline) {
-      const restoredBaseline = restoreDrawingBaseline(saved.baseline);
-      if (restoredBaseline) drawingBaselines[String(targetUnit.Unit_ID)] = restoredBaseline;
-    } else if (!isDebugMode.value && (sharedDrawingId.value > 0 || sharedDrawingSource.value === 'builtin_mock')) {
+    for (const uid of unitIds) {
+      const baseline = crossModuleDrawingBaselines[targetModule]?.[uid];
+      if (baseline?.seg === confirmedSeg.value && baseline.unitId === uid &&
+          baseline.connectionRevision === confirmedConnectionRevision.value) drawingBaselines[uid] = baseline;
+    }
+    if (!drawingBaselines[targetUnitId] && !isDebugMode.value && (sharedDrawingId.value > 0 || sharedDrawingSource.value === 'builtin_mock')) {
       const b = createDrawingBaseline({
         generation: `cm-${Date.now()}`,
         unitId: Number(targetUnit.Unit_ID),
@@ -2414,14 +2508,10 @@ const switchToBoundArm = async (binding: ControlSessionBinding, targetUnitId: nu
       confirmDrawingBaseline(b, feedbackClock.value);
       drawingBaselines[String(targetUnit.Unit_ID)] = b;
     }
-    if (saved?.totals) {
-      tuningTotals[String(targetUnit.Unit_ID)] = JSON.parse(JSON.stringify(saved.totals));
-    }
-
     selectedArmRowId.value = Number(targetUnit.id);
-    if (saved?.profile) {
-      armProfiles[String(targetUnit.id)] = JSON.parse(JSON.stringify(saved.profile));
-      restoreArmProfile(armProfiles[String(targetUnit.id)]);
+    const profile = armProfiles[String(targetUnit.id)];
+    if (profile?.configured && Number(profile.unitId) === Number(targetUnit.Unit_ID)) {
+      restoreArmProfile(profile);
     } else {
       resetControlState();
       initConfig.unitRowId = Number(targetUnit.id);
@@ -2433,11 +2523,15 @@ const switchToBoundArm = async (binding: ControlSessionBinding, targetUnitId: nu
       armList.id = initConfig.unitId;
       lastLoadedUnitRowId = initConfig.unitRowId;
       await loadSensorsForUnit(initConfig.unitRowId);
+      if (configurationGeneration !== switchGeneration) return;
       saveActiveProfile(true);
     }
     void loadStopHolds();
+    const previousBatch = batchState.value;
     const active = await getActiveFineTuningBatch(Number(moduleId.value), Number(initConfig.unitId));
-    if (active?.data) applyBatch(active.data, true);
+    if (configurationGeneration !== switchGeneration || Number(initConfig.unitRowId) !== Number(targetUnit.id) ||
+        previousBatch !== batchState.value) return;
+    if (active?.data) applyRecoveredBatch(active.data, true);
     ElMessage.info(`已切换至 模块 ${binding.module_id} · 机械臂 ${armNumber(targetUnit.Unit_ID)}`);
   } catch {
     ElMessage.error(`切换到模块 ${binding.module_id} 失败，请重试`);
@@ -2633,6 +2727,7 @@ const connectionChanged = (event?: Event) => {
   confirmedConnectionRevision.value = null;
   confirmedUnitIds.value = [];
   for (const key of Object.keys(drawingBaselines)) delete drawingBaselines[key];
+  for (const key of Object.keys(crossModuleDrawingBaselines)) delete crossModuleDrawingBaselines[key];
   for (const key of Object.keys(armProfiles)) delete armProfiles[key];
   Object.assign(feedbackMarks, emptyFeedbackMarks());
   feedbackConnected.value = false;
