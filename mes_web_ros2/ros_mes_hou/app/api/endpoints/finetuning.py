@@ -119,25 +119,25 @@ def save_config(
     )
 
     parsed_cfg = crud.parse_config(db_config)
-    notes_raw = (db_config.notes or "").strip()
+    notes_raw = (db_config.Notes or "").strip()
     notes_summary = (notes_raw[:80] + "…") if len(notes_raw) > 80 else (notes_raw or "无")
     logger.info(
         "💾 %s | 操作员=%s | 模块=%s %s(unit=%s) | 校零=%s | 三轴=%s | 备注=%s",
         "人工校零并保存配置" if config.calibrated else "保存微调配置",
-        operator, db_config.module_id, arm_label, db_config.unit_id,
+        operator, db_config.Module_id, arm_label, db_config.unit_id,
         bool(config.calibrated), parsed_cfg, notes_summary,
     )
 
     data = {
-        "id": db_config.id,
-        "module_id": db_config.module_id,
+        "id": db_config.Fine_tuning_config_id,
+        "module_id": db_config.Module_id,
         "unit_id": config.unit_id,
         "sensor_id": int(config.sensor_id),
         "config": crud.parse_config(db_config),
-        "creater_id": db_config.creater_id,
-        "create_time": str(db_config.create_time),
-        "notes": db_config.notes,
-        "del_flag": db_config.del_flag,
+        "creater_id": db_config.Creator_id,
+        "create_time": str(db_config.Create_time),
+        "notes": db_config.Notes,
+        "del_flag": db_config.Del_flag,
     }
     if ros_zero is not None:
         data["ros_zero"] = ros_zero
