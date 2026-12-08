@@ -25,6 +25,7 @@ import uuid
 from app.core.config import settings
 
 REQUEST_ID: contextvars.ContextVar[str] = contextvars.ContextVar("request_id", default="-")
+OPERATOR_NAME: contextvars.ContextVar[str] = contextvars.ContextVar("operator_name", default="-")
 
 LOG_FORMAT = "%(asctime)s.%(msecs)03d %(levelname)-5s [%(name)s] req=%(request_id)s %(message)s"
 LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -70,6 +71,22 @@ def reset_request_id(token) -> None:
 
 def current_request_id() -> str:
     return REQUEST_ID.get()
+
+
+def bind_operator_name(value: str):
+    """记录本次请求的操作员用户名（只记名字，不记 Token）。"""
+    return OPERATOR_NAME.set(value or "-")
+
+
+def reset_operator_name(token) -> None:
+    try:
+        OPERATOR_NAME.reset(token)
+    except ValueError:
+        pass
+
+
+def current_operator_name() -> str:
+    return OPERATOR_NAME.get()
 
 
 class RequestIdFilter(logging.Filter):
@@ -153,12 +170,12 @@ class RouterFormatter(logging.Formatter):
             code = _ANSI_COLORS.get(status // 100)
             if code:
                 text = f"\x1b[{code}m{text}\x1b[0m"
-        target = getattr(record, "target", "?")
-        if len(target) > 34:
-            target = target[:33] + "…"
+        target = str(getattr(record, "target", "?"))
+        # 不再按 34 字符截断路径，保证完整显示批次/会话 UUID 及关键 query 参数；短路径仍保持列对齐。
+        padded_target = f"{target:<35}" if len(target) < 35 else f"{target}  "
         note = getattr(record, "note", "")
         line = (f"{self.formatTime(record, '%H:%M:%S')}.{int(record.msecs):03d} "
-                f"{text}{getattr(record, 'method', '?'):<5}{target:<35}"
+                f"{text}{getattr(record, 'method', '?'):<5}{padded_target}"
                 f"{getattr(record, 'elapsed_ms', 0.0):.1f}ms  rid={getattr(record, 'request_id', '-')}")
         if note:
             line = f"{line}  ← {note}"
