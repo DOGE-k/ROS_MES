@@ -1,5 +1,7 @@
 import asyncio
 import json
+import threading
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -697,6 +699,48 @@ class FineTuningBatchTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException):
             await self.manager.start(self.request("request_002"), client, 1)
 
+    async def test_slow_database_reads_and_writes_leave_event_loop_responsive(self):
+        client = FakeClient(initial=False)
+        client.finetuning_preflight_enabled = False
+        self.manager.motion_timeout = 0.35
+        database_operation = threading.Event()
+        database_operation_finished = threading.Event()
+        event_loop_responded_during_database_call = asyncio.Event()
+        original_check = self.manager._check
+        original_save = self.manager._save
+
+        def slow_check(*args, **kwargs):
+            database_operation.set()
+            time.sleep(0.12)
+            database_operation_finished.set()
+            return original_check(*args, **kwargs)
+
+        def slow_save(*args, **kwargs):
+            database_operation.set()
+            time.sleep(0.12)
+            database_operation_finished.set()
+            return original_save(*args, **kwargs)
+
+        self.manager._check = slow_check
+        self.manager._save = slow_save
+
+        async def observe_loop():
+            while not database_operation_finished.is_set():
+                if database_operation.is_set():
+                    event_loop_responded_during_database_call.set()
+                await asyncio.sleep(0.005)
+
+        observer = asyncio.create_task(observe_loop())
+        try:
+            job, task = await self.start(client)
+            await asyncio.wait_for(event_loop_responded_during_database_call.wait(), 1)
+            await task
+            self.assertEqual(1, len(client.sent))
+            self.assertEqual("uncertain", self.manager.get(job["id"])["status"])
+        finally:
+            observer.cancel()
+            await asyncio.gather(observer, return_exceptions=True)
+
     async def test_duplicate_request_and_conflicting_payload(self):
         client = FakeClient(complete=True)
         job, task = await self.start(client)
@@ -896,6 +940,14 @@ class FineTuningBatchTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("run_arrive_idle", result["steps"][0]["completion_evidence"])
         self.assertTrue(result["steps"][0]["run_observed"])
         self.assertNotIn("到位+正常停止事件", result["message"])
+
+    def test_missing_batch_check_stops_safely_and_save_skips_write(self):
+        from app.ros.finetuning_batch import Halt
+
+        with self.assertRaises(Halt) as error:
+            self.manager._check("missing-batch-id", 0)
+        self.assertIn("执行批次记录不存在", str(error.exception))
+        self.manager._save("missing-batch-id", "blocked", "test", [], unlock=True)
 
 
 if __name__ == '__main__':

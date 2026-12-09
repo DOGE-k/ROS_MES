@@ -176,6 +176,8 @@ class BatchManager:
         # 与其等满 state_timeout 再报"超时"，不如短时间内给出可执行的诊断信息。
         self.status_grace = status_grace
         self.tasks = {}
+        self._state_epoch = 0
+        self._check_interval = 0.25
 
     def recover(self):
         """单工作进程启动：记录未知结果并保留锁，不恢复动作。"""
@@ -209,6 +211,7 @@ class BatchManager:
                     batch.Status = "uncertain"
                     batch.Message = "已请求急停，停止后续下发；设备实际状态待确认"
             db.commit()
+        self._state_epoch += 1
         return self.safety(mode)
 
     def hold_target(self, module_id, *, device_id=None, axes=None, mode="real",
@@ -238,6 +241,7 @@ class BatchManager:
                 batch.Status = "uncertain"
                 batch.Message = message
             db.commit()
+        self._state_epoch += 1
 
     def clear_safety(self, expected_generation, mode="real"):
         """人工确认清除当前版本的 MES 急停记录，保留批次核实流程。"""
@@ -252,6 +256,7 @@ class BatchManager:
                 models.ControlSafety.Generation: models.ControlSafety.Generation + 1,
             }, synchronize_session=False)
             db.commit()
+        self._state_epoch += 1
         state = self.safety(mode)
         if state["state"] != "clear":
             raise HTTPException(409, "急停记录已更新，请查看最新状态后重新确认")
@@ -370,6 +375,9 @@ class BatchManager:
         logger.info("%s 批次 %s | %s", STATUS_LABELS.get(status, status), batch_id[:8], message)
         with self.sessions() as db:
             row = db.get(models.FineTuningBatch, batch_id)
+            if row is None:
+                logger.error("⚠️ 批次 %s 状态写回跳过：数据库记录不存在（status=%s）", batch_id[:8], status)
+                return
             row.Progress_json = json.dumps(steps, ensure_ascii=False)
             if row.Cancel_requested and status in ACTIVE | {"completed"}:
                 raise Halt("批次已被中止，禁止继续下发")
@@ -453,6 +461,7 @@ class BatchManager:
                 row.Cancel_requested = True
                 row.Status, row.Message = "uncertain", "已停止后续下发；已发送动作的结果仍需核实"
                 db.commit()
+                self._state_epoch += 1
             return snapshot(row)
 
     def acknowledge(self, batch_id):
@@ -469,6 +478,8 @@ class BatchManager:
     def _check(self, batch_id, generation):
         with self.sessions() as db:
             row = db.get(models.FineTuningBatch, batch_id)
+            if row is None:
+                raise Halt("执行批次记录不存在（可能数据库文件被替换或清空），已停止后续下发")
             safety = db.get(models.ControlSafety, 2 if snapshot(row)["safety_mode"] == "mock" else 1)
             # 两种原因要分开说：操作者主动停和急停/联锁真的变了是两回事，
             # 混成一句话会让人去找一个根本没发生的急停。
@@ -478,10 +489,13 @@ class BatchManager:
                 raise Halt("控制联锁或急停状态已变化，结果待核实")
 
     async def _execute(self, batch_id, client):
-        job = self.get(batch_id)
+        try:
+            job = await asyncio.to_thread(self.get, batch_id)
+            generation = (await asyncio.to_thread(self.safety, job["safety_mode"]))["generation"]
+        except asyncio.CancelledError:
+            return
         steps = job["steps"]
         preflight_enabled = job["finetuning_preflight_enabled"]
-        generation = self.safety(job["safety_mode"])["generation"]
         arm = resolve_arm_from_unit_id(job["unit_id"])
         axes = tuple(range((arm - 1) * 3 + 1, arm * 3 + 1))
         queue, ready = asyncio.Queue(maxsize=512), asyncio.Event()
@@ -490,6 +504,37 @@ class BatchManager:
         # 诊断用：本批次实际收到了哪些反馈帧；只在消息里说明，不参与任何放行判定。
         seen = {}
         axis_status_topic = client.profile.topics.get("feedback_axis_status", "/hardware/axis_status")
+
+        checked_at = 0.0
+        checked_epoch = -1
+
+        async def check_state(*, force=False):
+            nonlocal checked_at, checked_epoch
+            now = time.monotonic()
+            epoch = self._state_epoch
+            if not force and epoch == checked_epoch and now - checked_at < self._check_interval:
+                return
+            await asyncio.to_thread(self._check, batch_id, generation)
+            checked_at = time.monotonic()
+            checked_epoch = epoch
+
+        async def save_batch(status, message, *, unlock=False):
+            await asyncio.to_thread(self._save, batch_id, status, message, steps, unlock=unlock)
+
+        def _insert_step_record(step, start_position, expected):
+            with self.sessions() as db:
+                record = models.FineTuning(
+                    Module_id=job["module_id"], Arm_id=job["unit_id"],
+                    Parameter_name=step["parameter_name"],
+                    Old_value=start_position,
+                    Requested_delta=step["position"],
+                    Expected_value=expected,
+                    Creator_id=job_creator(self.sessions, batch_id),
+                    Notes=f"batch={batch_id}; mode={job['execution_mode']}",
+                )
+                db.add(record)
+                db.commit()
+                return record.Fine_tuning_id
 
         async def pump():
             try:
@@ -567,7 +612,7 @@ class BatchManager:
 
         async def next_event(deadline, on_tick=None, *, expired=None):
             while True:
-                self._check(batch_id, generation)
+                await check_state()
                 remaining = deadline - time.monotonic()
                 if expired is not None and not queue.empty():
                     event = queue.get_nowait()
@@ -600,13 +645,13 @@ class BatchManager:
         try:
             state_deadline = time.monotonic() + self.state_timeout
             if preflight_enabled:
-                self._save(batch_id, "checking", "等待当前臂三轴有效空闲状态和实测位置", steps)
+                await save_batch("checking", "等待当前臂三轴有效空闲状态和实测位置")
                 try:
                     await asyncio.wait_for(ready.wait(), self.state_timeout)
                 except asyncio.TimeoutError:
                     raise Halt("等待反馈通道就绪超时；未发送运动指令") from None
             else:
-                self._save(batch_id, "checking", "已跳过下发前状态和位置检查，准备发送相对增量", steps)
+                await save_batch("checking", "已跳过下发前状态和位置检查，准备发送相对增量")
                 await asyncio.sleep(0)
             preflight_started = time.monotonic()
             for step in steps:
@@ -620,7 +665,7 @@ class BatchManager:
                     consume(at, item)
                 if preflight_enabled and not all(idle(did) for did in axes):
                     raise Halt("发送前检测到机械臂忙，尚未发送本轴")
-                self._check(batch_id, generation)
+                await check_state(force=True)
                 axis = step["device_id"]
                 sample = samples.get(axis)
                 start_position = sample[1] if sample is not None and time.monotonic() - sample[0] <= self.freshness else None
@@ -629,25 +674,11 @@ class BatchManager:
                     raise Halt("目标位置无效，尚未发送本轴")
                 step.update(status="sent_unconfirmed", start_position=start_position,
                             expected_position=expected, observed_delta=None, deviation=None)
-                self._save(batch_id, "executing", f"轴 {axis}：发送并等待运行、到位及空闲反馈", steps)
+                await save_batch("executing", f"轴 {axis}：发送并等待运行、到位及空闲反馈")
                 payload = build_fine_tuning_publish_payload(step["parameter_name"], step["position"], job["module_id"], axis, profile=client.profile)
-                with self.sessions() as db:
-                    record = models.FineTuning(
-                        Module_id=job["module_id"], Arm_id=job["unit_id"],
-                        Parameter_name=step["parameter_name"],
-                        # 初始值：本次发令前实测位置；缺少起点反馈时为空
-                        Old_value=start_position,
-                        # 微调量：本次请求的增量
-                        Requested_delta=step["position"],
-                        # 应到值：初始值 + 微调量；缺少初始值时为为空
-                        Expected_value=expected,
-                        Creator_id=job_creator(self.sessions, batch_id),
-                        Notes=f"batch={batch_id}; mode={job['execution_mode']}",
-                    )
-                    db.add(record)
-                    db.commit()
-                    # 记住本条记录，批次结束时按 id 回填实测值与运动结论
-                    step["record_id"] = record.Fine_tuning_id
+                step["record_id"] = await asyncio.to_thread(
+                    _insert_step_record, step, start_position, expected
+                )
                 attempted = True
                 sent_at = time.monotonic()
                 unit = axis_unit(step["parameter_name"])
@@ -782,24 +813,28 @@ class BatchManager:
                 warning_note = f"；{step['warning']}" if step.get("warning") else ""
                 evidence_note = ("已观测到运行、目标到位及空闲" if step["completion_evidence"] == "run_arrive_idle"
                                  else "已收到目标到位和正常停止事件（未观测到运行/空闲轴状态帧，按设备事件判定）")
-                self._save(batch_id, "executing", f"轴 {axis} {evidence_note}{warning_note}", steps)
+                await save_batch("executing", f"轴 {axis} {evidence_note}{warning_note}")
                 state_deadline = time.monotonic() + self.state_timeout
-            self._check(batch_id, generation)
+            await check_state(force=True)
             deviations = [step for step in steps if step.get("warning")]
             message = "本批次各轴已到位"
             if deviations:
                 message += f"；{len(deviations)} 个轴偏差超出容差"
-            self._save(batch_id, "completed", message, steps, unlock=True)
-            self._record_outcome(batch_id, steps)
+            await save_batch("completed", message, unlock=True)
+            await asyncio.to_thread(self._record_outcome, batch_id, steps)
         except (Exception, asyncio.CancelledError) as exc:
             for step in steps:
                 if step["status"] == "sent_unconfirmed":
                     step["status"] = "uncertain"
-            status = "uncertain" if attempted or self.get(batch_id)["status"] == "uncertain" else "blocked"
+            try:
+                current_status = (await asyncio.to_thread(self.get, batch_id))["status"]
+            except HTTPException:
+                current_status = None
+            status = "uncertain" if attempted or current_status == "uncertain" else "blocked"
             logger.warning("⚠️ 批次 %s 未正常完成：%s", batch_id[:8], str(exc) or "执行中断，结果待核实")
-            self._save(batch_id, status, str(exc) or "执行中断，结果待核实", steps, unlock=status == "blocked")
+            await save_batch(status, str(exc) or "执行中断，结果待核实", unlock=status == "blocked")
             # 中断/受阻的轴没有到位证据，结论留待现场判断
-            self._record_outcome(batch_id, steps)
+            await asyncio.to_thread(self._record_outcome, batch_id, steps)
         finally:
             reader.cancel()
             with contextlib.suppress(asyncio.CancelledError):
