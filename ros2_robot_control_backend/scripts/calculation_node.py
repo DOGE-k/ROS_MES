@@ -458,22 +458,44 @@ class PointSelectorNode(Node):
             else:
                 arm_items = [{"arm_id": i + 1, "base": np.array(base, dtype=np.float64)}
                              for i, base in enumerate(arms_raw)]
+            # 责任田：按臂间距把模块点云切成条带，每臂只在自己 ±spacing/2 范围内找点。
+            # 不切的话五条臂会在同一片点云里各自选最近点，出现抢点或选到别人地盘的情况。
+            ys = [float(a["base"][1]) for a in arm_items]
+            spacing = (ys[1] - ys[0]) if len(ys) >= 2 else 0.0
             arm_results = []
             tasks = []
-            for item in arm_items:
+            for idx, item in enumerate(arm_items):
+                base = item["base"]
+                if spacing > 1e-6:
+                    lo, hi = base[1] - spacing / 2.0, base[1] + spacing / 2.0
+                    if idx == len(arm_items) - 1:
+                        # 最后一条臂的条带上界含端点，避免臂间距边缘的点被漏掉
+                        seg = pts[(pts[:, 1] >= lo) & (pts[:, 1] <= hi)]
+                    else:
+                        seg = pts[(pts[:, 1] >= lo) & (pts[:, 1] < hi)]
+                else:
+                    seg = pts
                 tasks.append({
                     "arm_id": item["arm_id"],
-                    "base": item["base"],
-                    "future": self.executor_pool.submit(self.selector.process_arm, item["base"], pts.copy())
+                    "base": base,
+                    "band_pts": len(seg),
+                    "future": None if len(seg) == 0 else
+                              self.executor_pool.submit(self.selector.process_arm, base, seg.copy())
                 })
             for task in tasks:
-                alpha, beta, strategy = task["future"].result()
+                if task["future"] is None:
+                    # 本条臂的条带里一个点都没有：按"无料"处理，不再拿全模块点云硬选
+                    alpha, beta, _ = self.selector._create_default_result(task["base"])
+                    strategy = "no_material"
+                else:
+                    alpha, beta, strategy = task["future"].result()
                 arm_results.append({
                     "arm_id": task["arm_id"],
                     "base": np.round(task["base"], 2).tolist(),
                     "alpha": np.round(alpha, 2).tolist(),
                     "beta": np.round(beta, 4).tolist(),
-                    "strategy": strategy
+                    "strategy": strategy,
+                    "band_pts": task["band_pts"]
                 })
             return {"module_id": mid, "alpha_beta": arm_results}
         except Exception as e:
