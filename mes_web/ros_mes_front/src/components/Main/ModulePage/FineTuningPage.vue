@@ -27,6 +27,21 @@
       </div>
     </div>
     <div class="arm-list">
+      <el-alert
+        v-if="sessionVerifyError"
+        type="error"
+        :closable="false"
+        show-icon
+        class="session-verify-alert"
+        :title="sessionVerifyError"
+        description="已保留当前页面进度，不会自动重发图纸或运动指令；核对通过前暂禁微调与重下图纸。"
+      >
+        <div class="session-verify-actions">
+          <el-button type="primary" size="small" :loading="sessionVerifyBusy" @click="retrySessionVerification">
+            重试核对
+          </el-button>
+        </div>
+      </el-alert>
       <div class="runtime-toolbar">
         <div class="runtime-context">
           <span class="context-kicker">运行状态</span>
@@ -43,7 +58,7 @@
           <el-select v-model="selectedArmRowId" class="arm-switcher" :disabled="busy || !isReady" placeholder="切换机械臂" @change="handleArmSwitch">
             <el-option v-for="item in armIdList" :key="item.id" :label="`机械臂 ${armNumber(item.Unit_ID)}`" :value="item.id" />
           </el-select>
-          <el-button type="primary" plain :disabled="busy || isDebugMode || !activeProfile?.configured" @click="openDrawingDialog">
+          <el-button type="primary" plain :disabled="busy || isDebugMode || !activeProfile?.configured || Boolean(sessionVerifyError)" @click="openDrawingDialog">
             {{ activeProfile?.drawingId || activeProfile?.drawingSource === 'builtin_mock' ? "重新下发图纸" : "下发图纸" }}
           </el-button>
           <el-button type="primary" plain :disabled="busy || isDebugMode || !pointCloudViews.length" @click="togglePointCloudViews">
@@ -464,7 +479,7 @@ import {
   type ControlSession,
   type ControlSessionBinding,
 } from "@/api/session";
-import { useFineTuningSessionStore } from "@/stores/fineTuningSession";
+import { useFineTuningSessionStore, type TabFineTuningRouteQuery } from "@/stores/fineTuningSession";
 import {
   requestLocalStop,
   getLocalStopHolds,
@@ -530,6 +545,12 @@ const moduleY = ref<number | null>(null);
 const sessionStore = useFineTuningSessionStore();
 const activeSession = ref<ControlSession | null>(null);
 const resumedFromSession = ref(false);
+const sessionVerifyError = ref('');
+const sessionVerifyBusy = ref(false);
+let verifyExpectedModuleId: number | null = null;
+let verifyExplicitSessionId: string | undefined = undefined;
+let lastResumeVerifyError = false;
+let explicitWorkbenchReturn = false;
 const selectedArmRowId = ref(0);
 const confirmedUnitIds = ref<number[]>([]);
 const confirmedSeg = ref<number | null>(null);
@@ -600,6 +621,7 @@ const activeProfile = computed(() =>
 );
 const isReady = computed(() =>
   !initDialogVisible.value &&
+  !sessionVerifyError.value &&
   Boolean(activeProfile.value?.configured) &&
   confirmedUnitIds.value.includes(Number(initConfig.unitId)) &&
   (isDebugMode.value || Number(activeProfile.value?.drawingId) > 0 || activeProfile.value?.drawingSource === 'builtin_mock')
@@ -1555,7 +1577,7 @@ const connectFeedbackSocket = () => {
 
 const openDrawingDialog = () => {
   // 已配置即允许重新选图：续接的会话可能没有本机图纸记录
-  if (isDebugMode.value || busy.value || !activeProfile.value?.configured) return;
+  if (isDebugMode.value || busy.value || !activeProfile.value?.configured || sessionVerifyError.value) return;
   dialogMode.value = "redraw";
   draftInitConfig.unitRowIds = [Number(initConfig.unitRowId)];
   draftInitConfig.unitRowId = Number(initConfig.unitRowId || selectedArmRowId.value || armIdList.value[0]?.id || 0);
@@ -1583,6 +1605,7 @@ const handleArmSwitch = async (rowId: number) => {
   selectedArmRowId.value = Number(rowId);
   if (profile?.configured) {
     restoreArmProfile(profile);
+    syncTabWorkflowFromFineTuning(3);
     return;
   }
   // 尚未操作过的已确认臂继承本次模式及首次图纸（调试模式图纸为空）。
@@ -1601,6 +1624,7 @@ const handleArmSwitch = async (rowId: number) => {
     if (noRosDebug) connectFeedbackSocket();
     syncActiveDrawingSamples();
     saveActiveProfile(true);
+    syncTabWorkflowFromFineTuning(3);
   } finally {
     busy.value = false;
   }
@@ -1803,6 +1827,7 @@ const confirmInitConfig = async () => {
     showPointCloudViews.value = false;
     syncActiveDrawingSamples();
     saveActiveProfile(true);
+    syncTabWorkflowFromFineTuning(3);
     initDialogVisible.value = false;
     if (!noRosDebug && !feedbackSocket) connectFeedbackSocket();
     ElMessage.success(isDebugMode.value
@@ -1860,6 +1885,7 @@ const applyBatch = (batch: FineTuningBatch, preserveDrafts = false) => {
     batchTimer = undefined;
   }
   saveActiveProfile();
+  syncTabWorkflowFromFineTuning(3);
 };
 
 const applyRecoveredBatch = (batch: FineTuningBatch, preserveDrafts: boolean) => {
@@ -2160,6 +2186,7 @@ const handleSaveConfig = async () => {
       // 保存成功即复位，避免下一组微调值被误标成校零
       if (calibrated) calibrateMode.value = false;
       saveActiveProfile();
+      syncTabWorkflowFromFineTuning(3);
       ElMessage.success(
         noRosDebug
           ? calibrated ? "校准标记模拟保存完成（未写入数据库）" : "配置模拟保存完成（未写入数据库）"
@@ -2184,8 +2211,17 @@ const handleSaveConfig = async () => {
 // 返回模块管理页面
 const goBack = () => {
   if (busy.value) return;
+  explicitWorkbenchReturn = true;
+  syncTabWorkflowFromFineTuning(1);
   persistSnapshot();
-  router.push("/ModuleManagement");
+  if (activeSession.value?.id) {
+    router.push({
+      path: "/ModuleManagement",
+      query: { step: "1", session: activeSession.value.id },
+    });
+  } else {
+    router.push("/ModuleManagement");
+  }
 };
 
 // ========== 会话保持 ==========
@@ -2223,6 +2259,70 @@ const buildSessionSnapshot = () => {
     })),
     tuningTotals: JSON.parse(JSON.stringify(tuningTotals)),
   };
+};
+
+const buildCurrentFineTuningQuery = (): TabFineTuningRouteQuery | null => {
+  const sessionId = activeSession.value?.id;
+  if (!sessionId) return null;
+  const query: TabFineTuningRouteQuery = {
+    module_id: Number(moduleId.value),
+    device_id: Number(initConfig.deviceId || moduleId.value),
+    ...(moduleX.value !== null ? { x: moduleX.value } : {}),
+    ...(moduleY.value !== null ? { y: moduleY.value } : {}),
+    ...(initConfig.unitId ? { unit_id: Number(initConfig.unitId) } : {}),
+    session: sessionId,
+    from_workbench: '1',
+  };
+  if (!isDebugMode.value && (sharedDrawingId.value > 0 || sharedDrawingSource.value === 'builtin_mock')) {
+    query.drawing_source = sharedDrawingSource.value;
+    if (sharedDrawingId.value > 0) query.drawing_id = sharedDrawingId.value;
+    if (drawingSimulated.value) query.drawing_simulated = '1';
+    if (pointCloudViews.value.length || sharedDrawingViews.value.length) query.views_ready = '1';
+  }
+  return query;
+};
+
+const syncTabWorkflowFromFineTuning = (step: 1 | 2 | 3 = 3) => {
+  const session = activeSession.value;
+  if (!session?.id || sessionVerifyError.value) return;
+  const snapshot = buildSessionSnapshot();
+  const query = buildCurrentFineTuningQuery();
+  const existingStep2 = sessionStore.tabWorkflow?.sessionId === session.id
+    ? sessionStore.tabWorkflow.step2
+    : null;
+  const allBaselines: Record<string, unknown> = {};
+  const mergedCross = {
+    ...crossModuleDrawingBaselines,
+    [Number(moduleId.value)]: drawingBaselines,
+  };
+  for (const [mKey, perUnit] of Object.entries(mergedCross)) {
+    if (!perUnit) continue;
+    for (const [uKey, b] of Object.entries(perUnit)) {
+      if (b) allBaselines[`${mKey}:${uKey}`] = JSON.parse(JSON.stringify(b));
+    }
+  }
+  const hasDrawing = !isDebugMode.value && (sharedDrawingId.value > 0 || sharedDrawingSource.value === 'builtin_mock');
+  const step2Patch = hasDrawing
+    ? {
+        selectedDrawingKey: `${sharedDrawingSource.value}:${sharedDrawingSource.value === 'builtin_mock' ? 'builtin' : sharedDrawingId.value}`,
+        drawingId: sharedDrawingSource.value === 'builtin_mock' ? null : sharedDrawingId.value,
+        drawingSource: sharedDrawingSource.value,
+        drawingSimulated: drawingSimulated.value,
+        dispatchStatus: 'dispatched' as const,
+        dispatchError: '',
+        pointCloudViews: (sharedDrawingViews.value.length ? sharedDrawingViews.value : pointCloudViews.value).map((v) => ({ ...v })),
+        step2Baselines: Object.keys(allBaselines).length ? allBaselines : (existingStep2?.step2Baselines ?? {}),
+      }
+    : undefined;
+  sessionStore.upsertTabWorkflow({
+    sessionId: session.id,
+    connectionRevision: confirmedConnectionRevision.value ?? session.connection_revision ?? null,
+    bindings: sessionBindings.value,
+    step,
+    fineTuningQuery: query,
+    ...(step2Patch ? { step2: step2Patch } : {}),
+    fineTuningSnapshot: snapshot,
+  });
 };
 
 let snapshotTimer: ReturnType<typeof setTimeout> | undefined;
@@ -2283,7 +2383,9 @@ const restoreBindingTotals = (snapshot: any, binding: ControlSessionBinding, sin
 };
 
 const restoreSessionContext = async (session: ControlSession, expectedModuleId: number | null = null) => {
-  const snapshot = sessionStore.loadSnapshot<any>(session.id);
+  const tabSnapshot = sessionStore.loadTabFineTuningSnapshot<any>(session.id);
+  const storageSnapshot = sessionStore.loadSnapshot<any>(session.id);
+  const snapshot = tabSnapshot ?? storageSnapshot;
   // 跨模块会话进入时，优先定位与目标模块匹配的绑定记录，不强行切到顶层最后一次绑定的模块
   const targetBinding = (expectedModuleId !== null
     ? session.bindings?.find(item => Number(item.module_id) === Number(expectedModuleId))
@@ -2469,11 +2571,13 @@ const restoreSessionContext = async (session: ControlSession, expectedModuleId: 
       }
     }
   }
-  if (!sessionStore.enabled && snapshot?.tuningTotals) {
-    // 关闭续接时，账本只用于当次交接。保留快照里的基准，避免下一次把上次交接的初始零误作历史累计。
-    delete snapshot.tuningTotals;
-    sessionStore.saveSnapshot(session.id, snapshot);
+  if (!sessionStore.enabled && storageSnapshot?.tuningTotals) {
+    // 关闭续接时，sessionStorage 账本只用于当次交接。保留快照里的基准，避免下一次把上次交接的初始零误作历史累计。
+    // 同标签页内存快照由 tabWorkflow 独立维护，不写入 sessionStorage。
+    delete storageSnapshot.tuningTotals;
+    sessionStore.saveSnapshot(session.id, storageSnapshot);
   }
+  syncTabWorkflowFromFineTuning(3);
   return true;
 };
 
@@ -2497,6 +2601,8 @@ const sessionBindings = computed<ControlSessionBinding[]>(() => {
 
 const goToWorkbenchStep = (step: 1 | 2) => {
   if (busy.value) return;
+  explicitWorkbenchReturn = true;
+  syncTabWorkflowFromFineTuning(step);
   persistSnapshot();
   router.push({
     path: '/ModuleManagement',
@@ -2580,6 +2686,7 @@ const switchToBoundArm = async (binding: ControlSessionBinding, targetUnitId: nu
       saveActiveProfile(true);
     }
     void loadStopHolds();
+    syncTabWorkflowFromFineTuning(3);
     const previousBatch = batchState.value;
     const active = await getActiveFineTuningBatch(Number(moduleId.value), Number(initConfig.unitId));
     if (configurationGeneration !== switchGeneration || Number(initConfig.unitRowId) !== Number(targetUnit.id) ||
@@ -2594,12 +2701,13 @@ const switchToBoundArm = async (binding: ControlSessionBinding, targetUnitId: nu
 let lastResumeNotified = false;
 const tryResumeSession = async (expectedModuleId: number | null, explicitSessionId?: string) => {
   lastResumeNotified = false;
+  lastResumeVerifyError = false;
   const fromWorkbench = route.query.from_workbench === '1';
   if (!sessionStore.enabled && !fromWorkbench && !explicitSessionId) return false;
   const resumeGeneration = configurationGeneration;
+  let targetId = explicitSessionId || '';
   try {
     // 没有显式会话参数时先看是否有可续接记录，避免每次进页面都发两个请求
-    let targetId = explicitSessionId || '';
     if (!targetId) {
       const state = (await getControlSession(sessionStore.ttlSeconds)).data;
       if (resumeGeneration !== configurationGeneration) return false;
@@ -2610,12 +2718,16 @@ const tryResumeSession = async (expectedModuleId: number | null, explicitSession
     const result = (await resumeControlSession(targetId, sessionStore.ttlSeconds)).data;
     if (resumeGeneration !== configurationGeneration) return false;
     if (!result?.valid || !result.session) {
+      sessionVerifyError.value = '';
+      sessionStore.clearTabWorkflow(targetId);
+      sessionStore.clearSnapshot(targetId);
       if (explicitSessionId || fromWorkbench || sessionStore.enabled) {
         notifySessionUnavailable(result?.reason ?? null);
         lastResumeNotified = true;
       }
       return false;
     }
+    sessionVerifyError.value = '';
     const session = result.session;
     const matchesModule = expectedModuleId === null
       || Number(session.module_id) === Number(expectedModuleId)
@@ -2636,12 +2748,42 @@ const tryResumeSession = async (expectedModuleId: number | null, explicitSession
     return true;
   } catch (err: any) {
     console.error("[FineTuningSession] 续接会话失败：", err?.response?.data || err);
-    const detail = err?.response?.data?.detail || err?.response?.data?.message;
+    const detail = err?.response?.data?.detail || err?.response?.data?.message || err?.message;
+    // 同标签页内存在对应活跃工作流时，临时网络/5xx 故障不清空现场、不强退回 01
+    if (targetId && sessionStore.tabWorkflow?.sessionId === targetId) {
+      verifyExpectedModuleId = expectedModuleId;
+      verifyExplicitSessionId = targetId;
+      sessionVerifyError.value = typeof detail === "string" && detail
+        ? `会话核对失败（${detail}），请检查网络或后端服务后重试核对`
+        : "会话核对失败，请检查网络或后端服务后重试核对";
+      ElMessage.error(sessionVerifyError.value);
+      lastResumeNotified = true;
+      lastResumeVerifyError = true;
+      return false;
+    }
     ElMessage.warning(typeof detail === "string" && detail
       ? `恢复绑定会话失败（${detail}），请返回工作台重新绑定`
       : "恢复机械臂绑定会话失败，请返回工作台重新绑定");
     lastResumeNotified = true;
     return false;
+  }
+};
+
+const retrySessionVerification = async () => {
+  if (sessionVerifyBusy.value) return;
+  const targetId = verifyExplicitSessionId || activeSession.value?.id || sessionStore.tabWorkflow?.sessionId;
+  if (!targetId) {
+    sessionVerifyError.value = '';
+    return;
+  }
+  sessionVerifyBusy.value = true;
+  try {
+    const ok = await tryResumeSession(verifyExpectedModuleId, targetId);
+    if (!ok && !lastResumeVerifyError) {
+      redirectToWorkbench();
+    }
+  } finally {
+    sessionVerifyBusy.value = false;
   }
 };
 
@@ -2666,7 +2808,10 @@ const endSession = async () => {
   } catch {
     /* 拦截器已提示；仍清除本机快照，避免用失效记录误导下次续接 */
   }
+  explicitWorkbenchReturn = true;
   sessionStore.clearSnapshot(session.id);
+  sessionStore.clearTabWorkflow(session.id);
+  sessionVerifyError.value = '';
   clearSessionState();
   if (feedbackSocket) {
     const oldSocket = feedbackSocket;
@@ -2765,13 +2910,27 @@ const clearLocalStops = async () => {
 
 // ========== 6. 页面初始化 ==========
 const connectionChanged = (event?: Event) => {
-  configurationGeneration++;
   const config = (event as CustomEvent<ConnectionSettings> | undefined)?.detail;
-  if (config) finetuningPreflightEnabled.value = config.finetuning_preflight_enabled !== false;
-  else void readConnectionContext().catch(() => {});
+  if (config) {
+    const incomingRev = typeof config.revision === 'number' && Number.isFinite(config.revision)
+      ? config.revision
+      : null;
+    const knownRev = confirmedConnectionRevision.value ?? drawingContextRevision.value;
+    if (incomingRev !== null && knownRev !== null && incomingRev === knownRev) {
+      // 同 revision 重复事件：绝不误清空当前微调现场与会话
+      return;
+    }
+    finetuningPreflightEnabled.value = config.finetuning_preflight_enabled !== false;
+    if (incomingRev !== null) drawingContextRevision.value = incomingRev;
+  } else {
+    void readConnectionContext().catch(() => {});
+  }
+  configurationGeneration++;
   for (const key of Object.keys(tuningTotals)) delete tuningTotals[key];
-  // 服务端已因连接变更作废全部会话，本机快照同样不能再用
+  // 服务端已因连接变更作废全部会话，本机快照与同标签页活跃状态同样不能再用
   sessionStore.clearSnapshot();
+  sessionStore.clearTabWorkflow();
+  sessionVerifyError.value = '';
   clearSessionState();
   // 局部停记录按环境保存，连接变更后需重新读取
   void loadStopHolds();
@@ -2811,7 +2970,9 @@ onMounted(async () => {
   const expectedModuleId = qModuleId ? parseInt(qModuleId as string, 10) : null;
 
   // 优先恢复已绑定会话；三步工作台下不再允许未绑定直接弹出旧版 0/5 握手弹窗
+  explicitWorkbenchReturn = false;
   if (await tryResumeSession(expectedModuleId, qSession)) return;
+  if (lastResumeVerifyError) return;
 
   // 若目标模块仍存在进行中/待核实的微调批次，允许直接恢复以供现场核实或中止
   if (qModuleId) {
@@ -2853,6 +3014,9 @@ onBeforeUnmount(() => {
   configurationGeneration++;
   if (snapshotTimer !== undefined) clearTimeout(snapshotTimer);
   snapshotTimer = undefined;
+  if (!explicitWorkbenchReturn && activeSession.value?.id && !sessionVerifyError.value) {
+    syncTabWorkflowFromFineTuning(3);
+  }
   persistSnapshot();
   window.removeEventListener?.('pagehide', persistSnapshot);
   window.removeEventListener?.('ros-connection-changed', connectionChanged);
@@ -2870,6 +3034,8 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .batch-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 20px 0; }
+.session-verify-alert { width: min(100%, 1240px); }
+.session-verify-actions { margin-top: 8px; }
 .local-stop-alert { width: min(100%, 1240px); }
 .can-fault-alert { width: min(100%, 1240px); }
 .can-fault-alert :deep(.el-alert__content) { width: 100%; }

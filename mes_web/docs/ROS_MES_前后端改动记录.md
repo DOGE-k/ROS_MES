@@ -11,6 +11,24 @@
 
 ---
 
+## 2026-12-09（ROS1 联调与微调页面离页自动恢复原步骤，已完成）
+
+- **背景**：在「02 下发图纸」（下发前、下发中、下发成功后且从未进 03）或「03 姿态微调」操作期间，切侧边栏到其他页面再返回「机械臂联调与微调」（或浏览器后退），工作台会退回「01 逐台绑定」并丢失已绑清单、图纸下发状态与微调累计。本次为纯前端改动，不新增数据库表/字段、不改动后端接口、不给 `MainPage.vue` 套 `<keep-alive>`，且保持「微调会话保持」默认关闭及 F5 整页刷新原有语义。
+- **1. 同标签页内存活跃工作流状态（`mes_web/ros_mes_front/src/stores/fineTuningSession.ts`）**：
+  - 在 Pinia 内存新增 `tabWorkflow`（不写 `localStorage`/`sessionStorage`，F5 自然清空），独立于「会话保持」开关维护当前标签页的 `sessionId`、`connectionRevision`、`bindings`、离开前步骤（`1 | 2 | 3`）、微调页 `fineTuningQuery`、步骤 02 自身进度（选图、下发四态 `idle/dispatching/dispatched/failed`、失败提示、点云三视图、`step2Baselines`）以及同会话同标签页的微调页内存快照（保护 `tuningTotals`、`drawingBaselines`、`armProfiles` 与当前选中臂）。
+  - `FineTuningSessionSettings.vue` 结束会话与 `MainPage.vue` 退出登录时同步清理 `tabWorkflow`。
+- **2. 统一返回校验、步骤恢复与防呆边界（`ModuleManagement.vue`、`FineTuningPage.vue`）**：
+  - 返回工作台或浏览器后退回微调页时，统一先调用既有 `POST /control/session/{id}/resume` 校验并滑动有效期，恢复过程零指令下发；
+  - 核对通过后：离开前在 03 自动带原模块/臂参数回 03 并保留微调总量与实测总量；离开前在 02 自动回 02、恢复选图/下发状态/三视图与 `step2Baselines`（未锁定基准通过 `restoreDrawingBaseline` 重置 `stableSince` 与采样窗口，确保离页无反馈间隔不计入 10 秒静止锁定）；在途下发（`dispatching`）离页返回时提示待确认并阻止重复下发，且原异步请求在卸载后完成/失败可回写同标签页状态；
+  - `/resume` 临时网络或 5xx 故障时不清空本地现场、不强退 01，展示「会话核对失败」与「重试核对」按钮并在核对通过前暂禁下发/微调；
+  - 仅在主动结束会话、`/resume` 明确 `valid: false` 或 `ros-connection-changed` 发生真实 `revision` 变更（同 `revision` 重复事件不误清）时清空现场回 01；开启会话保持重绑触发旧会话 `superseded` 时明确提示新周期、清理旧孤儿 `sessionStorage` 快照且绝不跨会话迁移 `tuningTotals`；跳图纸模式（`drawing_mode === 'skip'`）下有效会话不静默抹平回 01。
+  - 工作台步骤 1/2 切换且有活跃会话时通过 `router.replace` 同步 URL query；微调页「返回绑定」与步骤条显式回 01/02 时更新目标步骤避免回弹。
+- **3. 验证与移植登记**：
+  - 新增 `tests/workbench-nav-restore.test.mjs`（23 项，均同时覆盖会话保持关/开），并纳入 `npm run test:finetuning`。
+  - 实跑结果：`npm run test:finetuning` **219/219**、`npm run test:drawing` **12/12**、`node --test tests/can-and-overlimit.test.mjs tests/workbench-nav-restore.test.mjs` **29/29**、`npm run build`（`vue-tsc` + `vite build`）0 报错通过、`git diff --check` 通过。均使用本地前端夹具验证，真机联调待现场复测。已同步更新[接口字段文档 2.8](ROS_MES_前后端接口字段文档.md) 与 [ROS2 移植清单](../../mes_web_ros2/docs/ROS2_移植清单.md)。
+
+---
+
 ## 2026-12-09（ROS1 微调进度跟随同轴实时反馈，已完成）
 
 - 复现 J3 伸缩轴时，上方编码器读数已到 `10.47 mm`，下方仍在显示每秒批次查询返回的 `12.98 / 1.33 mm` 和 `22%`。
