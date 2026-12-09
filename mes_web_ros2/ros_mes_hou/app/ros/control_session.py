@@ -40,31 +40,31 @@ class ControlSessionManager:
 
     def snapshot(self, row: models.ControlSession, ttl_seconds: Optional[int] = None) -> Dict[str, Any]:
         expires_at = None
-        if row.last_active_at is not None and ttl_seconds:
-            expires_at = _iso(row.last_active_at + timedelta(seconds=int(ttl_seconds)))
+        if row.Last_active_time is not None and ttl_seconds:
+            expires_at = _iso(row.Last_active_time + timedelta(seconds=int(ttl_seconds)))
         try:
-            unit_ids = json.loads(row.unit_ids_json or "[]")
+            unit_ids = json.loads(row.Arm_ids_json or "[]")
         except (TypeError, ValueError):
             unit_ids = []
         return {
-            "id": row.id,
-            "module_id": int(row.module_id),
-            "device_id": row.device_id,
-            "x": row.x,
-            "y": row.y,
-            "seg": resolve_module_seg(row.module_id),
+            "id": row.Session_id,
+            "module_id": int(row.Module_id),
+            "device_id": row.Module_row_id,
+            "x": row.X,
+            "y": row.Y,
             "unit_ids": [int(item) for item in unit_ids if isinstance(item, (int, str))],
-            "connection_revision": row.connection_revision,
-            "creator_id": row.creator_id,
-            "created_at": _iso(row.created_at),
-            "last_active_at": _iso(row.last_active_at),
+            "seg": resolve_module_seg(row.Module_id),
+            "connection_revision": row.Connection_revision,
+            "creator_id": row.Creator_id,
+            "created_at": _iso(row.Create_time),
+            "last_active_at": _iso(row.Last_active_time),
             "expires_at": expires_at,
-            "invalidated_at": _iso(row.invalidated_at),
-            "invalid_reason": row.invalid_reason,
+            "invalidated_at": _iso(row.Invalidated_time),
+            "invalid_reason": row.Invalid_reason,
         }
 
     def _active_rows(self, db) -> Iterable[models.ControlSession]:
-        return db.query(models.ControlSession).filter(models.ControlSession.invalidated_at.is_(None))
+        return db.query(models.ControlSession).filter(models.ControlSession.Invalidated_time.is_(None))
 
     def invalidate(self, db, *, seg: Optional[int] = None, unit_ids: Optional[Iterable[int]] = None,
                    reason: str = REASON_SUPERSEDED) -> int:
@@ -73,12 +73,12 @@ class ControlSessionManager:
         count = 0
         for row in list(self._active_rows(db)):
             try:
-                row_units = {int(item) for item in json.loads(row.unit_ids_json or "[]")}
+                row_units = {int(item) for item in json.loads(row.Arm_ids_json or "[]")}
             except (TypeError, ValueError):
                 row_units = set()
-            if (seg is not None and resolve_module_seg(row.module_id) == int(seg)) or (targets and row_units & targets):
-                row.invalidated_at = utcnow_naive()
-                row.invalid_reason = reason
+            if (seg is not None and resolve_module_seg(row.Module_id) == int(seg)) or (targets and row_units & targets):
+                row.Invalidated_time = utcnow_naive()
+                row.Invalid_reason = reason
                 count += 1
         if count:
             db.commit()
@@ -87,8 +87,8 @@ class ControlSessionManager:
     def invalidate_all(self, db, reason: str = REASON_CONNECTION_CHANGED) -> int:
         count = 0
         for row in list(self._active_rows(db)):
-            row.invalidated_at = utcnow_naive()
-            row.invalid_reason = reason
+            row.Invalidated_time = utcnow_naive()
+            row.Invalid_reason = reason
             count += 1
         if count:
             db.commit()
@@ -104,15 +104,15 @@ class ControlSessionManager:
         # 先作废旧会话再登记，避免刚写入的记录被自己的清理逻辑命中。
         self.invalidate(db, seg=seg, unit_ids=units, reason=REASON_SUPERSEDED)
         row = models.ControlSession(
-            id=str(uuid.uuid4()),
-            module_id=int(module_id),
+            Session_id=str(uuid.uuid4()),
+            Module_id=int(module_id),
             Module_row_id=module.Module_row_id if module is not None else None,
-            x=x,
-            y=y,
-            unit_ids_json=json.dumps(units),
-            connection_revision=connection_revision,
-            creator_id=creator_id,
-            last_active_at=utcnow_naive(),
+            X=x,
+            Y=y,
+            Arm_ids_json=json.dumps(units),
+            Connection_revision=connection_revision,
+            Creator_id=creator_id,
+            Last_active_time=utcnow_naive(),
         )
         db.add(row)
         db.commit()
@@ -121,30 +121,30 @@ class ControlSessionManager:
 
     def _invalid_reason(self, row: models.ControlSession, ttl_seconds: Optional[int],
                         current_revision: Optional[int]) -> Optional[str]:
-        if row.invalidated_at is not None:
-            return row.invalid_reason or REASON_CLOSED
-        if current_revision is not None and row.connection_revision is not None \
-                and int(row.connection_revision) != int(current_revision):
+        if row.Invalidated_time is not None:
+            return row.Invalid_reason or REASON_CLOSED
+        if current_revision is not None and row.Connection_revision is not None \
+                and int(row.Connection_revision) != int(current_revision):
             return REASON_CONNECTION_CHANGED
-        if ttl_seconds and row.last_active_at is not None:
-            if utcnow_naive() > row.last_active_at + timedelta(seconds=int(ttl_seconds)):
+        if ttl_seconds and row.Last_active_time is not None:
+            if utcnow_naive() > row.Last_active_time + timedelta(seconds=int(ttl_seconds)):
                 return REASON_EXPIRED
         return None
 
     def _finalize(self, db, row: models.ControlSession, reason: str) -> None:
-        row.invalidated_at = utcnow_naive()
-        row.invalid_reason = reason
+        row.Invalidated_time = utcnow_naive()
+        row.Invalid_reason = reason
         db.commit()
 
     def state(self, db, *, ttl_seconds: Optional[int] = None,
               current_revision: Optional[int] = None) -> Dict[str, Any]:
         """最近一条会话的有效性；session 只返回当前可续接的记录。"""
         latest = (db.query(models.ControlSession)
-                  .order_by(models.ControlSession.created_at.desc()).first())
+                  .order_by(models.ControlSession.Create_time.desc()).first())
         active = (self._active_rows(db)
-                  .order_by(models.ControlSession.created_at.desc()).first())
+                  .order_by(models.ControlSession.Create_time.desc()).first())
         if active is None:
-            reason = latest.invalid_reason if latest is not None else None
+            reason = latest.Invalid_reason if latest is not None else None
             return {"session": None, "latest": self.snapshot(latest) if latest else None,
                     "reason": reason or (REASON_MISSING if latest is None else REASON_CLOSED)}
         reason = self._invalid_reason(active, ttl_seconds, current_revision)
@@ -162,10 +162,10 @@ class ControlSessionManager:
             return {"valid": False, "reason": REASON_MISSING, "session": None}
         reason = self._invalid_reason(row, ttl_seconds, current_revision)
         if reason is not None:
-            if row.invalidated_at is None:
+            if row.Invalidated_time is None:
                 self._finalize(db, row, reason)
             return {"valid": False, "reason": reason, "session": None}
-        row.last_active_at = utcnow_naive()
+        row.Last_active_time = utcnow_naive()
         db.commit()
         db.refresh(row)
         return {"valid": True, "reason": None, "session": self.snapshot(row, ttl_seconds)}
@@ -174,7 +174,7 @@ class ControlSessionManager:
         row = db.get(models.ControlSession, session_id)
         if row is None:
             return None
-        if row.invalidated_at is None:
+        if row.Invalidated_time is None:
             self._finalize(db, row, reason)
         return self.snapshot(row)
 

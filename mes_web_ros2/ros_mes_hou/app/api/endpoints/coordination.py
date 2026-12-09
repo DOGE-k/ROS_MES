@@ -144,12 +144,12 @@ def send_coordination(
         ros_payload = {"drawing_source": "builtin_mock"}
     else:
         drawing = db.query(models.Drawing).filter(
-            models.Drawing.Drawing_ID == dispatch_payload["drawing_id"], models.Drawing.del_flag == False).first()
+            models.Drawing.Drawing_id == dispatch_payload["drawing_id"], models.Drawing.Del_flag == False).first()
         if not drawing:
             raise HTTPException(status_code=404, detail="drawing not found")
-        if not drawing.Drawingfile:
+        if not drawing.Drawing_file_address:
             raise HTTPException(status_code=422, detail="drawing file path is empty")
-        ros_payload = build_drawing_path_publish_payload(to_ros_node_relative_path(drawing.Drawingfile))
+        ros_payload = build_drawing_path_publish_payload(to_ros_node_relative_path(drawing.Drawing_file_address))
     ros_payload["business"] = dispatch_payload
 
     with dispatcher.operation() if hasattr(dispatcher, "operation") else nullcontext():

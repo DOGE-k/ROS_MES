@@ -83,10 +83,10 @@ def relative_motion_warning(step):
 
 
 def snapshot(row):
-    context = json.loads(row.request_json).get("_execution", {})
+    context = json.loads(row.Request_json).get("_execution", {})
     simulated = context.get("mode", "real") == "mock"
-    steps = json.loads(row.progress_json)
-    message = row.message
+    steps = json.loads(row.Progress_json)
+    message = row.Message
     for step in steps:
         expected, requested = step.get("expected_position"), step.get("position")
         if "start_position" not in step and number(expected) and number(requested) and number(expected - requested):
@@ -100,12 +100,12 @@ def snapshot(row):
             if not message.startswith("轴 ") or message.startswith(f"轴 {step.get('device_id')} "):
                 message = message.replace(old_warning, step["warning"])
     return {
-        "id": row.id, "request_id": row.request_id, "module_id": row.module_id,
-        "unit_id": row.unit_id, "seg": (int(row.target_key.removeprefix("mock:").split(":")[0])
-                                        if row.target_key else resolve_module_seg(row.module_id)),
-        "status": row.status,
+        "id": row.Batch_id, "request_id": row.Request_id, "module_id": row.Module_id,
+        "unit_id": row.Arm_id, "seg": (int(row.Target_key.removeprefix("mock:").split(":")[0])
+                                        if row.Target_key else resolve_module_seg(row.Module_id)),
+        "status": row.Status,
         "message": ("【后端模拟】" if simulated else "") + message, "steps": steps,
-        "target_locked": row.target_key is not None,
+        "target_locked": row.Target_key is not None,
         "simulated": simulated, "execution_mode": context.get("mode", "real"),
         "safety_mode": context.get("safety_mode", "real"), "connection": context,
         "finetuning_preflight_enabled": context.get("finetuning_preflight_enabled", True),
@@ -127,34 +127,34 @@ class BatchManager:
     def recover(self):
         """单工作进程启动：记录未知结果并保留锁，不恢复动作。"""
         with self.sessions() as db:
-            for row in db.query(models.FineTuningBatch).filter(models.FineTuningBatch.status.in_(ACTIVE)):
-                row.status = "uncertain"
-                row.message = "后端重启，执行结果待现场核实；未恢复或重发指令"
-                row.cancel_requested = True
+            for row in db.query(models.FineTuningBatch).filter(models.FineTuningBatch.Status.in_(ACTIVE)):
+                row.Status = "uncertain"
+                row.Message = "后端重启，执行结果待现场核实；未恢复或重发指令"
+                row.Cancel_requested = True
             db.commit()
 
     def safety(self, mode="real"):
         with self.sessions() as db:
             row = db.get(models.ControlSafety, 2 if mode == "mock" else 1)
-            return {"state": row.state if row else "clear", "generation": row.generation if row else 0, "simulated": mode == "mock"}
+            return {"state": row.State if row else "clear", "generation": row.Generation if row else 0, "simulated": mode == "mock"}
 
     def set_safety(self, state, mode="real"):
         with self.sessions() as db:
             safety_id = 2 if mode == "mock" else 1
             row = db.get(models.ControlSafety, safety_id)
             if row is None:
-                row = models.ControlSafety(id=safety_id, state=state, generation=1)
+                row = models.ControlSafety(Safety_id=safety_id, State=state, Generation=1)
                 db.add(row)
             else:
-                row.state = state
-                row.generation += 1
+                row.State = state
+                row.Generation += 1
             if state.startswith("stop"):
-                for batch in db.query(models.FineTuningBatch).filter(models.FineTuningBatch.status.in_(ACTIVE)):
+                for batch in db.query(models.FineTuningBatch).filter(models.FineTuningBatch.Status.in_(ACTIVE)):
                     if snapshot(batch)["safety_mode"] != mode:
                         continue
-                    batch.cancel_requested = True
-                    batch.status = "uncertain"
-                    batch.message = "已请求急停，停止后续下发；设备实际状态待确认"
+                    batch.Cancel_requested = True
+                    batch.Status = "uncertain"
+                    batch.Message = "已请求急停，停止后续下发；设备实际状态待确认"
             db.commit()
         return self.safety(mode)
 
@@ -170,9 +170,9 @@ class BatchManager:
         elif device_id is not None:
             wanted = {int(device_id)}
         with self.sessions() as db:
-            for batch in db.query(models.FineTuningBatch).filter(models.FineTuningBatch.status.in_(ACTIVE)):
+            for batch in db.query(models.FineTuningBatch).filter(models.FineTuningBatch.Status.in_(ACTIVE)):
                 item = snapshot(batch)
-                if item["safety_mode"] != mode or int(batch.module_id) != int(module_id):
+                if item["safety_mode"] != mode or int(batch.Module_id) != int(module_id):
                     continue
                 if wanted is not None:
                     try:
@@ -181,9 +181,9 @@ class BatchManager:
                         hit = set()
                     if not (wanted & hit):
                         continue
-                batch.cancel_requested = True
-                batch.status = "uncertain"
-                batch.message = message
+                batch.Cancel_requested = True
+                batch.Status = "uncertain"
+                batch.Message = message
             db.commit()
 
     def clear_safety(self, expected_generation, mode="real"):
@@ -191,12 +191,12 @@ class BatchManager:
         with self.sessions() as db:
             # 版本条件在同一条更新中核验，迟到请求不能清除后来触发的急停。
             db.query(models.ControlSafety).filter(
-                models.ControlSafety.id == (2 if mode == "mock" else 1),
-                models.ControlSafety.generation == expected_generation,
-                models.ControlSafety.state != "clear",
+                models.ControlSafety.Safety_id == (2 if mode == "mock" else 1),
+                models.ControlSafety.Generation == expected_generation,
+                models.ControlSafety.State != "clear",
             ).update({
-                models.ControlSafety.state: "clear",
-                models.ControlSafety.generation: models.ControlSafety.generation + 1,
+                models.ControlSafety.State: "clear",
+                models.ControlSafety.Generation: models.ControlSafety.Generation + 1,
             }, synchronize_session=False)
             db.commit()
         state = self.safety(mode)
@@ -206,25 +206,25 @@ class BatchManager:
 
     def assert_available(self, db, module_id, unit_id, *, mode="real", safety_mode=None, axes=None):
         safety = db.get(models.ControlSafety, 2 if (safety_mode or mode) == "mock" else 1)
-        if safety and safety.state.startswith("stop"):
+        if safety and safety.State.startswith("stop"):
             raise HTTPException(409, "急停联锁尚未解除，禁止运动下发")
         # 局部停只锁本模块/本轴；axes 未知时按整模块拦截，宁可多拦也不放过
         if stop_holds.blocked(db, module_id, axes=axes, mode=mode) is not None:
             raise HTTPException(409, BLOCK_MESSAGE)
-        mode_filter = models.FineTuningBatch.target_key.like("mock:%") if mode == "mock" else ~models.FineTuningBatch.target_key.like("mock:%")
+        mode_filter = models.FineTuningBatch.Target_key.like("mock:%") if mode == "mock" else ~models.FineTuningBatch.Target_key.like("mock:%")
         if db.query(models.FineTuningBatch).filter(mode_filter,
-            models.FineTuningBatch.module_id == module_id, models.FineTuningBatch.unit_id == unit_id,
-            models.FineTuningBatch.target_key.is_not(None),
+            models.FineTuningBatch.Module_id == module_id, models.FineTuningBatch.Arm_id == unit_id,
+            models.FineTuningBatch.Target_key.is_not(None),
         ).first():
             raise HTTPException(409, "该机械臂存在执行中或待核实批次，禁止重复下发")
         try:
             key = ("mock:" if mode == "mock" else "") + f"{resolve_module_seg(module_id)}:{resolve_arm_from_unit_id(unit_id)}"
         except RosbridgeError:
             # 旧单轴客户端可保留原配置兼容；存在在途动作时，未知映射不能绕过物理目标锁。
-            if db.query(models.FineTuningBatch).filter(models.FineTuningBatch.target_key.is_not(None)).first():
+            if db.query(models.FineTuningBatch).filter(models.FineTuningBatch.Target_key.is_not(None)).first():
                 raise HTTPException(409, "目标映射不明且存在执行批次，禁止运动下发")
             return
-        if db.query(models.FineTuningBatch).filter(models.FineTuningBatch.target_key == key).first():
+        if db.query(models.FineTuningBatch).filter(models.FineTuningBatch.Target_key == key).first():
             raise HTTPException(409, "该机械臂存在执行中或待核实批次，禁止重复下发")
 
     def get(self, batch_id):
@@ -237,16 +237,16 @@ class BatchManager:
     def latest(self, module_id, unit_id, mode="real"):
         with self.sessions() as db:
             row = db.query(models.FineTuningBatch).filter(
-                models.FineTuningBatch.module_id == module_id,
-                models.FineTuningBatch.unit_id == unit_id,
-                models.FineTuningBatch.target_key.is_not(None),
-                models.FineTuningBatch.target_key.like("mock:%") if mode == "mock" else ~models.FineTuningBatch.target_key.like("mock:%"),
+                models.FineTuningBatch.Module_id == module_id,
+                models.FineTuningBatch.Arm_id == unit_id,
+                models.FineTuningBatch.Target_key.is_not(None),
+                models.FineTuningBatch.Target_key.like("mock:%") if mode == "mock" else ~models.FineTuningBatch.Target_key.like("mock:%"),
             ).first()
             return snapshot(row) if row else None
 
     def by_request(self, request_id):
         with self.sessions() as db:
-            row = db.query(models.FineTuningBatch).filter_by(request_id=request_id).first()
+            row = db.query(models.FineTuningBatch).filter_by(Request_id=request_id).first()
             return snapshot(row) if row else None
 
     async def start(self, request, client, creator_id):
@@ -257,9 +257,9 @@ class BatchManager:
             "adjustments": sorted([item.model_dump() for item in request.adjustments], key=lambda x: ORDER.index(x["parameter_name"])),
         }, sort_keys=True)
         with self.sessions() as db:
-            old = db.query(models.FineTuningBatch).filter_by(request_id=request.request_id).first()
+            old = db.query(models.FineTuningBatch).filter_by(Request_id=request.request_id).first()
             if old:
-                old_request = json.loads(old.request_json)
+                old_request = json.loads(old.Request_json)
                 old_request.pop("_execution", None)
                 if json.dumps(old_request, sort_keys=True) != canonical:
                     raise HTTPException(409, "请求编号已用于另一组调整，禁止复用")
@@ -270,7 +270,7 @@ class BatchManager:
                 axes = None  # 轴号换算失败时按整模块拦截
             self.assert_available(db, request.module_id, request.unit_id, mode=mode,
                                   safety_mode=safety_mode, axes=axes)
-            unit = db.query(models.Unit).filter_by(Module_ID=request.module_id, Unit_ID=request.unit_id, del_flag=False).first()
+            unit = db.query(models.Unit).filter_by(Module_id=request.module_id, Arm_id=request.unit_id, Del_flag=False).first()
             if unit is None:
                 raise HTTPException(422, "机械臂未登记在该模块中")
             try:
@@ -281,23 +281,23 @@ class BatchManager:
             steps = [{**item, "device_id": (arm - 1) * 3 + ORDER.index(item["parameter_name"]) + 1,
                       "status": "pending"} for item in json.loads(canonical)["adjustments"]]
             row = models.FineTuningBatch(
-                id=str(uuid.uuid4()), request_id=request.request_id, target_key=("mock:" if mode == "mock" else "") + f"{seg}:{arm}",
-                module_id=request.module_id, unit_id=request.unit_id, creator_id=creator_id,
-                request_json=json.dumps({**json.loads(canonical), "_execution": {
+                Batch_id=str(uuid.uuid4()), Request_id=request.request_id, Target_key=("mock:" if mode == "mock" else "") + f"{seg}:{arm}",
+                Module_id=request.module_id, Arm_id=request.unit_id, Creator_id=creator_id,
+                Request_json=json.dumps({**json.loads(canonical), "_execution": {
                     "mode": mode, "safety_mode": safety_mode, "url": getattr(client, "url", None),
                     "revision": getattr(client, "connection_revision", None),
                     "finetuning_preflight_enabled": getattr(client, "finetuning_preflight_enabled", True),
                 }}, sort_keys=True),
-                progress_json=json.dumps(steps), status="queued", message="等待新鲜轴状态，尚未发送运动指令",
+                Progress_json=json.dumps(steps), Status="queued", Message="等待新鲜轴状态，尚未发送运动指令",
             )
             db.add(row)
             try:
                 db.commit()
             except IntegrityError:
                 db.rollback()
-                old = db.query(models.FineTuningBatch).filter_by(request_id=request.request_id).first()
+                old = db.query(models.FineTuningBatch).filter_by(Request_id=request.request_id).first()
                 if old:
-                    old_request = json.loads(old.request_json)
+                    old_request = json.loads(old.Request_json)
                     old_request.pop("_execution", None)
                     if json.dumps(old_request, sort_keys=True) == canonical:
                         return snapshot(old)
@@ -306,7 +306,7 @@ class BatchManager:
         detail = "；".join(f"轴{item['device_id']} {axis_label(item['parameter_name'])} {signed_axis_value(item['position'], item['parameter_name'])}"
                            for item in steps)
         logger.info("📋 批次 %s 登记 | 模块%s 臂%s | %s | 模式 %s | 请求编号 %s",
-                    row.id[:8], request.module_id, arm, detail, mode, request.request_id)
+                    row.Batch_id[:8], request.module_id, arm, detail, mode, request.request_id)
         task = asyncio.create_task(self._execute(result["id"], client))
         self.tasks[result["id"]] = task
         task.add_done_callback(lambda _: self.tasks.pop(result["id"], None))
@@ -317,12 +317,12 @@ class BatchManager:
         logger.info("%s 批次 %s | %s", STATUS_LABELS.get(status, status), batch_id[:8], message)
         with self.sessions() as db:
             row = db.get(models.FineTuningBatch, batch_id)
-            row.progress_json = json.dumps(steps, ensure_ascii=False)
-            if row.cancel_requested and status in ACTIVE | {"completed"}:
+            row.Progress_json = json.dumps(steps, ensure_ascii=False)
+            if row.Cancel_requested and status in ACTIVE | {"completed"}:
                 raise Halt("批次已被中止，禁止继续下发")
-            row.status, row.message = status, message
+            row.Status, row.Message = status, message
             if unlock:
-                row.target_key = None
+                row.Target_key = None
             db.commit()
 
     def _record_outcome(self, batch_id, steps):
@@ -339,21 +339,21 @@ class BatchManager:
                 record = db.get(models.FineTuning, step["record_id"])
                 if record is None:
                     continue
-                record.observed_position = step.get("observed_angle")
-                record.observed_delta = step.get("observed_delta")
-                record.deviation = step.get("deviation")
-                record.position_error = step.get("position_error")
-                record.outcome = "moved" if step.get("status") == "completed" else "unknown"
-                step["outcome"] = record.outcome
+                record.Observed_position = step.get("observed_angle")
+                record.Observed_delta = step.get("observed_delta")
+                record.Deviation = step.get("deviation")
+                record.Position_error = step.get("position_error")
+                record.Outcome = "moved" if step.get("status") == "completed" else "unknown"
+                step["outcome"] = record.Outcome
                 logger.info("📝 批次 %s 轴 %s（%s）结论 %s%s", batch_id[:8], step["device_id"],
                             axis_label(step["parameter_name"]),
-                            {"moved": "已动（收到到位证据）", "unknown": "待核实（无到位证据，可人工标记未动）"}[record.outcome],
-                            "" if record.outcome == "moved" else "，等操作员现场判断")
+                            {"moved": "已动（收到到位证据）", "unknown": "待核实（无到位证据，可人工标记未动）"}[record.Outcome],
+                            "" if record.Outcome == "moved" else "，等操作员现场判断")
             # 结论要一起落进批次快照：只写 fine_tuning 的话，查询接口拿到的 steps 里没有 outcome，
             # 前端只能猜默认“已动”，会把“待核实”的轴显示成已动。
             batch = db.get(models.FineTuningBatch, batch_id)
             if batch is not None:
-                batch.progress_json = json.dumps(steps, ensure_ascii=False)
+                batch.Progress_json = json.dumps(steps, ensure_ascii=False)
             db.commit()
 
     def set_outcome(self, batch_id, parameter_name, no_motion, operator_id):
@@ -364,12 +364,12 @@ class BatchManager:
             row = db.get(models.FineTuningBatch, batch_id)
             if row is None:
                 raise HTTPException(404, "批次不存在")
-            if row.status not in TERMINAL:
+            if row.Status not in TERMINAL:
                 raise HTTPException(409, "批次尚未结束，请等执行结束后再标记")
             outcome = "no_motion" if no_motion else "moved"
             # notes 形如 "batch=<uuid>; mode=real"，逐条精确比对，避免 LIKE 把 _ 当通配符
             candidates = db.query(models.FineTuning).filter(
-                models.FineTuning.parameter_name == parameter_name,
+                models.FineTuning.Parameter_name == parameter_name,
             ).all()
             records = [item for item in candidates
                        if (item.notes or "").split(";")[0].strip() == f"batch={batch_id}"]
@@ -380,14 +380,14 @@ class BatchManager:
                         batch_id[:8], axis_label(parameter_name),
                         "本次未动" if no_motion else "撤销未动，恢复已动", operator_id)
             for record in records:
-                record.outcome = outcome
-                record.outcome_by = operator_id
-                record.outcome_at = marked_at
-            steps = json.loads(row.progress_json)
+                record.Outcome = outcome
+                record.Outcome_by = operator_id
+                record.Outcome_at = marked_at
+            steps = json.loads(row.Progress_json)
             for step in steps:
                 if step.get("parameter_name") == parameter_name:
                     step["outcome"] = outcome
-            row.progress_json = json.dumps(steps, ensure_ascii=False)
+            row.Progress_json = json.dumps(steps, ensure_ascii=False)
             db.commit()
             return snapshot(row)
 
@@ -396,9 +396,9 @@ class BatchManager:
             row = db.get(models.FineTuningBatch, batch_id)
             if row is None:
                 raise HTTPException(404, "批次不存在")
-            if row.status in ACTIVE:
-                row.cancel_requested = True
-                row.status, row.message = "uncertain", "已停止后续下发；已发送动作的结果仍需核实"
+            if row.Status in ACTIVE:
+                row.Cancel_requested = True
+                row.Status, row.Message = "uncertain", "已停止后续下发；已发送动作的结果仍需核实"
                 db.commit()
             return snapshot(row)
 
@@ -407,9 +407,9 @@ class BatchManager:
             row = db.get(models.FineTuningBatch, batch_id)
             if row is None:
                 raise HTTPException(404, "批次不存在")
-            if row.status != "uncertain" or batch_id in self.tasks:
+            if row.Status != "uncertain" or batch_id in self.tasks:
                 raise HTTPException(409, "请先停止后续下发并等待处理结束，再现场核实")
-            row.status, row.message, row.target_key = "closed", "操作者已现场核实并关闭 MES 批次；未重发任何指令", None
+            row.Status, row.Message, row.Target_key = "closed", "操作者已现场核实并关闭 MES 批次；未重发任何指令", None
             db.commit()
             return snapshot(row)
 
@@ -419,9 +419,9 @@ class BatchManager:
             safety = db.get(models.ControlSafety, 2 if snapshot(row)["safety_mode"] == "mock" else 1)
             # 两种原因要分开说：操作者主动停和急停/联锁真的变了是两回事，
             # 混成一句话会让人去找一个根本没发生的急停。
-            if row.cancel_requested:
+            if row.Cancel_requested:
                 raise Halt("操作者已停止后续下发；已发送动作的结果仍需核实")
-            if safety and safety.generation != generation:
+            if safety and safety.Generation != generation:
                 raise Halt("控制联锁或急停状态已变化，结果待核实")
 
     async def _execute(self, batch_id, client):
@@ -570,21 +570,21 @@ class BatchManager:
                 payload = build_fine_tuning_publish_payload(step["parameter_name"], step["position"], job["module_id"], axis, profile=client.profile)
                 with self.sessions() as db:
                     record = models.FineTuning(
-                        module_id=job["module_id"], unit_id=job["unit_id"],
-                        parameter_name=step["parameter_name"],
+                        Module_id=job["module_id"], Arm_id=job["unit_id"],
+                        Parameter_name=step["parameter_name"],
                         # 初始值：本次发令前实测位置；缺少起点反馈时为空
-                        old_value=start_position,
+                        Old_value=start_position,
                         # 微调量：本次请求的增量
-                        requested_delta=step["position"],
+                        Requested_delta=step["position"],
                         # 应到值：初始值 + 微调量；缺少初始值时为为空
-                        new_value=expected,
-                        creater_id=job_creator(self.sessions, batch_id),
-                        notes=f"batch={batch_id}; mode={job['execution_mode']}",
+                        Expected_value=expected,
+                        Creator_id=job_creator(self.sessions, batch_id),
+                        Notes=f"batch={batch_id}; mode={job['execution_mode']}",
                     )
                     db.add(record)
                     db.commit()
                     # 记住本条记录，批次结束时按 id 回填实测值与运动结论
-                    step["record_id"] = record.id
+                    step["record_id"] = record.Fine_tuning_id
                 attempted = True
                 sent_at = time.monotonic()
                 unit = axis_unit(step["parameter_name"])
@@ -684,7 +684,7 @@ class BatchManager:
 
 def job_creator(sessions, batch_id):
     with sessions() as db:
-        return db.get(models.FineTuningBatch, batch_id).creator_id
+        return db.get(models.FineTuningBatch, batch_id).Creator_id
 
 
 batch_manager = BatchManager()
