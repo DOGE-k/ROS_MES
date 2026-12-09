@@ -36,6 +36,16 @@
 | ⬜ | 2026-12-01 | 伸缩轴自适应看门狗总上限调整为 3 分钟（120s → 180s） | `mes_web/ros_mes_hou/app/ros/finetuning_batch.py`、`tests/test_finetuning_batch.py` | 工作区未提交（随本次提交入库）；`DEFAULT_MOTION_LIMITS["telescopic"].max_timeout = 180.0`，移植看门狗时直接按 180s 落库 |
 | 🟨 | 2026-12-03 | **ROS2 数据库模型 V2.0 改造（模型已对齐，网页流程待跟进）** | `ros_mes_hou/app/db/models.py`、`schema.py`、相关调用与测试 | 按用户提供 Excel 落地23表230字段，移除V2护栏；配置外键改存行主键，ROS2模块号直接作为SEG，臂号支持21~25；数据库文档已生成。任务五态仅对齐列类型/默认值，网页及任务业务流程未改；跨模块绑定工作台等清单项仍待独立移植。历史V1数据未迁移。 |
 | ⬜ | 2026-11-30 | **【大一练手待办】编写 ROS2 专用自建库脚本（对应 ROS1 `sqlite_create.py`）** | 参考仓库根 `sqlite_create.py`（ROS1 版已于 2026-11-30 对齐 22 ORM 表 + `can_event_log`） | **代码暂未动**；新建 ROS2 专用建库脚本（如 `sqlite_create_v2.py` 指向 `ros_database_v2.db`，勿改动 ROS1 的 `sqlite_create.py`）：按 V2.0 定稿表结构建全量表（业务表 + 5 张 MES 专用表 + `Can_event_log`）、插入默认管理员与 V2.0 编号规则初始设备（`Module_id=0`、`Arm_id=21~25`、`Device_id` 1~15/31~35/36~40），并用隔离临时库跑 `tools/check_schema_drift.py` 验证零漂移 |
+| ⬜ | 2026-12-08 | **微调总量按已完成且未标记未动的轴累计，支持跨模块累计与固定实测原点** | [ROS1 微调页](../../mes_web/ros_mes_front/src/components/Main/ModulePage/FineTuningPage.vue)、[ROS1 工作台](../../mes_web/ros_mes_front/src/components/Main/ModulePage/ModuleManagement.vue)、[ROS1 回归测试](../../mes_web/ros_mes_front/tests/finetuning-debug.test.mjs) | ROS1 提交 `4c4274118f58415b69dac84aec0929b81c3f3a83`。移植范围为前端累计逻辑、浏览器会话缓存和回归测试。见下方「1.1 微调总量移植说明」 |
+
+### 1.1 微调总量移植说明（2026-12-08）
+
+- 移植 `recordTuningTotals()` 的逐轴判据 `step.status === 'completed' && step.outcome !== 'no_motion'`，同步三轴「微调总量」提示。按批次 ID 和轴去重，未达到条件时移除对应增量。若一轴完成而另一轴待核实，已完成且未标记未动的轴继续计入。待核实轴撤销未动后仍排除。[ROS2 微调页](../ros_mes_front/src/components/Main/ModulePage/FineTuningPage.vue)
+- 调试实测原点独立于 `totals.sent`。首笔有效 `start_position` 优先，缺失时使用本臂提交前的有效、未过期编码器位置。原点确认后用于后续批次和续接，首笔始终无法确认时显示 `—`。图纸模式使用锁定的图纸基准。
+- 浏览器会话账本沿用 `tuningTotals` 和 `schemaVersion: 2`，键包含模块、SEG 和机械臂。工作台成功下发新图纸后，各已绑定臂按同一新基准周期交接，跨模块及同模块多臂往返保留各自累计。旧空账本可补齐版本，缺失或无法核实的旧累计显示 `—`，保留有效实测基准。关闭会话保持时，新账本只用于当次交接。[ROS2 工作台](../ros_mes_front/src/components/Main/ModulePage/ModuleManagement.vue)
+- 重下图纸时用 `excludedBatchIds` 排除各臂旧批次，避免活动查询、轮询或撤销未动把无法归属到新周期的增量加回。
+- 回归覆盖 A/B 模块重号臂往返及续接、重下图纸排除旧批次、首笔无后端起点的中断、已完成和待核实轴的累积判定。限位示例中 `20° / 22°` 在撤销未动后保持，调试示例从 `100°` 走到 `102°` 中断，再继续到 `107°`，实测总量为 `+7°`。ROS1 已通过前端夹具验证，真机待测。[ROS2 回归测试](../ros_mes_front/tests/finetuning-debug.test.mjs)
+- 在 `mes_web_ros2/ros_mes_front` 执行 `npm run test:finetuning` 和 `npm run build`。移植验收通过后，将上表状态改为 `✅`，补齐 ROS1 提交号与完成日期。
 
 **登记模板**（新行照这个格式追加，不要另创列）：
 
