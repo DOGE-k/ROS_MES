@@ -267,7 +267,7 @@ test('over-limit cmd_ack opens centered ElMessageBox.alert with axis name and up
   assert.ok(info);
   assert.equal(info.phaseLabel, '运动中');
   assert.equal(info.percent, 50);
-  assert.match(info.summary, /10\.00 \/ 15\.00mm/);
+  assert.match(info.summary, /5\.00 \/ 10\.00mm · 批次采样/);
   assert.match(info.elapsedText, /已耗时/);
 });
 

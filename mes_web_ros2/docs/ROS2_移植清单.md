@@ -38,6 +38,7 @@
 | ⬜ | 2026-11-30 | **【大一练手待办】编写 ROS2 专用自建库脚本（对应 ROS1 `sqlite_create.py`）** | 参考仓库根 `sqlite_create.py`（ROS1 版已于 2026-11-30 对齐 22 ORM 表 + `can_event_log`） | **代码暂未动**；新建 ROS2 专用建库脚本（如 `sqlite_create_v2.py` 指向 `ros_database_v2.db`，勿改动 ROS1 的 `sqlite_create.py`）：按 V2.0 定稿表结构建全量表（业务表 + 5 张 MES 专用表 + `Can_event_log`）、插入默认管理员与 V2.0 编号规则初始设备（`Module_id=0`、`Arm_id=21~25`、`Device_id` 1~15/31~35/36~40），并用隔离临时库跑 `tools/check_schema_drift.py` 验证零漂移 |
 | ⬜ | 2026-12-08 | **微调总量按已完成且未标记未动的轴累计，支持跨模块累计与固定实测原点** | [ROS1 微调页](../../mes_web/ros_mes_front/src/components/Main/ModulePage/FineTuningPage.vue)、[ROS1 工作台](../../mes_web/ros_mes_front/src/components/Main/ModulePage/ModuleManagement.vue)、[ROS1 回归测试](../../mes_web/ros_mes_front/tests/finetuning-debug.test.mjs) | ROS1 提交 `4c4274118f58415b69dac84aec0929b81c3f3a83`。移植范围为前端累计逻辑、浏览器会话缓存和回归测试。见下方「1.1 微调总量移植说明」 |
 | ⬜ | 2026-12-09 | 修复前端在完整锁定依赖下的类型构建 | `mes_web/ros_mes_front/src/` 下的 `DrawingManage.vue`、`Hardwork/AddItem.vue`、`UserManagement.vue`、`router/routes.ts` | ROS1 提交 `e527e6060217e84fa51cb169d49ac77bfb8fa23a`。在 ROS2 独立锁定依赖下复核对应的上传组件公开接口、响应体类型和路由记录类型。 |
+| ⬜ | 2026-12-09 | 微调进度条与同轴实时位置同步 | [ROS1 微调页](../../mes_web/ros_mes_front/src/components/Main/ModulePage/FineTuningPage.vue)、[ROS1 回归测试](../../mes_web/ros_mes_front/tests/finetuning-debug.test.mjs) | ROS1 提交 `1f559e212838a59ddd9e33231235eee058e05ba9`。移植时核对批次、SEG、臂和轴归属以及坐标系，保留每秒批次轮询、等待起步和待核实历史采样。 |
 
 ### 1.1 微调总量移植说明（2026-12-08）
 

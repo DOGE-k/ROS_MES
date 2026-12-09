@@ -266,12 +266,12 @@
             :type="batchState.status === 'completed' ? (hasStepWarnings ? 'warning' : 'success') : 'warning'"
             :closable="false"
           />
-          <div v-for="step in batchState.steps" :key="step.parameter_name" class="step-line-block">
+          <div v-for="{ step, progress } in batchSteps" :key="step.parameter_name" class="step-line-block">
             <div class="step-line">
               <span class="step-axis">{{ axisLabels[step.parameter_name] }}</span>
               <span class="step-chain">{{ stepChain(step) }}</span>
               <span v-if="step.warning" class="step-warning" :title="step.warning">⚠</span>
-              <span v-if="step.status !== 'completed'" class="step-state">{{ stepLabels[step.status] || step.status }}</span>
+              <span v-if="step.status !== 'completed' && progress?.phase !== 'uncertain'" class="step-state">{{ stepLabels[step.status] || step.status }}</span>
               <template v-if="canMarkOutcome(step)">
                 <span class="step-outcome" :class="{ unmoved: step.outcome === 'no_motion' }">{{ outcomeLabelOf(step) }}</span>
                 <el-button size="small" :disabled="outcomeBusy" @click="markOutcome(step, step.outcome !== 'no_motion')">
@@ -279,21 +279,20 @@
                 </el-button>
               </template>
             </div>
-            <div v-if="stepProgressInfo(step)" class="step-live-progress">
+            <div v-if="progress" class="step-live-progress">
               <div class="step-progress-meta">
-                <span class="phase-pill" :class="`is-${stepProgressInfo(step)!.phase}`">
-                  {{ stepProgressInfo(step)!.phaseLabel }}
+                <span class="phase-pill" :class="`is-${progress.phase}`">
+                  {{ progress.phaseLabel }}
                 </span>
-                <span class="progress-text">{{ stepProgressInfo(step)!.summary }}</span>
-                <span v-if="stepProgressInfo(step)!.elapsedText" class="progress-elapsed">
-                  {{ stepProgressInfo(step)!.elapsedText }}
+                <span class="progress-text">{{ progress.summary }}</span>
+                <span v-if="progress.elapsedText" class="progress-elapsed">
+                  {{ progress.elapsedText }}
                 </span>
               </div>
               <el-progress
-                :percentage="stepProgressInfo(step)!.percent"
-                :indeterminate="stepProgressInfo(step)!.indeterminate"
+                v-if="progress.percent !== null"
+                :percentage="progress.percent"
                 :stroke-width="6"
-                :show-text="!stepProgressInfo(step)!.indeterminate"
               />
             </div>
           </div>
@@ -555,6 +554,15 @@ const debugOriginEvidence = (totals: AxisTuningTotals, index: number) => {
 const feedbackClock = ref(performance.now());
 const feedbackConnected = ref(false);
 const timeouts = feedbackTimeouts(import.meta.env);
+const BATCH_POSITION_MAX_AGE_MS = 3000;
+// 批次依次下发各轴。采样只供本页当前已发送步骤显示。
+const batchPositionFeedback = ref<{
+  batchId: string; requestId: string; deviceId: number;
+  position: number; sourceAt: number | null; receivedAt: number | null;
+} | null>(null);
+const invalidateBatchPosition = () => {
+  if (batchPositionFeedback.value) batchPositionFeedback.value.receivedAt = null;
+};
 let feedbackTimer: ReturnType<typeof setInterval> | undefined;
 const ackEvents = ref<Array<{ id: number; text: string; type: 'info' | 'warning'; raw: string }>>([]);
 let ackSequence = 0;
@@ -626,9 +634,10 @@ const relativeAxisValue = (index: number): number | null => {
   if (reference === null || current === null || (isDebugMode.value && !axis.referenceReady) || feedbackMarks[adjustmentKeys[index]].receivedAt === null) return null;
   return current - reference;
 };
+const formatRelativeAxisValue = (value: number) => (Math.abs(value) < 0.005 ? 0 : value).toFixed(2);
 const displayAxisFeedback = (index: number) => {
   const value = relativeAxisValue(index);
-  return value === null ? '—' : (Math.abs(value) < 0.005 ? 0 : value).toFixed(2);
+  return value === null ? '—' : formatRelativeAxisValue(value);
 };
 const axisFeedbackLabel = (index: number) => {
   if (!isDebugMode.value) return activeDrawingBaseline.value?.status === 'locked'
@@ -814,52 +823,66 @@ const stepChain = (step: FineTuningBatch['steps'][number]) => {
     '偏差 ' + formatStepSigned(deviation, unit)].join(' → ');
 };
 
-// 慢速轴执行实时进度展示（结合后端自适应看门狗透出的 phase / started_at / last_position）
+const batchAxisMatches = (batch: FineTuningBatch, step: FineTuningBatch['steps'][number], index: number) =>
+  Boolean(batch.id &&
+    batch.module_id === Number(moduleId.value) && batch.seg === confirmedSeg.value &&
+    batch.unit_id === Number(initConfig.unitId) && confirmedUnitIds.value.includes(batch.unit_id) &&
+    step.device_id > 0 && step.device_id === armList.device[index]?.deviceId);
+const isActiveBatchStep = (batch: FineTuningBatch, step: FineTuningBatch['steps'][number]) =>
+  batch.status === 'executing' && batch.target_locked && step.status === 'sent_unconfirmed';
+const positionFeedbackForStep = (batch: FineTuningBatch, step: FineTuningBatch['steps'][number]) => {
+  const sample = batchPositionFeedback.value;
+  return sample?.batchId === batch.id && sample.requestId === batch.request_id && sample.deviceId === step.device_id ? sample : null;
+};
+
 const stepProgressInfo = (step: FineTuningBatch['steps'][number]) => {
-  if (!batchState.value || !['queued', 'checking', 'executing'].includes(batchState.value.status)) return null;
-  if (step.status === 'pending' || step.status === 'completed') return null;
-  // 读取 feedbackClock 建立 500ms 定时响应式依赖，驱动已耗时秒数刷新
-  void feedbackClock.value;
-  const phase = step.phase || 'waiting_start';
-  const phaseLabels: Record<string, string> = {
-    waiting_start: '等待起步',
-    moving: '运动中',
-    completed: '已到位',
-    uncertain: '待核实',
-  };
+  const batch = batchState.value;
   const axisIdx = adjustmentKeys.indexOf(step.parameter_name as AxisParameterName);
+  if (!batch || !batchAxisMatches(batch, step, axisIdx)) return null;
+  const uncertain = batch.status === 'uncertain' && ['uncertain', 'sent_unconfirmed'].includes(step.status);
+  if (!uncertain && !isActiveBatchStep(batch, step)) return null;
+  const now = feedbackClock.value;
+  const phase = uncertain ? 'uncertain' : step.phase === 'moving' ? 'moving' : 'waiting_start';
   const unit = stepUnit(step.parameter_name);
   const start = stepNumber(step.start_position);
   const expected = stepExpectedPosition(step);
-  const current = stepNumber(step.last_position) ?? (axisIdx >= 0 ? finiteFeedbackNumber(armList.device[axisIdx]?.current) : null);
+  const sample = positionFeedbackForStep(batch, step);
+  const fresh = !uncertain && sample?.receivedAt != null && feedbackConnected.value &&
+    now - sample.receivedAt < Math.min(BATCH_POSITION_MAX_AGE_MS, timeouts.axis);
+  const batchPosition = stepNumber(step.last_position);
+  // 实时反馈中断后明确等待新帧，避免用滞后查询结果把进度跳回去。
+  const current = uncertain ? batchPosition ?? sample?.position ?? null
+    : fresh ? sample.position : sample ? null : batchPosition;
   const startedAt = stepNumber(step.started_at);
-  const elapsed = startedAt !== null ? Math.max(0, Math.floor(Date.now() / 1000 - startedAt)) : null;
+  const elapsed = !uncertain && startedAt !== null ? Math.max(0, Math.floor(Date.now() / 1000 - startedAt)) : null;
   const elapsedText = elapsed !== null ? `已耗时 ${elapsed}s` : '';
 
-  let percent = 0;
-  let indeterminate = true;
-  if (start !== null && expected !== null && current !== null && Math.abs(expected - start) > 0.001) {
+  let percent: number | null = null;
+  if (phase === 'moving' && start !== null && expected !== null && current !== null && Math.abs(expected - start) > 0.001) {
     const rawRatio = ((current - start) / (expected - start)) * 100;
     percent = Math.max(0, Math.min(99, Math.round(rawRatio)));
-    indeterminate = phase === 'waiting_start' && percent <= 0;
   }
 
+  const offset = isDebugMode.value ? start : 0;
+  const format = (value: number | null) => value === null || offset === null ? null
+    : isDebugMode.value ? formatRelativeAxisValue(value - offset) : value.toFixed(2);
+  const currentText = format(current);
+  const expectedText = format(expected);
+  const positionText = currentText === null ? (uncertain ? '缺少位置采样' : sample ? '等待新的位置反馈' : '等待位置反馈')
+    : `${currentText}${expectedText === null ? unit : ''}`;
+  const targetText = expectedText === null ? '' : currentText === null ? ` · 目标 ${expectedText}${unit}` : ` / ${expectedText}${unit}`;
+  const sourceText = currentText !== null && !fresh ? (uncertain ? ' · 历史采样' : ' · 批次采样') : '';
   const axisName = axisLabels[step.parameter_name] || step.parameter_name;
-  const posText = current !== null && expected !== null
-    ? `${current.toFixed(2)} / ${expected.toFixed(2)}${unit}`
-    : expected !== null
-      ? `目标 ${expected.toFixed(2)}${unit}`
-      : '等待位置回传';
 
   return {
     phase,
-    phaseLabel: phaseLabels[phase] || '执行中',
-    summary: `${axisName} · ${posText}`,
+    phaseLabel: phase === 'moving' ? '运动中' : phase === 'uncertain' ? '待核实' : '等待起步',
+    summary: `${axisName} · ${positionText}${targetText}${sourceText}`,
     elapsedText,
-    percent: indeterminate ? 35 : percent,
-    indeterminate,
+    percent,
   };
 };
+const batchSteps = computed(() => (batchState.value?.steps ?? []).map(step => ({ step, progress: stepProgressInfo(step) })));
 // 运动结论：默认已动，只在确认没动时人工标记；unknown 表示没有证据可判
 const outcomeLabels: Record<string, string> = { moved: '已动', no_motion: '未动（人工）', unknown: '待核实' };
 // 结论缺失时按状态兜底：只有“已完成”才能说已动，其余一律待核实，不能默认已动
@@ -935,6 +958,7 @@ const saveActiveProfile = (force = false) => {
 };
 
 const resetControlState = (preserveBatch = false) => {
+  batchPositionFeedback.value = null;
   ackEvents.value = [];
   deviceEvents.value = [];
   deviceFaults.value = [];
@@ -967,6 +991,7 @@ const resetControlState = (preserveBatch = false) => {
 };
 
 const restoreArmProfile = (profile: any) => {
+  batchPositionFeedback.value = null;
   ackEvents.value = (profile.ackEvents || []).map((event: any) => ({ ...event }));
   if (batchTimer !== undefined) clearInterval(batchTimer);
   batchTimer = undefined;
@@ -1077,6 +1102,29 @@ const updateAxisCurrent = (index: number, position: number, validEncoderSample =
     evidence.sample = { position, receivedAt: performance.now() };
     evidence.preview ??= position;
   }
+};
+
+const applyAxisPositionFeedback = (index: number, position: number, sourceAt: number | null,
+  validEncoderSample: boolean, validForProgress = true) => {
+  const batch = batchState.value;
+  const step = batch?.steps.find(item => item.parameter_name === adjustmentKeys[index]);
+  if (batch && step && isActiveBatchStep(batch, step) && batchAxisMatches(batch, step, index)) {
+    const previous = positionFeedbackForStep(batch, step);
+    const startedAt = stepNumber(step.started_at);
+    // 两个时间戳都来自后端；无时间戳的兼容帧须在本页看到该步骤已发送后收到。
+    if (sourceAt !== null && ((startedAt !== null && sourceAt < startedAt) ||
+        (previous?.sourceAt != null && sourceAt <= previous.sourceAt))) return;
+    if (validForProgress) {
+      batchPositionFeedback.value = {
+        batchId: batch.id, requestId: batch.request_id, deviceId: step.device_id, position,
+        sourceAt: sourceAt ?? previous?.sourceAt ?? null, receivedAt: performance.now(),
+      };
+    } else if (previous) {
+      previous.receivedAt = null;
+      previous.sourceAt = sourceAt ?? previous.sourceAt;
+    }
+  }
+  updateAxisCurrent(index, position, validEncoderSample);
 };
 
 const syncActiveDrawingSamples = () => {
@@ -1211,7 +1259,8 @@ const applyArrival = (feedback: any) => {
     bits === null ? null : '状态字 0x' + bits.toString(16).padStart(2, '0'),
     flags === null ? null : 'flags 0x' + flags.toString(16) + (baseValid ? '' : '（基准无效）'),
   ].filter(Boolean).join(' · ');
-  if (angle !== null) updateAxisCurrent(index, angle / 100);
+  if (angle !== null) applyAxisPositionFeedback(index, angle / 100, finiteFeedbackNumber(feedback.time_id), false,
+    baseValid && !faulted && bits !== null && (bits & 4) !== 0);
   // 收到设备事件即证明反馈通道仍在工作
   feedbackConnected.value = true;
   deviceEvents.value.unshift({
@@ -1358,6 +1407,7 @@ const applyDeviceFault = (feedback: any) => {
 const applyFeedback = (feedback: any) => {
   if (feedback?.data_type === 'config_changed') { connectionChanged(); return; }
   if (!feedback || feedback.data_type === "error") {
+    invalidateBatchPosition();
     interruptPendingDrawingBaselines();
     feedbackConnected.value = false;
     if (feedback?.message) {
@@ -1413,7 +1463,7 @@ const applyFeedback = (feedback: any) => {
         if (evidence) evidence.sample = null;
         return;
       }
-      updateAxisCurrent(index, position, true);
+      applyAxisPositionFeedback(index, position, finiteFeedbackNumber(feedback.time_id), true);
       feedbackConnected.value = true;
     }
     return;
@@ -1474,6 +1524,7 @@ const connectFeedbackSocket = () => {
     feedbackSocket.close();
   }
 
+  invalidateBatchPosition();
   const socket = new WebSocket(getFeedbackWsUrl());
   feedbackSocket = socket;
   socket.onopen = () => { if (feedbackSocket === socket) { feedbackConnected.value = true; feedbackReconnectDelay = 1000; } };
@@ -1488,6 +1539,7 @@ const connectFeedbackSocket = () => {
   socket.onclose = () => {
     if (feedbackSocket !== socket) return;  // 被取代或手动关闭：不自动重连
     interruptPendingDrawingBaselines();
+    invalidateBatchPosition();
     feedbackConnected.value = false;
     feedbackClock.value = performance.now();
     feedbackSocket = null;
@@ -1495,6 +1547,7 @@ const connectFeedbackSocket = () => {
   };
   socket.onerror = () => {
     if (feedbackSocket !== socket) return;
+    invalidateBatchPosition();
     feedbackConnected.value = false;
     interruptPendingDrawingBaselines();
   };
@@ -3664,6 +3717,17 @@ onBeforeUnmount(() => {
   padding-top: 4px;
 }
 
+.step-live-progress :deep(.el-progress-bar__inner) {
+  transition: width 120ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .step-live-progress :deep(.el-progress-bar__inner) {
+    transition: none;
+    animation: none;
+  }
+}
+
 .step-progress-meta {
   display: flex;
   align-items: center;
@@ -3678,7 +3742,8 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
-.phase-pill.is-waiting_start {
+.phase-pill.is-waiting_start,
+.phase-pill.is-uncertain {
   background: #fef3c7;
   color: #b45309;
 }
