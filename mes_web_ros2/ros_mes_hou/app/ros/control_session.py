@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
+from threading import Lock
 from typing import Any, Dict, Iterable, Optional
 
 from app.db import models
@@ -38,22 +39,47 @@ def _iso(value: Optional[datetime]) -> Optional[str]:
 class ControlSessionManager:
     """会话记录的读写与失效判定；有效期由前端偏好按请求传入，不落库。"""
 
+    def __init__(self):
+        self._lock = Lock()
+
+    def _primary_binding(self, row: models.ControlSession) -> Dict[str, Any]:
+        try:
+            arm_ids = [int(item) for item in json.loads(row.Arm_ids_json or "[]")
+                       if isinstance(item, (int, str))]
+        except (TypeError, ValueError):
+            arm_ids = []
+        return {
+            "module_id": int(row.Module_id),
+            "module_row_id": row.Module_row_id,
+            "x": row.X,
+            "y": row.Y,
+            "arm_ids": arm_ids,
+        }
+
+    def _bindings(self, row: models.ControlSession) -> list[Dict[str, Any]]:
+        if row.Bindings_json is not None:
+            try:
+                bindings = json.loads(row.Bindings_json)
+            except (TypeError, ValueError):
+                bindings = None
+            if isinstance(bindings, list) and bindings:
+                return bindings
+        return [self._primary_binding(row)]
+
     def snapshot(self, row: models.ControlSession, ttl_seconds: Optional[int] = None) -> Dict[str, Any]:
         expires_at = None
         if row.Last_active_time is not None and ttl_seconds:
             expires_at = _iso(row.Last_active_time + timedelta(seconds=int(ttl_seconds)))
-        try:
-            unit_ids = json.loads(row.Arm_ids_json or "[]")
-        except (TypeError, ValueError):
-            unit_ids = []
+        primary = self._primary_binding(row)
         return {
             "id": row.Session_id,
-            "module_id": int(row.Module_id),
-            "device_id": row.Module_row_id,
-            "x": row.X,
-            "y": row.Y,
-            "unit_ids": [int(item) for item in unit_ids if isinstance(item, (int, str))],
+            "module_id": primary["module_id"],
+            "device_id": primary["module_row_id"],
+            "x": primary["x"],
+            "y": primary["y"],
+            "unit_ids": primary["arm_ids"],
             "seg": resolve_module_seg(row.Module_id),
+            "bindings": self._bindings(row),
             "connection_revision": row.Connection_revision,
             "creator_id": row.Creator_id,
             "created_at": _iso(row.Create_time),
@@ -68,56 +94,108 @@ class ControlSessionManager:
 
     def invalidate(self, db, *, seg: Optional[int] = None, unit_ids: Optional[Iterable[int]] = None,
                    reason: str = REASON_SUPERSEDED) -> int:
-        """作废同一物理目标上的旧会话：组号相同或机械臂有交集即视为被新握手取代。"""
+        with self._lock:
+            count = self._mark_conflicts(db, seg=seg, unit_ids=unit_ids, reason=reason)
+            if count:
+                db.commit()
+            return count
+
+    def _mark_conflicts(self, db, *, seg: Optional[int], unit_ids: Optional[Iterable[int]] = None,
+                        reason: str = REASON_SUPERSEDED, except_id: Optional[str] = None) -> int:
+        """按 SEG 检查会话中的全部绑定。不同模块可重复使用同一 Arm_id。"""
         targets = {int(item) for item in (unit_ids or [])}
         count = 0
-        for row in list(self._active_rows(db)):
-            try:
-                row_units = {int(item) for item in json.loads(row.Arm_ids_json or "[]")}
-            except (TypeError, ValueError):
-                row_units = set()
-            if (seg is not None and resolve_module_seg(row.Module_id) == int(seg)) or (targets and row_units & targets):
+        for row in self._active_rows(db):
+            if row.Session_id == except_id:
+                continue
+            if any(
+                (seg is not None and resolve_module_seg(binding["module_id"]) == int(seg))
+                or bool(targets.intersection(binding["arm_ids"]))
+                for binding in self._bindings(row)
+            ):
                 row.Invalidated_time = utcnow_naive()
                 row.Invalid_reason = reason
                 count += 1
-        if count:
-            db.commit()
         return count
 
     def invalidate_all(self, db, reason: str = REASON_CONNECTION_CHANGED) -> int:
-        count = 0
-        for row in list(self._active_rows(db)):
-            row.Invalidated_time = utcnow_naive()
-            row.Invalid_reason = reason
-            count += 1
-        if count:
-            db.commit()
-        return count
+        with self._lock:
+            rows = self._active_rows(db).all()
+            for row in rows:
+                row.Invalidated_time = utcnow_naive()
+                row.Invalid_reason = reason
+            if rows:
+                db.commit()
+            return len(rows)
 
     def create(self, db, *, module_id: int, seg: int, unit_ids: Iterable[int],
                device_id: Optional[int] = None, x: Optional[int] = None, y: Optional[int] = None,
                connection_revision: Optional[int] = None, creator_id: int = 1) -> Dict[str, Any]:
         units = [int(item) for item in unit_ids]
-        if resolve_module_seg(module_id) != int(seg):
+        module_id, seg = int(module_id), int(seg)
+        if resolve_module_seg(module_id) != seg:
             raise ValueError("会话模块号与 SEG 不一致")
-        module = db.query(models.Module).filter_by(Module_id=int(module_id)).first()
-        # 先作废旧会话再登记，避免刚写入的记录被自己的清理逻辑命中。
-        self.invalidate(db, seg=seg, unit_ids=units, reason=REASON_SUPERSEDED)
-        row = models.ControlSession(
-            Session_id=str(uuid.uuid4()),
-            Module_id=int(module_id),
-            Module_row_id=module.Module_row_id if module is not None else None,
-            X=x,
-            Y=y,
-            Arm_ids_json=json.dumps(units),
-            Connection_revision=connection_revision,
-            Creator_id=creator_id,
-            Last_active_time=utcnow_naive(),
-        )
-        db.add(row)
-        db.commit()
-        db.refresh(row)
-        return self.snapshot(row)
+        with self._lock:
+            module = db.query(models.Module).filter_by(Module_id=module_id).first()
+            self._mark_conflicts(db, seg=seg, unit_ids=units)
+            row = models.ControlSession(
+                Session_id=str(uuid.uuid4()),
+                Module_id=module_id,
+                Module_row_id=module.Module_row_id if module is not None else device_id,
+                X=x,
+                Y=y,
+                Arm_ids_json=json.dumps(units),
+                Connection_revision=connection_revision,
+                Creator_id=creator_id,
+                Last_active_time=utcnow_naive(),
+            )
+            row.Bindings_json = json.dumps([self._primary_binding(row)])
+            db.add(row)
+            db.commit()
+            db.refresh(row)
+            return self.snapshot(row)
+
+    def append(self, db, session_id: str, *, module_id: int, seg: int,
+               unit_ids: Iterable[int], device_id: Optional[int] = None,
+               x: Optional[int] = None, y: Optional[int] = None,
+               current_revision: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        """把新确认的机械臂并入指定会话，支持同模块逐台追加。"""
+        units = [int(item) for item in unit_ids]
+        module_id, seg = int(module_id), int(seg)
+        if resolve_module_seg(module_id) != seg:
+            raise ValueError("会话模块号与 SEG 不一致")
+
+        with self._lock:
+            row = db.get(models.ControlSession, session_id, populate_existing=True)
+            if row is None or self._invalid_reason(row, None, current_revision) is not None:
+                return None
+
+            module = db.query(models.Module).filter_by(Module_id=module_id).first()
+            bindings = self._bindings(row)
+            bindings_by_module = {item["module_id"]: item for item in bindings}
+            previous = bindings_by_module.get(module_id, {})
+            merged_arms = list(dict.fromkeys([*previous.get("arm_ids", []), *units]))
+            self._mark_conflicts(db, seg=seg, unit_ids=units, except_id=session_id)
+
+            row.Module_id = module_id
+            row.Module_row_id = module.Module_row_id if module is not None else previous.get("module_row_id")
+            row.X = x
+            row.Y = y
+            row.Arm_ids_json = json.dumps(merged_arms)
+            bindings_by_module[module_id] = self._primary_binding(row)
+            row.Bindings_json = json.dumps(list(bindings_by_module.values()))
+            row.Last_active_time = utcnow_naive()
+            db.commit()
+            db.refresh(row)
+            return self.snapshot(row)
+
+    def read(self, db, session_id: str, *, current_revision: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        """供模块握手前检查会话，保持原有有效期。"""
+        with self._lock:
+            row = db.get(models.ControlSession, session_id, populate_existing=True)
+            if row is None or self._invalid_reason(row, None, current_revision) is not None:
+                return None
+            return self.snapshot(row)
 
     def _invalid_reason(self, row: models.ControlSession, ttl_seconds: Optional[int],
                         current_revision: Optional[int]) -> Optional[str]:
@@ -139,10 +217,11 @@ class ControlSessionManager:
     def state(self, db, *, ttl_seconds: Optional[int] = None,
               current_revision: Optional[int] = None) -> Dict[str, Any]:
         """最近一条会话的有效性；session 只返回当前可续接的记录。"""
+        order_by_activity = models.ControlSession.Last_active_time.desc()
         latest = (db.query(models.ControlSession)
-                  .order_by(models.ControlSession.Create_time.desc()).first())
+                  .order_by(order_by_activity).first())
         active = (self._active_rows(db)
-                  .order_by(models.ControlSession.Create_time.desc()).first())
+                  .order_by(order_by_activity).first())
         if active is None:
             reason = latest.Invalid_reason if latest is not None else None
             return {"session": None, "latest": self.snapshot(latest) if latest else None,
