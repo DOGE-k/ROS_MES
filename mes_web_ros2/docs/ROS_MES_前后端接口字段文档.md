@@ -122,24 +122,26 @@
 | 5 | `/coordination/views/{view_name}` | GET | 否 | （点云视图服务代理） | 获取点云三视图 |
 
 **接口 4：目标图纸下发**
-- 请求体（业务目标字段必填，缺失/类型错 422）：
+- 请求体：单模块模式需提供下表中的目标字段；作业会话模式提供 `session_id` 后由后端读取目标绑定。
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `device_id` | int | 模块设备业务编号，必填 |
-| `module_id` | int | 模块业务编号，必填 |
-| `unit_id` | int | 机械臂 `Unit_ID`，必填 |
-| `unit_row_id` | int | 机械臂数据库行编号，必填 |
+| `session_id` | str | 可选；提供时从有效会话读取全部模块和 `Arm_id` 绑定，一次提交作业图纸；无效会话返回 409 |
+| `device_id` | int | 单模块模式必填；会话模式由第一条绑定读取 `Module_row_id` |
+| `module_id` | int | 单模块模式必填；会话模式由绑定读取 `Module_id` |
+| `unit_id` | int | 单模块模式必填；会话模式取第一条绑定的 `Arm_id` 作为兼容字段 |
+| `unit_row_id` | int | 单模块模式必填；会话模式为空，完整机械臂清单见响应 `data.bindings` |
+| `bindings` | object[] | 会话模式响应字段；包含全部 `{module_id, module_row_id, x, y, arm_ids}` 绑定 |
 | `drawing_id` | int 或 null | `database` 来源必填实际图纸编号；内置模拟来源必须为 null |
 | `drawing_source` | str | `database`（默认）或 `builtin_mock`；其他值或非字符串返回 422 |
 | `connection_revision` | int | 可选；与当前服务版本不一致时返回 409 |
 
-- 响应：`{"code":200,"message":"...","simulated":false或true,"data":{业务目标及drawing_id/drawing_source},"dispatch":{...},"views":{"front":"/api/coordination/views/front?connection_revision=版本","side":"...","top":"..."}}`。
+- 响应：`{"code":200,"message":"...","simulated":false或true,"data":{业务目标及drawing_id/drawing_source, session_id?, bindings?},"dispatch":{...},"views":{"front":"/api/coordination/views/front?connection_revision=版本","side":"...","top":"..."}}`。会话模式的 `bindings` 含所有绑定模块及各自的 `Arm_id`。
 - 真实下发：校验参数及配置版本 → 查库取图纸路径 → 转相对路径 → rosbridge 发布 → 等待点云三视图生成（最长 5 秒，超时 504）。实际图纸不存在返回 404，路径为空返回 422。
 - 模拟下发：可选正式图纸或后端内置示例。内置示例仅允许当前 `drawing_mode=mock` 且 `drawing_source=builtin_mock/drawing_id=null`；不创建正式图纸记录、不构造真实 ROS 路径，返回明确的模拟预览。
 - `drawing_mode=skip` 时本接口及三视图接口返回 409。模拟示例不得在真实模式使用；真实空库仍要求先导入正式图纸。
 
-正常模式页面顺序为“选模块 → 多选 1~5 台机械臂和一张图纸 → 批量机械臂确认 → 图纸下发 → 微调”。全部确认和图纸下发成功后进入微调页，主页面提供机械臂切换和重新下发图纸入口，图纸、三视图与微调状态按臂保留。真实 ROS 图纸消息只携带文件路径，实际运动作用范围需结合 ROS 流程和现场设备核验。同一会话重新下发图纸成功后，全部已确认机械臂的图纸关联及共享默认图纸同步为本次图纸，各臂固定基准重新观测。固定基准锁定流程见 2.4.3 节。请求进行中禁用目标切换。
+正常模式页面顺序为“选模块 → 多选 1~5 台机械臂和一张图纸 → 批量机械臂确认 → 图纸下发 → 微调”。全部确认和图纸下发成功后进入微调页，主页面提供机械臂切换和重新下发图纸入口，图纸、三视图与微调状态按臂保留。作业级后端调用可只传 `session_id` 与图纸信息，服务端从会话提取全部模块及机械臂并随一次图纸 dispatch 提交。当前 ROS 图纸话题消息只携带文件路径，MES 的模块/机械臂目标清单作为业务数据保留；实际点云及设备作用范围仍需结合 ROS 流程和现场设备核验。同一会话重新下发图纸成功后，全部已确认机械臂的图纸关联及共享默认图纸同步为本次图纸，各臂固定基准重新观测。固定基准锁定流程见 2.4.3 节。请求进行中禁用目标切换。
 
 **接口 5：点云视图代理**
 - 路径参数：`view_name` ∈ {`top`, `front`, `side`}（其他值 404）
@@ -242,9 +244,11 @@
 
 微调分为发送前检查与发送后完成确认两个阶段。发送前检查开关默认开启，每轴状态准备等待上限 60 秒，状态与位置新鲜度 3 秒。开启时，首轴的反馈订阅就绪与有效状态准备共用同一个 60 秒截止时间，后续每轴单独获得状态准备窗口。关闭时跳过该准备阶段，按本次请求发送相对增量。
 
-发送后完成确认的等待上限为 60 秒。每轴须观测到发送后的运行状态、有效到位事件（`status_bits & 4` 且 `flags & 1`、无超位/故障）和运行后的空闲状态，之后才推进下一轴。缺少有效完成证据时转为 `uncertain`，暂停后续轴并保留目标锁，动作过短漏掉 RUN 也按待核实处理。
+发送后每轴分别监测启动、停滞和最大运动时长：旋转/摆动为 6/8/30 秒，伸缩为 10/12/180 秒。有效位置变化会刷新停滞计时，重复 RUN 状态不会刷新；可选的批次级 `motion_timeout` 仍可把最大时限进一步缩短。每轴须观测到发送后的运行状态、有效到位事件（`status_bits & 4` 且 `flags & 1`、无超位/故障）和运行后的空闲状态，之后才推进下一轴。缺少有效完成证据时转为 `uncertain`，暂停后续轴并保留目标锁，动作过短漏掉 RUN 也按待核实处理。
 
 `uncertain` 的 `message` 区分两种原因，不要混读：操作者点「停止后续下发」时写“操作者已停止后续下发；已发送动作的结果仍需核实”；急停或联锁代次真的变化时写“控制联锁或急停状态已变化，结果待核实”；超时写超时说明。三种都保留目标锁，都不自动重发。
+
+收到拒绝型 `cmd_ack` 时，批次提示会标注对应旋转/摆动/伸缩轴并翻译结果码：`result=1` 轴忙、`2` 未绑定或基准无效、`3` 目标超位（`detail=1` 超出上限、`2` 超出下限，其他值参数越界）、`4` 轴故障、`5` 急停锁存；其他结果显示未知拒绝原因。模块归属不确定时会在中文提示中标注回执可能属于当前臂，并保留原始结果码和明细。拒绝后暂停后续轴，批次进入待核实状态。
 
 图纸模式在下发前检查开启时，必须等图纸基准锁定（观察到运动后三轴连续静止 10 秒）才允许点「确认下发三轴调整」：未锁定时算不出起点和应到，`当前位置`/`应到` 显示 `—`，按钮置灰并给出提示，避免盲发。下发前检查关闭时页面本就不显示应到且已有警示，不额外拦截，起点由后端自行获取。
 
@@ -460,7 +464,7 @@ ROS 模拟时，串口/硬件检查和大屏底层工具不拉起 ROS/串口脚�
 
 ### 2.8 微调会话保持与续接（2026-11-11）
 
-微调页每次模块握手都会在 `control_sessions` 表登记一条会话：`id / module_id / device_id / x / y / seg / unit_ids(JSON) / connection_revision / creator_id / created_at / last_active_at / invalidated_at / invalid_reason`。握手接口 `POST /module/` 成功响应新增 `session_id` 与 `session`；登记失败不影响已完成的物理握手，但响应带 `session_error`（无 `session_id`），前端提示“本次不可续接”。
+微调页模块握手会在 `Control_sessions` 表登记会话：`Session_id / Module_id / Module_row_id / X / Y / Arm_ids_json / Bindings_json / Connection_revision / Creator_id / Create_time / Last_active_time / Invalidated_time / Invalid_reason`。首次握手 `POST /module/` 不带 `session_id`，成功时返回新 `session_id` 与 `session`；后续跨模块握手带该 `session_id`，把绑定追加到同一 `Bindings_json`，并在响应快照的 `bindings` 中返回完整清单。同一模块新增机械臂会合并进该模块的 `arm_ids`。ROS2 V2 的 `Module_id=0` 是有效 SEG。登记失败不影响已完成的物理握手，但响应带 `session_error`（无 `session_id`），前端提示“本次不可续接”。
 
 会话有效期不落库，由前端“个人中心 → 调试设置 → 微调会话保持”偏好按请求参数 `ttl_seconds` 传入（15/30/60 分钟或不传表示不限）；有效期从 `last_active_at` 起算，续接成功即滑动。开关存浏览器本地偏好，不进入 `connection.revision`，避免一开开关就作废现有会话。
 
@@ -468,7 +472,7 @@ ROS 模拟时，串口/硬件检查和大屏底层工具不拉起 ROS/串口脚�
 - `POST /control/session/{id}/resume`，请求体 `{"ttl_seconds":1800}`：返回 `data:{valid, reason, session, connection_revision}`。无效返回 HTTP 200 + `valid=false`（前端据 `reason` 提示并重新握手），不抛 4xx，避免全局错误提示掩盖真实原因。
 - `POST /control/session/{id}/close`：结束记录，返回会话快照；只清除 MES 续接依据，不解绑设备、不下发指令。
 
-失效口径（任一成立即不可续接）：记录已结束；同组号或机械臂有交集的新握手把旧记录标记为 `superseded`；连接配置变更后 `runtime_settings.update` 批量作废（`connection_changed`）；超过偏好时长（`expired`）。急停不使会话失效，但下发仍受既有联锁与批次检查约束。
+失效口径（任一成立即不可续接）：记录已结束；SEG 或 Arm_id 冲突的新握手把其他会话标记为 `superseded`；连接配置变更后 `runtime_settings.update` 批量作废（`connection_changed`）；超过偏好时长（`expired`）。急停不使会话失效，但下发仍受既有联锁与批次检查约束。
 
 **边界（不要扩大解释）**：续接只读 MES 记录，**不发送模块确认握手**，也不自动重发运动或图纸。ROS 侧 `module_confirme_node` 的 `(seg, arm) → uid56` 会话表仅在节点内存中，节点重启或机械臂断电即失效，且当前没有对外的“查询当前绑定”话题（状态复核只在握手流程内部按 token 使用）。因此续接属于“按 MES 记录恢复”，**未经设备复核**，页面用“已续接会话 · 未重新握手”标注，不写成绑定已确认。
 
