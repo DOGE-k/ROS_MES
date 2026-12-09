@@ -39,7 +39,7 @@ const bindings = `Object.assign(module.exports, {
   confirmedSeg, feedbackMarks, feedbackClock, feedbackConnected, fieldStatus, displayFeedback, ackEvents, deviceEvents,
   relativeAxisValue, displayAxisFeedback, axisFeedbackLabel, finetuningPreflightEnabled,
   displayAxisInitial, displayAxisTarget, displayAxisCurrent, axisInitialVisible, axisCurrentLabel, axisBaselineLocked,
-  stepChain, canMarkOutcome, markOutcome, batchDetailLines, outcomeLabels, outcomeLabelOf, outcomeBusy,
+  stepChain, stepProgressInfo, canMarkOutcome, markOutcome, batchDetailLines, outcomeLabels, outcomeLabelOf, outcomeBusy,
   displayAxisTotal, displayAxisActualTotal, tuningTotals, applyBatch,
   drawingBaselines, activeDrawingBaseline, drawingBaselineLabel, displayDrawingReference,
   endSession, activeSession, resumedFromSession, tryResumeSession, persistSnapshot, drawingList, confirmedUnitIds,
@@ -423,6 +423,174 @@ test('with session hold off, an old workbench handoff cannot show zero after the
   await next.page.switchToBoundArm(b, 32);
   assert.equal(next.page.activeDrawingBaseline.value.generation, 'wb-new');
   assert.equal(next.page.displayAxisTotal(0), '—');
+});
+
+test('live progress follows J3 feedback between polls and ignores a delayed batch position', async t => {
+  const delayedPoll = deferred();
+  const moving = batch({ steps: [{
+    parameter_name: 'telescopic', device_id: 3, status: 'sent_unconfirmed', phase: 'moving',
+    start_position: 16.33, expected_position: 1.33, position: -15, last_position: 12.98,
+  }] });
+  const h = setup(t, { poll: () => delayedPoll.promise });
+  await enter(h);
+  await lockTotalsBaseline(h, [[1, [47.25, 6, 16.33]]]);
+  h.page.applyBatch(moving);
+  const progress = () => h.page.stepProgressInfo(h.page.batchState.value.steps[0]);
+  assert.match(progress().summary, /12\.98 \/ 1\.33mm/);
+  assert.equal(progress().percent, 22);
+  const polling = h.page.pollBatch();
+  h.calls.sockets[0].receive({ module_id: 0, device_id: 3, data_type: 'telescope_axis_encoder', position: 10.47 });
+  assert.equal(h.page.displayAxisCurrent(2), '10.47');
+  assert.match(progress().summary, /10\.47 \/ 1\.33mm/);
+  assert.equal(progress().percent, 39);
+  delayedPoll.resolve(moving);
+  await polling;
+  assert.match(progress().summary, /10\.47 \/ 1\.33mm/);
+  assert.equal(progress().percent, 39);
+  assert.equal(h.calls.polls, 1);
+});
+
+test('live progress uses the same relative angle as the upper readout and respects movement direction', async t => {
+  const h = setup(t, { debug: true });
+  await enter(h);
+  const moving = batch({ steps: [{
+    parameter_name: 'rotation', device_id: 1, status: 'sent_unconfirmed', phase: 'waiting_start',
+    start_position: 42, expected_position: 52, position: 10, last_position: 42, started_at: 100,
+  }] });
+  const receive = (position, time_id, overrides = {}) => h.calls.sockets[0].receive({
+    module_id: 0, device_id: 1, data_type: 'rotation_axis_encoder', position, time_id, ...overrides,
+  });
+  const progress = () => h.page.stepProgressInfo(h.page.batchState.value.steps[0]);
+  h.page.applyBatch(moving);
+  assert.equal(progress().phaseLabel, '等待起步');
+  assert.equal(progress().percent, null);
+  receive(51, 99);
+  assert.match(progress().summary, /0\.00 \/ 10\.00° · 批次采样/);
+  assert.equal(h.page.displayAxisCurrent(0), '—');
+  receive(46, 100.5);
+  assert.match(progress().summary, /4\.00 \/ 10\.00°/);
+  assert.equal(progress().percent, null);
+  h.page.applyBatch({ ...moving, steps: [{ ...moving.steps[0], phase: 'moving' }] });
+  receive(41, 101);
+  assert.equal(progress().percent, 0);
+  receive(46, 102);
+  for (const override of [{ module_id: 7 }, { device_id: 4 }, { device_id: 2 }, { position_valid: false }]) {
+    receive(50, 103, override);
+  }
+  receive(43, 101.5);
+  assert.equal(h.page.displayAxisCurrent(0), '4.00');
+  assert.match(progress().summary, /4\.00 \/ 10\.00°/);
+  assert.equal(progress().percent, 40);
+  receive(45, 103);
+  assert.equal(progress().percent, 30);
+  receive(55, 104);
+  assert.equal(progress().percent, 99);
+  h.calls.sockets[0].receive({ module_id: 0, device_id: 1, data_type: 'arrive_notification',
+    angle: 5200, pos_error: 0, status_bits: 4, flags: 1, time_id: 105 });
+  assert.equal(h.page.displayAxisCurrent(0), '10.00');
+  assert.match(progress().summary, /10\.00 \/ 10\.00°/);
+  assert.equal(progress().percent, 99);
+  assert.equal(progress().phaseLabel, '运动中');
+  assert.equal(h.page.batchState.value.status, 'executing');
+});
+
+test('live progress marks missing and expired feedback and scopes samples to the current step and batch', async t => {
+  const h = setup(t, { debug: true, connectionRevision: 7, batch: batch() });
+  await enter(h, [1, 2]);
+  const rotation = { parameter_name: 'rotation', device_id: 1, status: 'sent_unconfirmed', phase: 'moving',
+    start_position: 10, expected_position: 5, position: -5, started_at: 100 };
+  const swing = { parameter_name: 'swing', device_id: 2, status: 'pending',
+    start_position: 30, expected_position: 35, position: 5 };
+  const receive = (device_id, position, time_id, connection_revision = 7) => h.page.applyFeedback({
+    module_id: 0, device_id, data_type: 'axis_encoder', position, time_id, connection_revision,
+  });
+  const progress = (index = 0) => h.page.stepProgressInfo(h.page.batchState.value.steps[index]);
+  receive(1, 8, 99);
+  h.page.applyBatch(batch({ steps: [rotation, swing] }));
+  assert.match(progress().summary, /等待位置反馈 · 目标 -5\.00°/);
+  assert.equal(progress().percent, null);
+  receive(1, 6, 101, 6);
+  assert.match(progress().summary, /等待位置反馈/);
+  receive(1, 7, 102);
+  assert.equal(progress().percent, 60);
+  h.advance(3000);
+  h.page.applyBatch(batch({ steps: [{ ...rotation, last_position: 9 }, swing] }));
+  assert.match(progress().summary, /等待新的位置反馈/);
+  assert.equal(progress().percent, null);
+  receive(1, 6, 103);
+  assert.equal(progress().percent, 80);
+
+  const completedRotation = { ...rotation, status: 'completed', observed_angle: 5.1,
+    completion_evidence: 'run_arrive_idle' };
+  h.page.applyBatch(batch({ steps: [completedRotation, { ...swing, status: 'sent_unconfirmed', phase: 'moving', started_at: 104 }] }));
+  assert.equal(progress(), null);
+  assert.match(h.page.stepChain(h.page.batchState.value.steps[0]), /到位实测 5\.10°/);
+  assert.match(h.page.batchDetailLines.value[0], /完成证据 运行\+到位\+空闲/);
+  receive(1, 5, 105);
+  assert.match(progress(1).summary, /等待位置反馈/);
+  receive(2, 32, 106);
+  assert.equal(progress(1).percent, 40);
+  h.calls.sockets[0].close();
+  h.advance(1000);
+  h.flushTimeouts();
+  h.calls.sockets[1].onopen();
+  assert.match(progress(1).summary, /等待新的位置反馈/);
+  await h.page.interruptBatch();
+  assert.equal(progress().phaseLabel, '待核实');
+  assert.equal(progress().percent, null);
+  await h.page.acknowledgeBatch();
+  assert.equal(h.page.batchState.value.status, 'closed');
+  assert.equal(progress(), null);
+  await h.page.handleArmSwitch(2);
+  assert.equal(h.page.batchState.value, null);
+  await h.page.handleArmSwitch(1);
+  h.page.applyBatch(batch({ id: 'new-batch', request_id: 'new-request', steps: [{ ...rotation, started_at: 108 }] }));
+  receive(1, 5, 107);
+  assert.match(progress().summary, /等待位置反馈/);
+  receive(1, 9, 109);
+  assert.equal(progress().percent, 20);
+  h.page.applyBatch(batch({ id: 'new-batch', request_id: 'new-request', status: 'completed', target_locked: false,
+    steps: [completedRotation] }));
+  assert.equal(progress(), null);
+  assert.match(h.page.stepChain(h.page.batchState.value.steps[0]), /到位实测 5\.10°/);
+  h.page.applyBatch(batch({ id: 'another-batch', request_id: 'another-request', steps: [{ ...rotation, last_position: 9 }] }));
+  assert.match(progress().summary, /批次采样/);
+  h.page.connectionChanged();
+  assert.equal(progress(), null);
+});
+
+test('uncertain progress retains the frozen target and trusted history while ignoring later frames', async t => {
+  const step = { parameter_name: 'rotation', device_id: 1, status: 'sent_unconfirmed', phase: 'moving',
+    start_position: 100, expected_position: 105, position: 5, started_at: 100 };
+  const current = batch({ steps: [step] });
+  const uncertain = { ...step, status: 'uncertain', phase: 'uncertain' };
+  let terminal = { ...current, status: 'uncertain', steps: [{ ...uncertain, last_position: 101.5 }] };
+  const h = setup(t, { debug: true, poll: () => terminal });
+  await enter(h);
+  const receive = (position, time_id) => h.page.applyFeedback({
+    module_id: 0, device_id: 1, data_type: 'rotation_axis_encoder', position, time_id,
+  });
+  const progress = () => h.page.stepProgressInfo(h.page.batchState.value.steps[0]);
+
+  h.page.applyBatch(current);
+  receive(102, 101);
+  assert.equal(progress().percent, 40);
+  h.page.applyFeedback({ module_id: 0, device_id: 1, data_type: 'arrive_notification',
+    angle: 0, pos_error: 5, status_bits: 32, flags: 0, time_id: 102 });
+  await h.page.pollBatch();
+  assert.equal(progress().phaseLabel, '待核实');
+  assert.match(progress().summary, /1\.50 \/ 5\.00° · 历史采样/);
+  assert.equal(progress().percent, null);
+  assert.equal(progress().elapsedText, '');
+  terminal = { ...terminal, steps: [uncertain] };
+  receive(104, 103);
+  await h.page.pollBatch();
+  assert.equal(h.page.displayAxisCurrent(0), '4.00');
+  assert.match(progress().summary, /2\.00 \/ 5\.00° · 历史采样/);
+  assert.equal(progress().percent, null);
+
+  h.page.applyBatch({ ...terminal, id: 'missing-sample', request_id: 'missing-sample' });
+  assert.match(progress().summary, /缺少位置采样 · 目标 5\.00°/);
 });
 
 test('cumulative requested and actual tuning span multiple rounds without changing targets or input semantics', async t => {
