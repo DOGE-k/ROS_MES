@@ -132,6 +132,7 @@ const handleClose = async () => {
   try {
     await closeControlSession(session.value.id);
     store.clearSnapshot(session.value.id);
+    store.clearTabWorkflow(session.value.id);
     ElMessage.success('已结束会话记录');
     await load();
   } catch {

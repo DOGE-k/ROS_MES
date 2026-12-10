@@ -375,7 +375,8 @@ async function handleImport() {
     ElMessage.warning('请输入图纸名称');
     return;
   }
-  if (!currentFile.value && !uploadRef.value?.uploadFiles?.length) {
+  const file = currentFile.value;
+  if (!file) {
     ElMessage.warning('请选择 JSON 文件');
     return;
   }
@@ -389,9 +390,7 @@ async function handleImport() {
     if (drawingId) {
       formData.append('drawing_id', String(drawingId));
     }
-    if (currentFile.value) {
-      formData.append('file', currentFile.value);
-    }
+    formData.append('file', file);
 
     const res = await importDrawingApi(formData);
     if (res.code === 200) {

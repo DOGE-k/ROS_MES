@@ -60,47 +60,42 @@ class ArmSequenceController(Node):
         self.timers_lock = threading.Lock()
         self.adjust_timers = {}
 
+        # 🚨 修正：接收前端的控制指令必须用 Reliable，即队列长度 10，不能用 Best Effort
         self.create_subscription(
             RotationCmd, os.environ['ROS_TOPIC_KINEMATICS_ROTATION_CMD_INPUT'],
-            self.cb_rotation, qos_profile_sensor_data)
+            self.cb_rotation, 10)
         self.create_subscription(
             SwingCmd, os.environ['ROS_TOPIC_KINEMATICS_SWING_CMD_INPUT'],
-            self.cb_swing, qos_profile_sensor_data)
+            self.cb_swing, 10)
         self.create_subscription(
             TelescopicCmd, os.environ['ROS_TOPIC_KINEMATICS_TELESCOPIC_CMD_INPUT'],
-            self.cb_telescopic, qos_profile_sensor_data)
+            self.cb_telescopic, 10)
 
         self.create_subscription(
             RotationCmd, os.environ['ROS_TOPIC_ADJUST_ROTATION_CMD_INPUT'],
-            self.cb_adjust_rotation, qos_profile_sensor_data)
+            self.cb_adjust_rotation, 10)
         self.create_subscription(
             SwingCmd, os.environ['ROS_TOPIC_ADJUST_SWING_CMD_INPUT'],
-            self.cb_adjust_swing, qos_profile_sensor_data)
+            self.cb_adjust_swing, 10)
         self.create_subscription(
             TelescopicCmd, os.environ['ROS_TOPIC_ADJUST_TELESCOPIC_CMD_INPUT'],
-            self.cb_adjust_telescopic, qos_profile_sensor_data)
+            self.cb_adjust_telescopic, 10)
 
         self.get_logger().info("🔧 控制节点启动（所有话题强制从 .env 读取）")
 
     def _parse_device(self, axis_id):
-        """根据最新文档，通过 AXIS 轴号(1~15)反推臂号(0~4)和关节类型"""
-        # 兼容旧数据（如果前端还没改，发的是旧的33/41等，这里直接拦截拒绝，强迫前端使用1~15的新规范）
-        if axis_id < 1 or axis_id > 15:
-            return None, None
-
-        arm_idx = (axis_id - 1) // 3
-        joint_code = axis_id % 3
-
-        if joint_code == 1:
-            joint_name = "rotate"
-        elif joint_code == 2:
-            joint_name = "swing"
-        elif joint_code == 0:
-            joint_name = "extend"  # 原 J4/axis % 4 == 0 逻辑
+        """根据 CAN v2 规范，通过 AXIS 轴号(1~20)反推臂号(0~4)和关节类型"""
+        if 1 <= axis_id <= 20:
+            # 🚨 修正：CAN v2 规范文档明确 1~4为臂1，5~8为臂2，除数为 4
+            arm_idx = (axis_id - 1) // 4
+            joint_code = (axis_id - 1) % 4 + 1
+            joint_map = {1: "rotate", 2: "swing", 3: "extend"}
+            return arm_idx, joint_map.get(joint_code, "unknown")
+        elif 21 <= axis_id <= 25:
+            arm_idx = axis_id - 21
+            return arm_idx, "arm_level_sensor"
         else:
-            joint_name = "unknown"
-
-        return arm_idx, joint_name
+            return None, None
 
     def _send_pressure_trigger(self, module_id):
         """向 /control/sensor_cmd 发送触发消息"""
@@ -151,8 +146,6 @@ class ArmSequenceController(Node):
         with self.buffer_lock:
             self.cmd_buffer[mid][arm_idx][joint_name] = msg
 
-            # 文档步骤3：集齐判定 —— 当某 module_id 下 5个臂 × 3类关节 全部就位
-            # 检查当前收到的臂数是否达到 5 个，且这 5 个臂每个都有 3 个关节
             if len(self.cmd_buffer[mid]) >= 5 and all(len(arm_data) == 3 for arm_data in self.cmd_buffer[mid].values()):
                 pkg = {
                     "module_id": mid,
@@ -173,7 +166,7 @@ class ArmSequenceController(Node):
             else:
                 time.sleep(0.1)
 
-        def _execute_module(self, task):
+    def _execute_module(self, task):
         """执行一个完整模块的逆解指令：旋转→8s→摆动→8s→伸缩→7s后触发压力传感器"""
         mid = task["module_id"]
         arms = task["arms"]
@@ -185,17 +178,15 @@ class ArmSequenceController(Node):
                     if abs(arms[i]["rotate"].position[0]) >= 1e-6:
                         is_empty_rotate = False
                         break
-            
+
             if not is_empty_rotate:
-               
                 for arm_idx in sorted(arms.keys()):
                     if "rotate" in arms[arm_idx]:
                         msg = arms[arm_idx]["rotate"]
                         msg.header.stamp = self.get_clock().now().to_msg()
                         self.pub_rot_seq.publish(msg)
                         self.get_logger().info(f"[逆运算] 🚀 模块{mid} Arm{arm_idx + 1} 旋转增量 {msg.position[0]:.2f}°")
-                # 只要有非空指令，就必须等待 8 秒
-                time.sleep(8.0) 
+                time.sleep(8.0)
             else:
                 self.get_logger().info(f"[逆运算] ⏭️ 模块{mid} 5臂旋转阶段全为空指令，跳过下发与等待")
 
@@ -206,7 +197,7 @@ class ArmSequenceController(Node):
                     if abs(arms[i]["swing"].position[0]) >= 1e-6:
                         is_empty_swing = False
                         break
-            
+
             if not is_empty_swing:
                 for arm_idx in sorted(arms.keys()):
                     if "swing" in arms[arm_idx]:
@@ -225,21 +216,23 @@ class ArmSequenceController(Node):
                     if abs(arms[i]["extend"].position[0]) >= 1e-6:
                         is_empty_extend = False
                         break
-            
+
             if not is_empty_extend:
                 for arm_idx in sorted(arms.keys()):
                     if "extend" in arms[arm_idx]:
                         msg = arms[arm_idx]["extend"]
                         msg.header.stamp = self.get_clock().now().to_msg()
                         self.pub_tel_seq.publish(msg)
-                        self.get_logger().info(f"[逆运算] 🚀 模块{mid} Arm{arm_idx + 1} 伸缩增量 {msg.position[0]:.1f}mm")
+                        self.get_logger().info(
+                            f"[逆运算] 🚀 模块{mid} Arm{arm_idx + 1} 伸缩增量 {msg.position[0]:.1f}mm")
             else:
                 self.get_logger().info(f"[逆运算] ⏭️ 模块{mid} 5臂伸缩阶段全为空指令，跳过下发")
 
             self._schedule_pressure(mid)
-            
+
         except Exception as e:
             self.get_logger().error(f"模块{mid} 顺序执行异常: {e}")
+
     def cb_adjust_rotation(self, msg):
         self._handle_adjust(msg, "rotate")
 
@@ -262,7 +255,6 @@ class ArmSequenceController(Node):
             module_id = msg.module_id
             msg.header.stamp = self.get_clock().now().to_msg()
 
-            # 文档要求：微调指令同样遵循透传原则，原样转发
             if joint_name == "rotate":
                 self.pub_rot_seq.publish(msg)
             elif joint_name == "swing":

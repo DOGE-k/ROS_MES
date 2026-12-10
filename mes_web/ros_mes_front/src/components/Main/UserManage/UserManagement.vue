@@ -295,6 +295,8 @@ import { useRouter } from 'vue-router'
 import { User, Avatar, CircleCheck, Warning, UploadFilled } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { UploadFile, UploadInstance } from 'element-plus'
+import { getUserInfoApi, getUserListApi } from '@/api/rosApi'
+import type { UserItem as UserRow } from '@/api/types'
 import request from '@/utils/request'
 import { useUserStore } from '@/stores/user'
 
@@ -309,7 +311,7 @@ const lockedCount = computed(() => tableData.value.filter(u => u.isLock).length)
 
 const fetchCurrentUserRole = async () => {
   try {
-    const res = await request.get('/user/me')
+    const res = await getUserInfoApi()
     if (res.code === 200 && res.data) {
       currentUserTypeId.value = res.data.typeId || 0
       if (currentUserTypeId.value !== 1) {
@@ -327,35 +329,16 @@ const searchKeyword = ref('')
 const searchTypeId = ref(0)
 const loading = ref(false)
 
-interface UserRow {
-  id: number
-  account: string
-  username: string
-  name: string
-  typeId: number
-  typeLabel: string
-  headImage: string
-  isLock: boolean
-  birthday: string
-  sex: number
-  creatorId: number
-  createtime: string
-  locktime: string
-  modifytime: string
-  delFlag: boolean
-  notes: string
-}
-
 const tableData = ref<UserRow[]>([])
 
 const loadUsers = async () => {
   loading.value = true
   try {
-    const params: Record<string, any> = { keyword: searchKeyword.value }
+    const params: { keyword: string; type_id?: number } = { keyword: searchKeyword.value }
     if (searchTypeId.value) {
       params.type_id = searchTypeId.value
     }
-    const res = await request.get('/user/', { params })
+    const res = await getUserListApi(params)
     if (res.code === 200) {
       tableData.value = res.data || []
     }
