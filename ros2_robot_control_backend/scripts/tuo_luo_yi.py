@@ -8,6 +8,7 @@ IMU 角度 + 末端坐标发布节点（正运动学，不漂移）
 
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
 import os
 import math
 import numpy as np
@@ -55,9 +56,10 @@ class ImuAnglePublisher(Node):
         self.TOPIC_GYROSCOPE_FEEDBACK = os.environ.get('ROS_TOPIC_GYROSCOPE_FEEDBACK', '/hardware/gyroscope_feedback')
         self.TOPIC_IMU_ANGLES = os.environ.get('ROS_TOPIC_IMU_ANGLES', '/hardware/imu_angles')
 
-        self.states = {} 
+        self.states = {}
 
-        self.create_subscription(GyroFeedback, self.TOPIC_GYROSCOPE_FEEDBACK, self.imu_callback, 10)
+        # 高频传感器数据保留 Best Effort
+        self.create_subscription(GyroFeedback, self.TOPIC_GYROSCOPE_FEEDBACK, self.imu_callback, qos_profile_sensor_data)
         self.angle_pub = self.create_publisher(TuoLuoYi, self.TOPIC_IMU_ANGLES, 10)
 
         db_path = os.environ.get('DB_PATH', "ros_database.db")
@@ -70,21 +72,49 @@ class ImuAnglePublisher(Node):
     def _create_table(self):
         self.conn.execute("PRAGMA foreign_keys = OFF;")
         self.conn.execute("""
-            CREATE TABLE IF NOT EXISTS sensor_log (
-                Createtime DATETIME NOT NULL,
-                creater_id INTEGER NOT NULL,
-                Work_ID INTEGER NOT NULL,
-                sensor_ID INTEGER NOT NULL,
-                isread INTEGER NOT NULL,
-                data TEXT NOT NULL,
-                del_flag BOOL DEFAULT false,
-                Notes TEXT,
-                PRIMARY KEY (Createtime, sensor_ID)
-            )
-        """)
+                          CREATE TABLE IF NOT EXISTS sensor_log
+                          (
+                              Createtime
+                              DATETIME
+                              NOT
+                              NULL,
+                              creater_id
+                              INTEGER
+                              NOT
+                              NULL,
+                              Work_ID
+                              INTEGER
+                              NOT
+                              NULL,
+                              sensor_ID
+                              INTEGER
+                              NOT
+                              NULL,
+                              isread
+                              INTEGER
+                              NOT
+                              NULL,
+                              data
+                              TEXT
+                              NOT
+                              NULL,
+                              del_flag
+                              BOOL
+                              DEFAULT
+                              false,
+                              Notes
+                              TEXT,
+                              PRIMARY
+                              KEY
+                          (
+                              Createtime,
+                              sensor_ID
+                          )
+                              )
+                          """)
         self.conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_sensor_logs ON sensor_log (sensor_ID, Createtime);
-        """)
+                          CREATE INDEX IF NOT EXISTS idx_sensor_logs ON sensor_log (sensor_ID, Createtime);
+                          """)
         self.conn.commit()
 
     def _save_record(self, module_id, device_id, arm_id, swing, rotation, x, y, z):
@@ -96,15 +126,15 @@ class ImuAnglePublisher(Node):
             "z": round(z, 2)
         }
         data_json = json.dumps(data_dict, ensure_ascii=False)
-        
+
         now_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
-        
+
         try:
             self.conn.execute("""
-                INSERT INTO sensor_log 
-                (Createtime, creater_id, Work_ID, sensor_ID, isread, data, del_flag, Notes)
-                VALUES (?, 1, 1, ?, 1, ?, 0, ?)
-            """, (now_time, device_id, data_json, "IMU解算的摆动角/旋转角及末端坐标"))
+                              INSERT INTO sensor_log
+                              (Createtime, creater_id, Work_ID, sensor_ID, isread, data, del_flag, Notes)
+                              VALUES (?, 1, 1, ?, 1, ?, 0, ?)
+                              """, (now_time, device_id, data_json, "IMU解算的摆动角/旋转角及末端坐标"))
             self.conn.commit()
         except Exception as e:
             self.get_logger().error(f"数据库写入失败: {e}")
@@ -114,10 +144,11 @@ class ImuAnglePublisher(Node):
         self.get_logger().info("✅ IMU节点数据库连接已关闭")
 
     def _get_arm_id(self, axis_id):
+        # 🚨 修正：按最新 CAN v2 规范，1~20 为轴（每臂4轴），21~25为臂级
         if 21 <= axis_id <= 25:
             return axis_id - 20
-        elif 1 <= axis_id <= 15:
-            return (axis_id - 1) // 3 + 1
+        elif 1 <= axis_id <= 20:
+            return (axis_id - 1) // 4 + 1
         return None
 
     def _ensure_state(self, module_id, arm_id):
@@ -223,8 +254,8 @@ class ImuAnglePublisher(Node):
             state['quat'] = self._quat_normalize(state['quat'])
 
         _, pitch_deg, yaw_deg = self._quat_to_euler_zyx_deg(state['quat'])
-        swing = pitch_deg  
-        rotation = -yaw_deg  
+        swing = pitch_deg
+        rotation = -yaw_deg
 
         swing_rad = math.radians(swing)
         rot_rad = math.radians(rotation)
@@ -246,11 +277,11 @@ class ImuAnglePublisher(Node):
         angle_msg.x = x
         angle_msg.y = y
         angle_msg.z = z
-        
+
         self.angle_pub.publish(angle_msg)
 
-        # 日志打印
-        self.get_logger().info(f"✅ IMU解算: swing={swing:.2f}°, rotation={rotation:.2f}°, x={x:.2f}, y={y:.2f}, z={z:.2f}")
+        self.get_logger().info(
+            f"✅ IMU解算: swing={swing:.2f}°, rotation={rotation:.2f}°, x={x:.2f}, y={y:.2f}, z={z:.2f}")
 
         self._save_record(module_id, device_id, arm_id, swing, rotation, x, y, z)
 
