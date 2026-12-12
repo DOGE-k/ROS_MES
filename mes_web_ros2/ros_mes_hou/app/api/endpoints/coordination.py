@@ -15,6 +15,7 @@ from app.db import models
 from app.db.database import get_db
 from app.ros import get_ros_dispatcher
 from app.ros.base import RosbridgeError
+from app.ros.control_session import session_manager
 from app.ros.rosbridge import build_drawing_path_publish_payload
 
 router = APIRouter()
@@ -92,6 +93,51 @@ def proxy_pointcloud_view(view_name: str, connection_revision: int | None = None
     return Response(content=content, media_type=media_type)
 
 
+def _drawing_targets(payload, db, revision):
+    fields = ("device_id", "module_id", "unit_id", "unit_row_id")
+    targets = {name: payload.get(name) for name in fields}
+    session_id = payload.get("session_id")
+    if session_id is None:
+        for name, value in targets.items():
+            if value is None:
+                raise HTTPException(status_code=422, detail=f"missing {name}")
+        return targets, {}
+    if not isinstance(session_id, str) or not session_id.strip():
+        raise HTTPException(status_code=422, detail="session_id 必须是非空字符串")
+
+    session = session_manager.read(db, session_id, current_revision=revision)
+    if session is None:
+        raise HTTPException(status_code=409, detail="会话已失效或不存在，请重新确认机械臂后下发图纸")
+    bindings = session.get("bindings")
+    if not isinstance(bindings, list) or not bindings:
+        raise HTTPException(status_code=409, detail="会话没有已绑定机械臂，不能下发作业图纸")
+
+    drawing_bindings = []
+    try:
+        for binding in bindings:
+            arm_ids = binding.get("arm_ids")
+            if not isinstance(arm_ids, list) or not arm_ids:
+                raise HTTPException(status_code=409, detail="会话中存在没有机械臂的模块绑定")
+            drawing_bindings.append({
+                "module_id": int(binding["module_id"]),
+                "module_row_id": binding.get("module_row_id"),
+                "x": binding.get("x"),
+                "y": binding.get("y"),
+                "arm_ids": [int(arm_id) for arm_id in arm_ids],
+            })
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=409, detail="会话绑定信息无效，请重新确认机械臂") from exc
+
+    first = drawing_bindings[0]
+    targets.update({
+        "device_id": first["module_row_id"],
+        "module_id": first["module_id"],
+        "unit_id": first["arm_ids"][0],
+        "unit_row_id": None,
+    })
+    return targets, {"session_id": session_id, "bindings": drawing_bindings}
+
+
 @router.post("/send")
 def send_coordination(
     payload: dict = Body(...),
@@ -102,20 +148,8 @@ def send_coordination(
     dispatcher = dispatcher or get_ros_dispatcher()
     if payload.get("connection_revision") is not None and payload["connection_revision"] != getattr(dispatcher, "revision", None):
         raise HTTPException(409, "连接配置已更改，请重新确认机械臂后下发图纸")
-    device_id = payload.get("device_id")
-    module_id = payload.get("module_id")
-    unit_id = payload.get("unit_id")
-    unit_row_id = payload.get("unit_row_id")
+    targets, job = _drawing_targets(payload, db, getattr(dispatcher, "revision", None))
     drawing_id = payload.get("drawing_id")
-
-    if device_id is None:
-        raise HTTPException(status_code=422, detail="missing device_id")
-    if module_id is None:
-        raise HTTPException(status_code=422, detail="missing module_id")
-    if unit_id is None:
-        raise HTTPException(status_code=422, detail="missing unit_id")
-    if unit_row_id is None:
-        raise HTTPException(status_code=422, detail="missing unit_row_id")
     source = payload.get("drawing_source", "database")
     drawing_mode = getattr(dispatcher, "connection_settings", {}).get("drawing_mode", "real")
     if drawing_mode == "skip":
@@ -129,12 +163,10 @@ def send_coordination(
 
     try:
         dispatch_payload = {
-            "device_id": int(device_id),
-            "module_id": int(module_id),
-            "unit_id": int(unit_id),
-            "unit_row_id": int(unit_row_id),
+            **{name: int(value) if value is not None else None for name, value in targets.items()},
             "drawing_id": int(drawing_id) if drawing_id is not None else None,
             "drawing_source": source,
+            **job,
         }
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail="invalid module, unit, or drawing id") from exc
@@ -144,12 +176,12 @@ def send_coordination(
         ros_payload = {"drawing_source": "builtin_mock"}
     else:
         drawing = db.query(models.Drawing).filter(
-            models.Drawing.Drawing_ID == dispatch_payload["drawing_id"], models.Drawing.del_flag == False).first()
+            models.Drawing.Drawing_id == dispatch_payload["drawing_id"], models.Drawing.Del_flag == False).first()
         if not drawing:
             raise HTTPException(status_code=404, detail="drawing not found")
-        if not drawing.Drawingfile:
+        if not drawing.Drawing_file_address:
             raise HTTPException(status_code=422, detail="drawing file path is empty")
-        ros_payload = build_drawing_path_publish_payload(to_ros_node_relative_path(drawing.Drawingfile))
+        ros_payload = build_drawing_path_publish_payload(to_ros_node_relative_path(drawing.Drawing_file_address))
     ros_payload["business"] = dispatch_payload
 
     with dispatcher.operation() if hasattr(dispatcher, "operation") else nullcontext():

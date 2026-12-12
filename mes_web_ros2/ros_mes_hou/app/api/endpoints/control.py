@@ -1,4 +1,5 @@
 # app/api/endpoints/control.py
+import asyncio
 import logging
 from datetime import datetime
 from typing import Optional
@@ -11,6 +12,7 @@ from app.db.database import get_db
 from app.schemas import finetuning as finetuning_schemas
 from app.ros import get_ros_dispatcher
 from app.ros.base import RosDispatchError, RosbridgeError
+from app.ros.can_status import can_status_updates
 from app.ros.control_session import session_manager
 from app.ros.rosbridge import build_fine_tuning_publish_payload, resolve_arm_from_unit_id, resolve_module_seg
 from app.ros.finetuning_batch import batch_manager
@@ -38,7 +40,7 @@ def update_debug_settings(record: SettingsChange, current_user: models.User = De
     changed = {key: (before.get(key), result.get(key))
                for key in result if key != "revision" and before.get(key) != result.get(key)}
     logger.info("🔧 连接设置已更新 | 操作员=%s | revision %s→%s | 变更 %s",
-                current_user.Username, before.get("revision"), result.get("revision"), changed or "无字段变化")
+                current_user.User_name, before.get("revision"), result.get("revision"), changed or "无字段变化")
     return {"code": 200, "message": "连接设置已应用，未自动下发任务", "data": result}
 
 
@@ -140,7 +142,7 @@ async def request_local_stop(
         message = f"{scope_label} 局部停指令发送失败，MES 已锁定该目标"
     updated = stop_holds.update_state(db, hold["id"], "sent" if sent else "unknown", message) or hold
     logger.warning("🛑 局部停 | 操作员=%s | %s | 结果=%s | 模式=%s | hold=%s",
-                   current_user.Username, scope_label, "已发送" if sent else "发送失败已锁定",
+                   current_user.User_name, scope_label, "已发送" if sent else "发送失败已锁定",
                    "模拟" if simulated else "真实", updated.get("id"))
     return {"code": 200, "message": message, "data": {
         **updated, "simulated": simulated, "connection_revision": dispatcher.revision}}
@@ -174,7 +176,7 @@ def clear_local_stop_holds(
     mode = getattr(client, "execution_mode", "real")
     cleared = stop_holds.clear_module(db, module_id, mode=mode)
     logger.info("🧹 清除模块局部停记录 | 操作员=%s | 模块=%s | 清除 %s 条 | 模式=%s",
-                current_user.Username, module_id, cleared, mode)
+                current_user.User_name, module_id, cleared, mode)
     return {"code": 200, "message": "已清除 MES 局部停记录；未发送解除或运动指令", "data": {
         "module_id": module_id, "cleared": cleared, "connection_revision": dispatcher.revision}}
 
@@ -193,7 +195,7 @@ def clear_local_stop_hold(
     if result is None:
         raise HTTPException(404, "局部停记录不存在")
     logger.info("🧹 清除单条局部停记录 | 操作员=%s | hold=%s | 模式=%s",
-                current_user.Username, hold_id, mode)
+                current_user.User_name, hold_id, mode)
     return {"code": 200, "message": "已清除 MES 局部停记录；未发送解除或运动指令", "data": result}
 
 
@@ -245,7 +247,7 @@ def send_fine_tuning(
     logger.info("📤 旧单轴接口下发（不经批次，无到位判定） | 模块%s 轴%s %s %+.2f%s | 模式=%s | 记录 id=%s",
                 business_module_id, business_device_id, record.parameter_name, position,
                 "mm" if record.parameter_name == "telescopic" else "°",
-                getattr(client, "execution_mode", "real"), db_record.id)
+                getattr(client, "execution_mode", "real"), db_record.Fine_tuning_id)
 
     if dispatch_result.get("simulated"):
         message = "微调发送模拟成功，未连接真实设备"
@@ -266,7 +268,7 @@ def send_fine_tuning(
                 "device_id": business_device_id,
                 "position": position,
                 "type": "axis",
-                "parameter_name": db_record.parameter_name,
+                "parameter_name": db_record.Parameter_name,
             },
             {
                 "device_id": -1,
@@ -286,7 +288,7 @@ async def create_finetuning_batch(
     if record.connection_revision is not None and record.connection_revision != dispatcher.revision:
         raise HTTPException(409, "连接配置已更改，请重新确认机械臂后提交")
     with runtime_settings.operation(dispatcher.revision):
-        result = await batch_manager.start(record, dispatcher.client, current_user.User_ID)
+        result = await batch_manager.start(record, dispatcher.client, current_user.User_id)
     return {"code": 202, "message": "批次已登记，执行状态以查询结果为准", "data": result}
 
 
@@ -324,7 +326,7 @@ def mark_finetuning_axis_outcome(
     current_user: models.User = Depends(get_current_user),
 ):
     """人工判断某轴本次是否运动。默认已运动，仅在确认没动时标记；只写数据库，不发送运动指令。"""
-    data = batch_manager.set_outcome(batch_id, parameter_name, record.no_motion, current_user.User_ID)
+    data = batch_manager.set_outcome(batch_id, parameter_name, record.no_motion, current_user.User_id)
     message = ("已记录人工判断：该轴本次未运动；未发送运动指令" if record.no_motion
                else "已恢复为该轴本次已运动；未发送运动指令")
     return {"code": 200, "message": message, "data": data}
@@ -350,7 +352,7 @@ async def manually_release_emergency_stop(
         if state["simulated"]:
             dispatcher.emergency_client.robot.stop(False)
     logger.warning("🟢 人工解除 MES 急停 | 操作员=%s | 模式=%s | 期望代次=%s | 当前代次=%s",
-                   current_user.Username, dispatcher.emergency_mode,
+                   current_user.User_name, dispatcher.emergency_mode,
                    record.expected_generation, state.get("generation"))
     return {"code": 200, "message": "已人工解除 MES 急停状态", "data": {
         **state, "connection_revision": dispatcher.revision}}
@@ -364,6 +366,43 @@ async def fine_tuning_feedback_ws(websocket: WebSocket):
             await websocket.send_json(feedback)
     except WebSocketDisconnect:
         return
+
+
+@router.get("/can_status")
+def get_can_status(current_user: models.User = Depends(get_current_user)):
+    return {"code": 200, "message": "当前 CAN 连接状态", "data": get_ros_dispatcher().can_status()}
+
+
+async def _wait_for_can_status_disconnect(websocket: WebSocket):
+    while (await websocket.receive())["type"] != "websocket.disconnect":
+        continue
+
+
+@router.websocket("/can_status/ws")
+async def can_status_ws(websocket: WebSocket):
+    await websocket.accept()
+    with can_status_updates.subscribe() as changed:
+        disconnect = asyncio.create_task(_wait_for_can_status_disconnect(websocket))
+        update = asyncio.create_task(changed.wait())
+        try:
+            last_sent = get_ros_dispatcher().can_status()
+            await websocket.send_json(last_sent)
+            while True:
+                done, _ = await asyncio.wait((disconnect, update), return_when=asyncio.FIRST_COMPLETED)
+                if disconnect in done:
+                    return
+                changed.clear()
+                snapshot = get_ros_dispatcher().can_status()
+                if snapshot != last_sent:
+                    await websocket.send_json(snapshot)
+                    last_sent = snapshot
+                update = asyncio.create_task(changed.wait())
+        except WebSocketDisconnect:
+            return
+        finally:
+            disconnect.cancel()
+            update.cancel()
+            await asyncio.gather(disconnect, update, return_exceptions=True)
 
 @router.get("/serial_test")
 async def test_serial_connection(
@@ -406,7 +445,7 @@ async def activate_emergency_stop(
         success = await dispatcher.trigger_emergency_stop()
         batch_manager.set_safety("stop_sent" if success else "stop_unknown", mode)
     logger.warning("🔴 急停触发 | 操作员=%s | 模式=%s | 结果=%s",
-                   current_user.Username, mode, "已发送" if success else "发送失败")
+                   current_user.User_name, mode, "已发送" if success else "发送失败")
 
     if success:
         return {
@@ -433,7 +472,7 @@ async def release_emergency_stop(
         success = await dispatcher.release_emergency_stop()
         batch_manager.set_safety(("clear" if mode == "mock" else "release_sent") if success else "stop_unknown", mode)
     logger.warning("🟡 急停解除指令 | 操作员=%s | 模式=%s | 结果=%s",
-                   current_user.Username, mode, "已发送" if success else "发送失败")
+                   current_user.User_name, mode, "已发送" if success else "发送失败")
 
     if success:
         return {
