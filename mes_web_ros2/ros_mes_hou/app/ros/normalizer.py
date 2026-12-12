@@ -1,8 +1,7 @@
 # app/ros/normalizer.py
 """ROS 反馈消息归一化：把 rosbridge 收到的原始消息转成前端反馈形状。
 
-纯业务规则，与 ROS1/ROS2 无关（时间戳字段的差异只存在于下发方向的
-header 序列化，反馈方向的原始消息原样透传在 `raw` 字段里）。
+按连接的协议版本识别失压传感器。反馈方向的原始消息保留在 `raw` 字段里。
 """
 from __future__ import annotations
 
@@ -12,7 +11,8 @@ import time
 from typing import Any, Dict, Optional
 
 from app.core.config import settings
-from app.ros.profile import TOPIC_DEFAULTS
+from app.ros.profile import TOPIC_DEFAULTS, RosProfile, get_active_profile
+from app.ros2_contract import ContractError, arm_of, parse_feedback
 
 # V2.1 三轴 device_id → 反馈标签
 #   旋转=关节1：1,4,7,10,13；摆动=关节2：2,5,8,11,14；伸缩=关节3：3,6,9,12,15
@@ -114,9 +114,11 @@ def normalize_feedback_message(
     topic: str,
     msg: Dict[str, Any],
     topics: Optional[Dict[str, str]] = None,
+    *,
+    profile: Optional[RosProfile] = None,
 ) -> Dict[str, Any]:
     """归一化一条反馈消息；topics 缺省用默认话题表（与 profile.topics 同构）。"""
-    topics = topics or TOPIC_DEFAULTS
+    topics = topics or (profile.topics if profile else TOPIC_DEFAULTS)
     raw = msg
     msg = msg if isinstance(msg, dict) else {}
     device_id = _int_value(msg.get("device_id"))
@@ -124,6 +126,7 @@ def normalize_feedback_message(
     data_type, feedback_type = "unknown", "unknown feedback"
     module_id_space = "unknown"
     arm = device_id - 20 if device_id is not None and 21 <= device_id <= 25 else None
+    vacuum_values = None
     # 指令回执（CmdAck：超位拒绝等）先于默认表查找，避免轴号被套上编码器标签
     event_fields = {
         "feedback_axis_status": ("axis_status", ("status_bits", "axis_state", "base_valid")),
@@ -144,9 +147,17 @@ def normalize_feedback_message(
         data_type = "pressure_average"
         feedback_type = f"臂{arm}压力平均值(5s窗口)"
         module_id_space = "business"
-    elif topic == topics["feedback_vacuum_loss"] and arm is not None:
-        data_type = "vacuum_loss_event"
-        feedback_type = f"臂{arm}吸盘失压告警"
+    elif topic == topics["feedback_vacuum_loss"]:
+        if (profile or get_active_profile()).name == "ros2":
+            # 校验原始 JSON，避免把布尔值、浮点数或旧臂号转换成有效地址。
+            try:
+                vacuum_values = parse_feedback("VacuumLoss", msg).values
+                arm = arm_of(device_id)
+            except ContractError:
+                arm = None
+        if arm is not None:
+            data_type = "vacuum_loss_event"
+            feedback_type = f"臂{arm}吸盘失压告警"
     # CAN 总线级故障：std_msgs/String，data 内嵌 JSON；无 module_id 语义，不按臂归属
     elif topic == topics["feedback_can_fault"]:
         data_type, feedback_type = "can_fault", "CAN 连接故障"
@@ -167,7 +178,7 @@ def normalize_feedback_message(
     stamp = header.get("stamp") if isinstance(header, dict) else None
 
     position = _position_value(msg.get("position"))
-    position_valid = position is not None and data_type not in ("unknown", "cmd_ack", "imu_pose")
+    position_valid = position is not None and data_type not in ("unknown", "cmd_ack", "imu_pose", "vacuum_loss_event")
     normalized = {
         "time_id": time.time(),
         "topic": topic,
@@ -195,7 +206,11 @@ def normalize_feedback_message(
                 normalized["valid_fields"].append(field)
     if data_type == "vacuum_loss_event":
         normalized["module_id_space"] = "seg"
-        normalized.update({field: _int_value(msg.get(field)) for field in ("pressure_raw", "loss_threshold")})
+        if vacuum_values is not None:
+            normalized.update(vacuum_values)
+            normalized["valid_fields"] = list(vacuum_values)
+        else:
+            normalized.update({field: _int_value(msg.get(field)) for field in ("pressure_raw", "loss_threshold")})
 
     if data_type == "imu_pose":
         for field in ("swing_angle", "rotation_angle", "x", "y", "z"):

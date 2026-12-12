@@ -13,6 +13,13 @@
 
 ---
 
+## 2026-12-12（ROS2 默认模块局部停与五臂失压归属，软件已完成）
+
+- 基线 `9af23ad9` 的隔离 FastAPI 请求复现了默认模块停机 422 和按模块清锁拒绝 0 的校验问题。停机与按模块清锁现均接受 SEG 0～14。发送异常仍留锁，生效记录按环境和目标隔离，清除不改变全局急停代次或待核实批次。侧栏、已登记坐标入口、微调页区分零值和未选择，使用 V2 臂号计算停机轴号。
+- 按 [ROS2 失压消息](../../ros2_robot_control_backend/msg/VacuumLoss.msg) 模拟五臂。修前压力 31～35 被归为 `unknown`，首轴失压仍会发送第二轴。修后按连接协议验证报文，用 SEG 和压力设备号匹配批次。首轴前阻断，已下发后转待核实并阻断后续下发。告警按 SEG 与传感器分别去重。详见[接口文档](ROS_MES_前后端接口字段文档.md)及[对接状态清单](后端与ROS接口对接状态清单.md)。
+- 离线验证使用隔离 SQLite、模拟消息和传输替身。Python 3.12.7 下 `unittest` 396 项、`pytest` 398 项通过，新增专项 8 项及 37 个子测试通过。Node 24 下微调 179 项、图纸 12 项通过，Vite 打包通过。`npm run build` 在基线与本次均因其他 5 个文件的同一组 10 条类型错误失败，保留原构建待办。
+- ??? 未接真实 ROS 或设备。默认种子地址 `0x00` 未对应 1～8 网格，侧栏可直接按登记模块选择，不推导现场坐标。固件锁存与恢复、真实失压联锁和其余前端 V2 适配仍见[移植清单](ROS2_移植清单.md)。
+
 ## 2026-12-12（ROS2 PR #45 / #47 联合审核加固，已完成）
 
 - **Track A（PR #47 数据库与日志加固）**：收紧 `app/db/database.py` 的 `NullPool` 与 WAL/synchronous/busy_timeout PRAGMA 判定为仅文件型 SQLite（排除内存及共享内存 URI）；`app/core/request_log.py` 增加 `sanitize_query()` 对敏感 query 参数（`token`/`password`/`session_id` 等）脱敏与超长截断；`tools/check_schema_drift.py` 改为只读 URI 检查不修改库文件；补充 `tests/test_pr47_hardening.py`，明确 `sqlite_create_v2.py` 与 `sqlite_create_ros2.py` 共存边界。

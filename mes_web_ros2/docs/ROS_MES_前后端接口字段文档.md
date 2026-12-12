@@ -385,7 +385,7 @@
 | 13c | `/control/session` | GET | 是 | MES 会话记录表 | 查询最近一条微调会话及有效性 |
 | 13d | `/control/session/{id}/resume` | POST | 是 | MES 会话记录表 | 校验续接并滑动有效期，不发模块确认 |
 | 13e | `/control/session/{id}/close` | POST | 是 | MES 会话记录表 | 结束会话记录，不下发任何指令 |
-| 13f | `/control/stop` | POST | 是 | `/arm/cmd_vel` 直发系统指令 | 局部停：模块停或单轴停，不影响其他模块 |
+| 13f | `/control/stop` | POST | 是 | `/arm/cmd_vel` 直发系统指令 | 模块停、臂停或单轴停，不影响其他模块 |
 | 13g | `/control/stop/holds` | GET | 是 | MES 局部停记录 | 查询当前环境生效中的局部停，不代表设备实测 |
 | 13h | `/control/stop/clear`、`/control/stop/{id}/clear` | POST | 是 | MES 局部停记录 | 清除记录，只恢复下发能力，不发指令 |
 
@@ -481,14 +481,14 @@ ROS 模拟时，串口/硬件检查和大屏底层工具不拉起 ROS/串口脚�
 
 前端行为：开启后进入微调页先尝试续接（同一模块才允许），成功后跳过初始化弹窗、用后端返回的 `seg` 恢复反馈归属，并在有在途批次时恢复轮询；本机 `sessionStorage` 保存各臂输入值、点云、回执及图纸基准观测快照。已锁定图纸基准在本机刷新续接后保留，未锁定的静止窗口重新观察 10 秒。跨端或快照丢失时按绑定重建最小状态，图纸基准为未知，真实模式需重新下发图纸。“模块管理”页顶部显示进行中的会话卡片（模块坐标、机械臂、剩余时间）与“继续微调/结束会话”，**不自动跳转**，以免阻断换模块；直接从卡片进入时带 `session` 参数，失败会提示具体失效原因。
 
-### 2.9 局部停（分级急停，2026-11-11）
+### 2.9 局部停（ROS2，2026-12-12）
 
-协议里早已定义三级急停，本轮把“模块停 / 单轴停”接到 MES（全局急停链路不变）：
+ROS2 的 `module_id` 直接取 CAN SEG 整数 0～14，0 是默认模块，15 保留给未绑定状态。必须显式提供目标。停机、读取生效记录、清除记录均需登录。
 
 | 档位 | 下发内容 | hardware_node 的转换 | 停谁 |
 |---|---|---|---|
 | 全局急停 | `/control/softstop` `[0x01]` | CAN `0x00000000` 广播 | 全部（既有链路） |
-| 模块停 | `/arm/cmd_vel` `device_id=0, position=[0x08, module_id]` | `seg=_seg_for(module_id)` → CAN `0x08 \| (seg&0xF)<<18` | 该模块一组电机 |
+| 模块停 | `/arm/cmd_vel` `device_id=0, position=[0x08, module_id]` | `seg_bind` 中确认绑定后发送，未绑定则节点拒绝 | 该模块一组电机 |
 | 臂停 | `/arm/cmd_vel` 对该臂 3 个轴号各发一帧 `position=[0x0C, 1]` | 逐轴清增量队列并停 | 一台机械臂的 3 根轴（臂号 1~5） |
 | 单轴停 | `/arm/cmd_vel` `device_id=轴号, position=[0x0C, 1]` | 先清该轴增量队列，再发单轴停止帧 | 指定一根轴（1~15） |
 
@@ -504,13 +504,13 @@ ROS 模拟时，串口/硬件检查和大屏底层工具不拉起 ROS/串口脚�
 - 命中在途批次：停止后续下发并转 `uncertain`，沿用“已现场核实，关闭待确认批次”的关闭流程，不重发任何指令。臂停只命中该臂自己的批次（按 `unit_id` 换算出 3 个轴号后取交集）。
 
 **接口**：
-- `POST /control/stop`，请求 `{"scope":"module","module_id":17,"connection_revision":3}`、`{"scope":"arm","module_id":17,"device_id":2,"connection_revision":3}`（`device_id` 传臂号 1~5）或 `{"scope":"axis","module_id":17,"device_id":5,"connection_revision":3}`；返回 `data:{...记录, simulated, connection_revision}`。先落记录再发送：发送失败（502 或 `state=unknown`）时锁保留，避免操作员误以为已停住继续下发。scope 非法、臂号不在 1~5、轴号不在 1~15、模块缺少 `ROS_MODULE_SEG_MAP` 映射 → 422；连接版本不符 → 409。
+- `POST /control/stop` 支持 `{"scope":"module","module_id":0,"connection_revision":3}`、`{"scope":"arm","module_id":0,"device_id":2,"connection_revision":3}` 或 `{"scope":"axis","module_id":14,"device_id":5,"connection_revision":3}`。臂停传臂序号 1～5，轴停传轴号 1～15。JSON 中的目标编号仅接受整数，缺少必填编号、布尔值、字符串、非法范围或非法 scope 返回 422。连接版本不符返回 409。先落记录再发送，发送失败（502 或 `state=unknown`）仍保留锁。响应 `data` 含记录、`simulated` 与 `connection_revision`。
 - `GET /control/stop/holds` → `data:{mode, holds[], connection_revision}`，侧栏入口每 8 秒刷新一次（微调页进入时也读一次）；返回的 `connection_revision` 随下一次停指令一起提交。
-- `POST /control/stop/clear?module_id=17` 或 `POST /control/stop/{id}/clear`：清除 MES 记录。
+- `POST /control/stop/clear?module_id=0` 仅清当前环境该模块的全部局部停记录，缺号、负号或超出 14 返回 422。`POST /control/stop/{id}/clear` 只清当前环境指定记录。两种清除都保留全局急停状态、代次和批次待核实锁。
 
 **解除与恢复（重要边界）**：协议只有全局 `[0x04]` 解除，没有“只解除某个模块/轴”的指令。因此清除局部停记录**只恢复 MES 的下发能力，不发送解除或运动指令**；设备侧是否锁存、如何恢复取决于固件（待现场确认）。恢复运动需操作员确认现场后清除记录并重新下发，界面明确写出这一点，不自动重发。
 
-前端位置（2026-11-11 调整后）：**侧栏底部急停区**新增「停模块 / 停轴」入口，与长按两秒的全局急停上下并排，任何页面都能用；点开弹窗选模块 → 整模块 / 整个机械臂（选臂）→ 二次确认后调 `POST /control/stop`。侧栏弹窗只提供模块与臂两级（用户口径：现场要停就停一整台臂，不再提供轴级选择）；单轴停只在微调页姿态卡片内保留。弹窗打开时默认预选当前微调会话的模块（读 `GET /control/session`，无会话则手动选）；同时列出生效中的局部停记录并可逐条清除。有生效记录时侧栏按钮显示数量角标。微调页保留姿态卡片内的「单轴停 · 停旋转/停摆动/停伸缩」和局部停红色横幅 + 「清除局部停记录」，工具栏原「停本模块」已移除，模块停统一走侧栏。受限期间「确认下发三轴调整」保持禁用。侧栏长按两秒仍是全局急停，两者不互相替代。
+侧栏可直接选择已登记的模块和机械臂，支持预选会话模块 0。微调页提供单轴停和生效记录横幅。两个入口均经确认按模块清除。坐标页仅用网格地址查找唯一登记项，以 `Device_ID` 作为 SEG；未登记或地址冲突时不猜模块。查询机械臂用 `/unit/by_device/{SEG}`，`Unit_id` 为行主键，`Arm_id=21～25` 对应臂 1～5。侧栏长按全局急停与人工解除流程不变。
 
 弹窗未使用自定义 `z-index`：之前给 `el-dialog` 设 `100002` 会把 Element Plus 下拉面板（默认 2000 段）盖在弹窗下面，表现为“模块/机械臂选不了”；改回由组件库分配层级后正常。
 
@@ -558,7 +558,9 @@ ROS 模拟时，串口/硬件检查和大屏底层工具不拉起 ROS/串口脚�
 
 回执事件列表最多保留 20 条，只在当前页面会话内存在，不是持久化日志或完整指令追踪。到位/停止事件列表同样最多保留 20 条、仅当前页面会话内存在，切换机械臂或重新配置时清空。
 
-新增五类轴事件保留 `raw/header`，按 SEG 归属；整数事件字段缺失/非法时为 null，`position=null/position_valid=false`，不得伪造位置。字段分别为轴状态 `status_bits/axis_state/base_valid`、到位 `angle/pos_error/status_bits/flags`、停止 `stop_reason/output_level`、故障 `fault_bits/local_action/detail/duration_ms`、限位 `limit_type/output_level`；失压补充 `pressure_raw/loss_threshold`。批次消费者对可能属于当前臂的拒绝回执保守中止，但不以接受 ACK 推进，不能据此声称已建立设备逐请求追踪。
+新增五类轴事件保留 `raw/header`，按 SEG 归属；整数事件字段缺失/非法时为 null，`position=null/position_valid=false`，不得伪造位置。字段分别为轴状态 `status_bits/axis_state/base_valid`、到位 `angle/pos_error/status_bits/flags`、停止 `stop_reason/output_level`、故障 `fault_bits/local_action/detail/duration_ms`、限位 `limit_type/output_level`。批次消费者对可能属于当前臂的拒绝回执保守中止，但不以接受 ACK 推进，不能据此声称已建立设备逐请求追踪。
+
+ROS2 `/hardware/vacuum_loss` 按 [VacuumLoss.msg](../../ros2_robot_control_backend/msg/VacuumLoss.msg) 校验 Header、SEG、压力传感器号、`pressure_raw`（int32）和 `loss_threshold`（uint16）。合法事件保留原值和 `device_id=31～35`，依次对应 `Arm_id=21～25`，`module_id_space=seg`，不生成位置。异常报文标记为 `unknown`。同 SEG 同臂失压在首轴发送前阻断批次，已尝试下发时转 `uncertain` 并锁定目标，均不自动重发。其他臂和其他 SEG 的告警仍按模块与臂分别显示，不中止当前批次。
 
 ### 3.2 大屏 `/api/ws/ws/robot_status`
 

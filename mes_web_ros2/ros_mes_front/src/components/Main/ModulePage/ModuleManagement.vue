@@ -29,8 +29,8 @@
       <div class="module-command-card">
         <div class="command-card-topline">
           <span class="step-kicker">STEP 01 · MODULE</span>
-          <span class="module-registration" :class="{ ready: currentDeviceId }">
-            {{ currentDeviceId ? "模块已登记" : "等待选择已登记模块" }}
+          <span class="module-registration" :class="{ ready: currentModuleId !== null }">
+            {{ currentModuleId !== null ? "模块已登记" : "等待选择已登记模块" }}
           </span>
         </div>
         <div class="command-card-title">选择目标模块</div>
@@ -102,6 +102,7 @@ import { ref, computed, watch, onMounted } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { useRouter } from "vue-router";
 import { getDeviceListApi } from "@/api/rosApi";
+import { parseSeg } from "@/api/deviceEncoding";
 import { closeControlSession, getControlSession, type ControlSession } from "@/api/session";
 import { useDebugSettingsStore } from '@/stores/debugSettings';
 import { useFineTuningSessionStore } from '@/stores/fineTuningSession';
@@ -206,27 +207,12 @@ const deviceList = ref<any[]>([]);
 // 2. 当前选中的格子
 const selectedCell = ref({ x: 1, y: 1 });
 
-// 3. 根据 x/y 计算 module_id
-const xyToModuleId = (x: number, y: number): number | undefined => {
-  const xVal = Number(x);
-  const yVal = Number(y);
-
-  if (xVal >= 1 && xVal <= 8 && yVal >= 1 && yVal <= 8) {
-    return xVal * 16 + yVal;
-  }
-
-  return undefined;
-};
-
-const currentModuleId = computed(() =>
-  xyToModuleId(inputX.value, inputY.value)
-);
-
-const currentDeviceId = computed(() => {
-  const matched = deviceList.value.find(
-    (item: any) => Number(item.DeviceAddress) === Number(currentModuleId.value)
-  );
-  return matched ? Number(matched.Device_ID) : 0;
+// 坐标编码仅用于查登记地址，不能作为 SEG 下发。冲突或未登记时不猜目标。
+const currentModuleId = computed(() => {
+  const { x, y } = selectedCell.value;
+  const matches = deviceList.value.filter(item =>
+    !item?.del_flag && Number(item?.ModuleAddress ?? item?.DeviceAddress) === x * 16 + y);
+  return matches.length === 1 ? parseSeg(matches[0].Device_ID) : null;
 });
 
 const unwrapList = (response: any): any[] => {
@@ -283,20 +269,15 @@ const handleLockAndJump = async () => {
   if (moduleBusy.value) return;
   const x = Number(selectedCell.value.x);
   const y = Number(selectedCell.value.y);
-  const module_id = xyToModuleId(x, y);
+  const module_id = currentModuleId.value;
 
   if (!x || !y || x < 1 || x > 8 || y < 1 || y > 8) {
     ElMessage.warning("请先选择 1-8 范围内的有效坐标");
     return;
   }
 
-  if (module_id === undefined || module_id === null) {
-    ElMessage.warning("未能获取到有效的模块编号");
-    return;
-  }
-
-  if (!currentDeviceId.value) {
-    ElMessage.warning("该坐标模块尚未在设备信息管理中登记，请先添加模块");
+  if (module_id === null) {
+    ElMessage.warning("该坐标未匹配到唯一有效的模块，请核对设备登记");
     return;
   }
 
@@ -304,7 +285,7 @@ const handleLockAndJump = async () => {
   try {
     await router.push({
       name: "FineTuningPage",
-      query: { module_id, device_id: currentDeviceId.value, x, y },
+      query: { module_id, device_id: module_id, x, y },
     });
   } finally {
     moduleBusy.value = false;

@@ -70,7 +70,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 
 import { getDeviceListApi, getUnitsByDeviceApi } from '@/api/rosApi';
 import { getControlSession } from '@/api/session';
-import { armIndexFromUnitId } from '@/api/deviceEncoding';
+import { armIndexFromUnitId, controlUnits, parseSeg } from '@/api/deviceEncoding';
 import {
   clearLocalStopHolds,
   getLocalStopHolds,
@@ -99,8 +99,8 @@ const backendMissing = ref(false);
 const scopeLabel = computed(() => (scope.value === 'module' ? '本模块' : '该机械臂'));
 const armIndex = computed(() => (unitId.value ? armIndexFromUnitId(unitId.value) : 0));
 const canSend = computed(() => {
-  if (!moduleId.value) return false;
-  return scope.value === 'module' || Boolean(armIndex.value);
+  if (moduleId.value === null || !modules.value.some(item => item.id === moduleId.value)) return false;
+  return scope.value === 'module' || (Boolean(armIndex.value) && units.value.some(item => item.id === unitId.value));
 });
 
 const describeHold = (hold: LocalStopHold) => {
@@ -126,26 +126,25 @@ const refreshHolds = async () => {
 const parseModules = (payload: any) => {
   const list = Array.isArray(payload?.data) ? payload.data : Array.isArray(payload) ? payload : [];
   return list
-    .filter((item: any) => !item?.del_flag)
-    .map((item: any) => {
-      const id = Number(item?.Device_ID ?? item?.Module_ID ?? 0);
+    .filter((item: any) => !item?.del_flag && !item?.Del_flag)
+    .flatMap((item: any) => {
+      const id = parseSeg(item?.Module_id ?? item?.Module_ID ?? item?.Device_ID);
+      if (id === null) return [];
       const name = item?.Moduledescript || item?.Devicedescript || '';
-      return { id, label: name ? `模块 ${id} · ${name}` : `模块 ${id}` };
-    })
-    .filter((item: { id: number }) => item.id > 0);
+      return [{ id, label: name ? `模块 ${id} · ${name}` : `模块 ${id}` }];
+    });
 };
 
 const handleModuleChange = async (value: number) => {
   unitId.value = null;
   units.value = [];
-  if (!value) return;
+  if (parseSeg(value) === null) return;
   try {
     const res = await getUnitsByDeviceApi(value);
+    if (moduleId.value !== value) return;
     const list = Array.isArray(res?.data) ? res.data : [];
-    units.value = list
-      .filter((item: any) => !item?.del_flag)
-      .map((item: any) => ({ id: Number(item?.Unit_ID ?? 0), label: `机械臂 ${armIndexFromUnitId(Number(item?.Unit_ID ?? 0))}` }))
-      .filter((item: { id: number }) => item.id > 0);
+    units.value = controlUnits(list, value)
+      .map(item => ({ id: item.Unit_ID, label: `机械臂 ${armIndexFromUnitId(item.Unit_ID)}` }));
     unitId.value = units.value[0]?.id ?? null;
   } catch {
     ElMessage.error('获取机械臂列表失败，可先用整模块停');
@@ -155,8 +154,8 @@ const handleModuleChange = async (value: number) => {
 const preselectModule = async () => {
   try {
     const state = await getControlSession(null);
-    const sessionModule = Number(state?.data?.session?.module_id || 0);
-    if (sessionModule && modules.value.some(item => item.id === sessionModule)) {
+    const sessionModule = parseSeg(state?.data?.session?.module_id);
+    if (sessionModule !== null && modules.value.some(item => item.id === sessionModule)) {
       moduleId.value = sessionModule;
     } else if (modules.value.length === 1) {
       moduleId.value = modules.value[0].id;
@@ -183,14 +182,20 @@ const open = async () => {
   if (!modules.value.length) {
     await loadModules();
   }
-  if (!moduleId.value) {
+  if (moduleId.value === null) {
     await preselectModule();
-    if (moduleId.value) await handleModuleChange(moduleId.value);
+    if (moduleId.value !== null) await handleModuleChange(moduleId.value);
   }
 };
 
 const sendStop = async () => {
-  if (!canSend.value || sending.value) return;
+  if (!canSend.value || sending.value || moduleId.value === null) return;
+  const payload = {
+    scope: scope.value,
+    module_id: moduleId.value,
+    ...(scope.value === 'arm' ? { device_id: armIndex.value } : {}),
+    ...(connectionRevision.value !== null ? { connection_revision: connectionRevision.value } : {}),
+  };
   const label = scope.value === 'module' ? `模块 ${moduleId.value}` : `模块 ${moduleId.value} 臂 ${armIndex.value}`;
   try {
     await ElMessageBox.confirm(
@@ -203,12 +208,7 @@ const sendStop = async () => {
   }
   sending.value = true;
   try {
-    const res = await requestLocalStop({
-      scope: scope.value,
-      module_id: Number(moduleId.value),
-      ...(scope.value === 'arm' ? { device_id: armIndex.value } : {}),
-      ...(connectionRevision.value !== null ? { connection_revision: connectionRevision.value } : {}),
-    });
+    const res = await requestLocalStop(payload);
     ElMessage.warning(res.message || '局部停已记录');
   } catch (error: any) {
     // 发送失败同样会留 MES 锁，刷新以显示真实记录
@@ -221,10 +221,10 @@ const sendStop = async () => {
 };
 
 const clearHold = async (hold: LocalStopHold) => {
-  if (clearing.value) return;
+  if (clearing.value || parseSeg(hold.module_id) === null) return;
   try {
     await ElMessageBox.confirm(
-      `清除 ${describeHold(hold)} 的记录？只恢复 MES 下发能力，不发送解除或运动指令。`,
+      `确认清除模块 ${hold.module_id} 的全部局部停记录？只恢复 MES 下发能力，不发送解除或运动指令。`,
       '清除局部停记录',
       { type: 'warning', confirmButtonText: '清除记录', cancelButtonText: '取消' },
     );

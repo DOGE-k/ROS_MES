@@ -4,17 +4,18 @@ import types
 import unittest
 from unittest.mock import Mock, patch
 
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.api.endpoints import control
+from app.core.security import create_access_token
 from app.db import models
-from app.db.database import Base
+from app.db.database import Base, get_db
 from app.ros.base import RosbridgeError
 from app.ros.finetuning_batch import BatchManager
-from app.ros.profile import ROS1_PROFILE
+from app.ros.profile import ROS1_PROFILE, ROS2_PROFILE
 from app.ros.rosbridge import RosbridgeClient
 from app.ros.stop_holds import StopHoldManager, axes_for
 from app.schemas.local_stop import LocalStopRequest
@@ -71,6 +72,133 @@ class LocalStopTest(unittest.TestCase):
         self.assertEqual(self.dispatcher.calls, [("module", 17, None)])
         with self.Session() as db:
             self.assertEqual(len(self.manager.active(db, "real")), 1)
+
+    def _ros2_http(self):
+        self.enterContext(patch.dict("os.environ", {"ROS_VERSION": "2"}))
+        self.enterContext(patch.object(control, "get_ros_dispatcher", return_value=self.dispatcher))
+        app = FastAPI()
+        app.include_router(control.router, prefix="/api/control")
+        with self.Session() as db:
+            db.add(models.User(User_id=1, User_name="test", Password="x", Creator_id=1))
+            db.commit()
+        token = create_access_token({"sub": "test"})
+
+        def database():
+            with self.Session() as db:
+                yield db
+
+        app.dependency_overrides[get_db] = database
+
+        def request(suffix="", payload=None, *, query="", login=True):
+            events = []
+            headers = [(b"content-type", b"application/json")]
+            if login:
+                headers.append((b"authorization", f"Bearer {token}".encode()))
+            path = "/api/control/stop" + suffix
+            scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+                     "method": "GET" if suffix == "/holds" else "POST", "scheme": "http",
+                     "path": path, "raw_path": path.encode(), "query_string": query.encode(),
+                     "headers": headers, "server": ("test", 80), "client": ("127.0.0.1", 1)}
+
+            async def receive():
+                return {"type": "http.request", "body": json.dumps(payload).encode(), "more_body": False}
+
+            async def send(event):
+                events.append(event)
+
+            asyncio.run(app(scope, receive, send))
+            return events[0]["status"], json.loads(b"".join(e.get("body", b"") for e in events))
+
+        return request
+
+    def test_ros2_stop_http_zero_and_upper_bound_are_isolated(self):
+        request = self._ros2_http()
+        with self.Session() as db:
+            self.manager.create(db, mode="mock", scope="module", module_id=0)
+            for seg in (0, 14):
+                db.add(models.FineTuningBatch(
+                    id=f"batch-{seg}", request_id=f"request-{seg}", target_key=f"{seg}:1",
+                    module_id=seg, unit_id=21, creator_id=1, status="executing", message="running",
+                    request_json=json.dumps({"_execution": {"mode": "real", "safety_mode": "real"}}),
+                    progress_json=json.dumps([{"parameter_name": "rotation", "device_id": 1,
+                                               "position": 2, "status": "sent_unconfirmed"}])))
+            db.commit()
+        code, response = request(payload={"scope": "module", "module_id": 0, "connection_revision": 0})
+        self.assertEqual(200, code, response)
+        self.assertEqual(0, response["data"]["module_id"])
+        with self.Session() as db:
+            self.assertEqual("uncertain", db.get(models.FineTuningBatch, "batch-0").status)
+            self.assertEqual("executing", db.get(models.FineTuningBatch, "batch-14").status)
+            with self.assertRaises(RosbridgeError):
+                self.manager.assert_available(db, 0, axes={15})
+            self.manager.assert_available(db, 14, axes={15})
+        self.assertEqual(200, request(payload={"scope": "module", "module_id": 14})[0])
+        code, response = request("/holds")
+        self.assertEqual(200, code)
+        self.assertCountEqual([0, 14], [row["module_id"] for row in response["data"]["holds"]])
+        code, response = request("/clear", query="module_id=0")
+        self.assertEqual(200, code, response)
+        self.assertEqual(1, response["data"]["cleared"])
+        with self.Session() as db:
+            self.manager.assert_available(db, 0)
+            self.assertIsNotNone(self.manager.blocked(db, 0, mode="mock"))
+            self.assertIsNotNone(self.manager.blocked(db, 14))
+            self.assertEqual("uncertain", db.get(models.FineTuningBatch, "batch-0").status)
+        self.assertEqual(200, request("/clear", query="module_id=14")[0])
+        self.assertEqual([("module", 0, None), ("module", 14, None)], self.dispatcher.calls)
+
+    def test_ros2_stop_http_missing_invalid_and_unauthorized_do_not_send_or_clear(self):
+        request = self._ros2_http()
+        with self.Session() as db:
+            self.manager.create(db, mode="real", scope="module", module_id=0)
+        for value in (-1, 15, 17, None, False, True, 0.5, "", "0"):
+            with self.subTest(value=value):
+                self.assertEqual(422, request(payload={"scope": "module", "module_id": value})[0])
+        self.assertEqual(422, request(payload={"scope": "module"})[0])
+        for query in ("", "module_id=", "module_id=-1", "module_id=15", "module_id=17", "module_id=0.5"):
+            with self.subTest(query=query):
+                self.assertEqual(422, request("/clear", query=query)[0])
+        payload = {"scope": "module", "module_id": 0}
+        self.assertEqual(409, request(payload={**payload, "connection_revision": 9})[0])
+        for suffix in ("", "/holds", "/clear", "/1/clear"):
+            with self.subTest(suffix=suffix):
+                self.assertIn(request(suffix, payload, query="module_id=0", login=False)[0], (401, 403))
+        self.assertEqual([], self.dispatcher.calls)
+        self.assertEqual([0], [row["module_id"] for row in request("/holds")[1]["data"]["holds"]])
+
+    def test_ros2_stop_http_failure_keeps_zero_arm_and_axis_holds_until_cleared(self):
+        request = self._ros2_http()
+        self.dispatcher.sent = False
+        for scope, device in (("arm", 5), ("axis", 1)):
+            code, response = request(payload={"scope": scope, "module_id": 0, "device_id": device})
+            self.assertEqual(200, code, response)
+            self.assertEqual("unknown", response["data"]["state"])
+        with self.Session() as db:
+            self.assertIsNotNone(self.manager.blocked(db, 0, axes={15}))
+            self.assertIsNotNone(self.manager.blocked(db, 0, axes={1}))
+            self.manager.assert_available(db, 0, axes={2})
+            self.manager.assert_available(db, 1, axes={15})
+            with self.assertRaises(HTTPException) as blocked:
+                control.batch_manager.assert_available(db, 0, 25, axes={15})
+            self.assertEqual(409, blocked.exception.status_code)
+            control.batch_manager.assert_available(db, 14, 25, axes={15})
+        safety = control.batch_manager.set_safety("stop_sent")
+        self.assertEqual(200, request(f"/{response['data']['id']}/clear")[0])
+        self.assertEqual(["arm"], [row["scope"] for row in request("/holds")[1]["data"]["holds"]])
+        self.assertEqual(200, request("/clear", query="module_id=0")[0])
+        self.assertEqual(safety, control.batch_manager.safety())
+        self.assertEqual([("arm", 0, 5), ("axis", 0, 1)], self.dispatcher.calls)
+
+    def test_ros2_module_zero_publish_uses_local_stop_only(self):
+        client = RosbridgeClient(ROS2_PROFILE, url="ws://test", timeout=0.1)
+        with patch.object(client, "_publish_stop_frames", return_value=True) as publish:
+            self.assertTrue(asyncio.run(client.publish_local_stop(scope="module", module_id=0)))
+        frames = publish.call_args.args[0]
+        self.assertEqual(1, len(frames))
+        self.assertEqual("/arm/cmd_vel", frames[0]["topic"])
+        self.assertEqual(0, frames[0]["msg"]["module_id"])
+        self.assertEqual(0, frames[0]["msg"]["device_id"])
+        self.assertEqual([0x08, 0], frames[0]["msg"]["position"])
 
     def test_axis_stop_sends_axis_number_and_records_device(self):
         response = self._stop(scope="axis", module_id=17, device_id=5)

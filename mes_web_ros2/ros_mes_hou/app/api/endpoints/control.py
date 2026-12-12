@@ -17,7 +17,7 @@ from app.ros.can_status import can_status_updates
 from app.ros.control_session import session_manager
 from app.ros.rosbridge import build_fine_tuning_publish_payload, resolve_arm_from_unit_id, resolve_module_seg
 from app.ros.finetuning_batch import batch_manager
-from app.ros.stop_holds import BLOCK_MESSAGE, axis_numbers_for_arm, stop_holds, validate_target
+from app.ros.stop_holds import BLOCK_MESSAGE, axis_numbers_for_arm, stop_holds, validate_stop_module, validate_target
 from app.schemas.local_stop import LocalStopRequest
 from app.ros.runtime_settings import runtime_settings, SettingsChange
 from app.schemas.hardware import HardwareFeedback, EmergencyStopResponse, ManualEmergencyRelease
@@ -168,11 +168,15 @@ def list_local_stop_holds(
 
 @router.post("/stop/clear")
 def clear_local_stop_holds(
-    module_id: int = Query(..., ge=1),
+    module_id: int = Query(..., ge=0),
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """清除该模块的 MES 局部停记录：只恢复下发能力，不发送解除或运动指令。"""
+    try:
+        validate_stop_module(module_id)
+    except RosbridgeError as exc:
+        raise HTTPException(422, str(exc)) from exc
     dispatcher = get_ros_dispatcher()
     client = getattr(dispatcher, "client", None)
     mode = getattr(client, "execution_mode", "real")

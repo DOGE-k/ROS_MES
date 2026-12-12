@@ -5,7 +5,7 @@
  *   0           系统级指令（急停/解除/模块停）
  *   1~15  轴级  3轴ID布局 × 5臂：每臂 关节1=旋转 / 关节2=摆动 / 关节3=伸缩
  *         臂1: 1/2/3   臂2: 4/5/6   臂3: 7/8/9   臂4: 10/11/12   臂5: 13/14/15
- *   21~25 臂级  压力传感器 + IMU 共用（同一 device_id，按话题/data_type 区分），臂号 = device_id - 20
+ *   21~25 ROS2 Arm_id（旧版压力、IMU 共用此段），31~35 ROS2 失压事件的压力传感器
  */
 
 export const AXES_PER_ARM = 3;
@@ -20,20 +20,30 @@ const AXIS_OFFSETS: Record<AxisParameterName, number> = {
   telescopic: 3,
 };
 
-/**
- * 由数据库 Unit_ID 推算臂号（1~5）。
- * 种子定义：五臂 Unit_ID 分别为 32/64/96/128/160（每臂 +32）；实际登记数量以数据库为准。
- * 兼容直接传入臂号 1~5；无法识别时按一号臂兜底。
- */
+/** 只接受登记的 SEG 或路由里的十进制编号，空值不能隐式变成模块 0。 */
+export function parseSeg(value: unknown): number | null {
+  const id = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+  return typeof id === 'number' && Number.isInteger(id) && id >= 0 && id <= 14 ? id : null;
+}
+
+/** V2 Arm_id 为 21~25，兼容旧 Unit_ID 与臂序号。无法定位时不猜一号臂。 */
 export function armIndexFromUnitId(unitId: number): number {
-  const id = Number(unitId || 0);
-  if (id >= 1 && id <= 5) {
-    return id;
-  }
-  if (id > 0 && id % 32 === 0) {
-    return Math.min(Math.floor(id / 32), 5);
-  }
-  return 1;
+  if (!Number.isInteger(unitId)) return 0;
+  if (unitId >= 21 && unitId <= 25) return unitId - 20;
+  if (unitId >= 1 && unitId <= 5) return unitId;
+  return unitId > 0 && unitId <= 160 && unitId % 32 === 0 ? unitId / 32 : 0;
+}
+
+/** /unit/by_device 返回 V2 行主键 Unit_id 和臂号 Arm_id，二者不能互换。 */
+export function controlUnits(rows: any[], seg: number) {
+  return rows.flatMap(item => {
+    if (!item || typeof item !== 'object' || item.Del_flag || item.del_flag) return [];
+    if ('Module_id' in item && parseSeg(item.Module_id) !== seg) return [];
+    const arm = 'Arm_id' in item ? item.Arm_id : item.Unit_ID;
+    if ('Arm_id' in item && !(arm >= 21 && arm <= 25)) return [];
+    if (!armIndexFromUnitId(arm)) return [];
+    return [{ ...item, id: item.Unit_id ?? item.id, Unit_ID: arm }];
+  });
 }
 
 /** 某臂某轴的 ROS device_id，如 armIndex=3、rotation → 7 */

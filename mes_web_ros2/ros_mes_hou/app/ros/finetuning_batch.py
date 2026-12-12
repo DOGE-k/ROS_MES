@@ -25,6 +25,7 @@ from app.ros.rosbridge import (
     RosbridgeClient, build_fine_tuning_publish_payload, resolve_arm_from_unit_id, resolve_module_seg,
 )
 from app.ros.stop_holds import BLOCK_MESSAGE, axes_for, stop_holds
+from app.ros2_contract import EntityKind, device_id_for
 
 ACTIVE = {"queued", "checking", "executing"}
 # 批次已终结、允许人工标记运动结论的状态
@@ -541,6 +542,7 @@ class BatchManager:
             steps = job["steps"]
             preflight_enabled = job["finetuning_preflight_enabled"]
             arm = resolve_arm_from_unit_id(job["unit_id"])
+            vacuum_id = device_id_for(arm, EntityKind.PRESSURE if client.profile.name == "ros2" else EntityKind.ARM)
             axes = tuple(range((arm - 1) * 3 + 1, arm * 3 + 1))
             axis_status_topic = client.profile.topics.get("feedback_axis_status", "/hardware/axis_status")
         except (Exception, asyncio.CancelledError) as exc:
@@ -626,7 +628,7 @@ class BatchManager:
                 return False
             if item.get("module_id_space") != "seg" or item.get("module_id") != job["seg"]:
                 return False
-            if kind == "vacuum_loss_event" and did == 20 + arm:
+            if kind == "vacuum_loss_event" and did == vacuum_id:
                 raise Halt("当前机械臂出现失压事件，停止后续下发")
             if did not in axes:
                 return False
