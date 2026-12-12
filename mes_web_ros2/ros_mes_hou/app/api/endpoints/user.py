@@ -101,10 +101,10 @@ def create_user(
         raise HTTPException(status_code=400, detail="该用户名已存在")
 
     user = models.User(
-        Username=username.strip(),
+        User_name=username.strip(),
         Password=security.get_password_hash(password),
-        Type_ID=type_id,
-        Creator_ID=current_user.User_id,
+        Type_id=type_id,
+        Creator_id=current_user.User_id,
         Name=name.strip() if name else None,
     )
 
@@ -460,10 +460,10 @@ async def import_users(
             continue
 
         new_user = models.User(
-            Username=username_val,
+            User_name=username_val,
             Password=security.get_password_hash(password_val),
-            Type_ID=type_id_val if type_id_val in (1, 2) else 2,
-            Creator_ID=current_user.User_id,
+            Type_id=type_id_val if type_id_val in (1, 2) else 2,
+            Creator_id=current_user.User_id,
         )
 
         db.add(new_user)

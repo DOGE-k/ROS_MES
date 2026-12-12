@@ -17,6 +17,18 @@ from app.ros.rosbridge import build_axis_zero_publish_payload, resolve_arm_from_
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
+# 落日志只记白名单字段 + 设备数量：整份配置（feedback_state、逐轴快照等）会很长，
+# 也可能带现场参数，不能原样写进长期保留的日志。
+_LOG_CONFIG_FIELDS = (
+    "module_id", "unit_id", "sensor_id", "device_id", "drawing_id",
+    "drawing_source", "connection_revision", "is_debug", "calibrated",
+)
+
+
+def _config_log_summary(config) -> str:
+    fields = ", ".join(f"{name}={getattr(config, name, None)}" for name in _LOG_CONFIG_FIELDS)
+    return f"{fields}, devices={len(config.devices or [])}"
+
 
 @router.post("/", response_model=schemas.FineTuningApiResponse)
 def create_record(
@@ -122,10 +134,10 @@ def save_config(
     notes_raw = (db_config.Notes or "").strip()
     notes_summary = (notes_raw[:80] + "…") if len(notes_raw) > 80 else (notes_raw or "无")
     logger.info(
-        "💾 %s | 操作员=%s | 模块=%s %s(unit=%s) | 校零=%s | 三轴=%s | 备注=%s",
+        "💾 %s | 操作员=%s | 模块=%s %s(unit=%s) | 校零=%s | 配置摘要=%s | 备注=%s",
         "人工校零并保存配置" if config.calibrated else "保存微调配置",
-        operator, db_config.Module_id, arm_label, db_config.unit_id,
-        bool(config.calibrated), parsed_cfg, notes_summary,
+        operator, db_config.Module_id, arm_label, db_config.Unit_id,
+        bool(config.calibrated), _config_log_summary(config), notes_summary,
     )
 
     data = {
@@ -133,7 +145,7 @@ def save_config(
         "module_id": db_config.Module_id,
         "unit_id": config.unit_id,
         "sensor_id": int(config.sensor_id),
-        "config": crud.parse_config(db_config),
+        "config": parsed_cfg,
         "creater_id": db_config.Creator_id,
         "create_time": str(db_config.Create_time),
         "notes": db_config.Notes,

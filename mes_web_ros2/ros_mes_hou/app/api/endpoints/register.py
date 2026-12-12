@@ -35,7 +35,7 @@ def register_user(
     hashed_password = security.get_password_hash(password)
     admin = db.query(models.User).filter(models.User.Type_id == 1).order_by(models.User.User_id).first()
     creator_id = admin.User_id if admin else 1
-    new_user = models.User(Username=username, Password=hashed_password, Type_ID=2, Creator_ID=creator_id)
+    new_user = models.User(User_name=username, Password=hashed_password, Type_id=2, Creator_id=creator_id)
 
     try:
         db.add(new_user)
