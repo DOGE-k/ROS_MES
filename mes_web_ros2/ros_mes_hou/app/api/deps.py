@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.db.database import get_db
 from app.db import models
+from app.core.auth_context import resolve_operator_from_authorization  # noqa: F401  兼容旧导入路径
 from app.core.security import SECRET_KEY, ALGORITHM
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/login")

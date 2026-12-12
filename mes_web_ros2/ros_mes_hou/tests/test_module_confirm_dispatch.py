@@ -183,6 +183,77 @@ class ModuleConfirmDispatchTest(unittest.TestCase):
         self.assertIn('"op": "advertise"', sent_messages[2])
         self.assertIn('"op": "publish"', sent_messages[3])
 
+    def test_ros2_lock_module_deduplicates_arm_aliases_and_persists_canonical_arm_id(self):
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+        from sqlalchemy.pool import StaticPool
+
+        from app.db.database import Base
+
+        engine = create_engine(
+            "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+        )
+        Base.metadata.create_all(bind=engine)
+        SessionLocal = sessionmaker(bind=engine)
+        dispatcher = DummyDispatcher()
+        try:
+            with patch.dict("os.environ", {"ROS_VERSION": "2"}), SessionLocal() as db:
+                response = lock_and_dispatch_module(
+                    {"x": 0, "y": 0, "module_id": 0, "device_id": 10, "unit_ids": [21, 1, 32]},
+                    db=db,
+                    dispatcher=dispatcher,
+                )
+
+            self.assertEqual(response["code"], 200)
+            self.assertEqual(len(dispatcher.calls), 1)
+            action, payload = dispatcher.calls[0]
+            self.assertEqual(action, "module_confirm")
+            self.assertEqual(payload["message"]["position"], [100, 0, 1])
+            self.assertEqual(payload["business"]["unit_id"], 21)
+            self.assertEqual(payload["business"]["arm"], 1)
+            self.assertEqual(response["data"]["unit_ids"], [21])
+            self.assertEqual(len(response["data"]["confirmations"]), 1)
+            self.assertEqual(response["data"]["session"]["bindings"], [{
+                "module_id": 0,
+                "module_row_id": 10,
+                "device_id": 10,
+                "x": 0,
+                "y": 0,
+                "seg": 0,
+                "arm_ids": [21],
+                "unit_ids": [21],
+            }])
+        finally:
+            engine.dispose()
+
+    def test_ros2_lock_module_canonicalizes_legacy_aliases_across_multiple_arms(self):
+        dispatcher = DummyDispatcher()
+        with patch.dict("os.environ", {"ROS_VERSION": "2"}):
+            response = lock_and_dispatch_module(
+                {"x": 0, "y": 3, "module_id": 3, "unit_ids": [1, 32, 64, 22]},
+                dispatcher=dispatcher,
+            )
+
+        self.assertEqual(response["code"], 200)
+        self.assertEqual(len(dispatcher.calls), 2)
+        self.assertEqual(response["data"]["unit_ids"], [21, 22])
+        self.assertEqual(
+            [call[1]["message"]["position"] for call in dispatcher.calls],
+            [[100, 3, 1], [100, 3, 2]],
+        )
+
+    def test_ros1_lock_module_deduplicates_arm_aliases_preserving_ros1_unit_id(self):
+        dispatcher = DummyDispatcher()
+        response = lock_and_dispatch_module(
+            {"x": 1, "y": 2, "module_id": 17, "device_id": 3, "unit_ids": [32, 1, 21]},
+            dispatcher=dispatcher,
+        )
+
+        self.assertEqual(response["code"], 200)
+        self.assertEqual(len(dispatcher.calls), 1)
+        self.assertEqual(response["data"]["unit_ids"], [32])
+        self.assertEqual(dispatcher.calls[0][1]["message"]["position"], [100, 0, 1])
+
 
 if __name__ == "__main__":
     unittest.main()
