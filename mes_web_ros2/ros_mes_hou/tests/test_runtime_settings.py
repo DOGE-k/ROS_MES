@@ -44,7 +44,7 @@ class RuntimeSettingsTest(unittest.IsolatedAsyncioTestCase):
         reset_ros_dispatcher()
         mock_robot.stop(False)
         mock_robot.positions.clear()
-        self.user = SimpleNamespace(User_ID=1, Username='test')
+        self.user = SimpleNamespace(User_id=1, User_name='test', User_ID=1, Username='test')
 
     async def asyncTearDown(self):
         for task in list(self.manager.tasks.values()):

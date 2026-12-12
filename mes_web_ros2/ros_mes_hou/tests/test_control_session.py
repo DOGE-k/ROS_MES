@@ -1,3 +1,4 @@
+import json
 import unittest
 from unittest.mock import patch
 from datetime import timedelta
@@ -8,6 +9,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.db import models
 from app.db.database import Base
+from app.api.endpoints.module import lock_and_dispatch_module
 from app.ros.control_session import (
     ControlSessionManager,
     REASON_CLOSED,
@@ -55,6 +57,43 @@ class ControlSessionTest(unittest.TestCase):
         self.assertEqual(state["session"]["seg"], 3)
         self.assertEqual(state["session"]["unit_ids"], [21, 22])
         self.assertEqual(state["session"]["connection_revision"], 5)
+
+    def test_module_zero_and_second_module_bind_to_one_resumable_session(self):
+        class Dispatcher:
+            revision = 7
+
+            def dispatch(self, action, payload):
+                return {"confirmed": True}
+
+        dispatcher = Dispatcher()
+        with self.Session() as db:
+            first = lock_and_dispatch_module(
+                {"module_id": 0, "x": 0, "y": 0, "unit_ids": [21]},
+                db=db,
+                dispatcher=dispatcher,
+            )["data"]
+            second = lock_and_dispatch_module(
+                {"module_id": 3, "x": 0, "y": 3, "unit_ids": [22],
+                 "session_id": first["session_id"]},
+                db=db,
+                dispatcher=dispatcher,
+            )["data"]
+
+        self.assertEqual(first["session_id"], second["session_id"])
+        self.assertEqual([
+            {"module_id": 0, "module_row_id": None, "x": 0, "y": 0, "arm_ids": [21]},
+            {"module_id": 3, "module_row_id": None, "x": 0, "y": 3, "arm_ids": [22]},
+        ], second["session"]["bindings"])
+
+        with self.Session() as db:
+            row = db.get(models.ControlSession, first["session_id"])
+            self.assertEqual(second["session"]["bindings"], json.loads(row.Bindings_json))
+            state = self.manager.state(db, current_revision=7)
+            resumed = self.manager.resume(db, first["session_id"], current_revision=7)
+
+        self.assertEqual(second["session"]["bindings"], state["session"]["bindings"])
+        self.assertTrue(resumed["valid"])
+        self.assertEqual(second["session"]["bindings"], resumed["session"]["bindings"])
 
     def test_new_handshake_supersedes_previous_session_on_same_seg(self):
         first = self._create()

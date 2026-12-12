@@ -42,6 +42,7 @@ class LocalStopTest(unittest.TestCase):
         self.Session = sessionmaker(bind=self.engine)
         self.manager = StopHoldManager()
         self.dispatcher = DummyDispatcher()
+        self.user = types.SimpleNamespace(User_id=1, User_name="test", User_ID=1, Username="test")
         # 控制端点的 batch_manager 是模块级单例，内部用全局 SessionLocal 开会话。
         # 不隔离它就会连到真实库文件：本机没有那个库时用例报 no such table，
         # 有库时又可能读到真实数据。这里统一指到内存库，让用例自包含。
@@ -58,7 +59,7 @@ class LocalStopTest(unittest.TestCase):
             with self.Session() as db:
                 return asyncio.run(control.request_local_stop(
                     LocalStopRequest(scope=scope, module_id=module_id, device_id=device_id),
-                    db=db, current_user=types.SimpleNamespace(Username="test"),
+                    db=db, current_user=self.user,
                 ))
 
     def test_module_stop_records_hold_and_sends_module_command(self):
@@ -106,7 +107,7 @@ class LocalStopTest(unittest.TestCase):
                 with self.assertRaises(HTTPException) as ctx:
                     asyncio.run(control.request_local_stop(
                         LocalStopRequest(scope="module", module_id=17, connection_revision=9),
-                        db=db, current_user=types.SimpleNamespace(Username="test"),
+                        db=db, current_user=self.user,
                     ))
 
         self.assertEqual(ctx.exception.status_code, 409)
@@ -140,7 +141,7 @@ class LocalStopTest(unittest.TestCase):
         with patch("app.api.endpoints.control.get_ros_dispatcher", return_value=self.dispatcher):
             with self.Session() as db:
                 response = control.clear_local_stop_holds(
-                    module_id=17, current_user=types.SimpleNamespace(Username="test"), db=db)
+                    module_id=17, current_user=self.user, db=db)
 
         self.assertEqual(response["data"]["cleared"], 1)
         with self.Session() as db:
@@ -151,7 +152,7 @@ class LocalStopTest(unittest.TestCase):
         with patch("app.api.endpoints.control.get_ros_dispatcher", return_value=self.dispatcher):
             with self.Session() as db:
                 response = control.list_local_stop_holds(
-                    current_user=types.SimpleNamespace(Username="test"), db=db)
+                    current_user=self.user, db=db)
 
         self.assertEqual(response["data"]["mode"], "real")
         self.assertEqual(len(response["data"]["holds"]), 1)
