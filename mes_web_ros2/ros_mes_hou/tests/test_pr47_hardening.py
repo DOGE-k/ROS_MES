@@ -181,6 +181,53 @@ class SqliteCreateV2Test(unittest.TestCase):
         self.assertIn("MES_ADMIN_PASSWORD", text)
         self.assertIn("不回显", text)
 
+    def test_admin_password_default_and_env_override_reach_stored_hash(self):
+        from app.core.security import verify_password
+
+        prior = os.environ.pop("MES_ADMIN_PASSWORD", None)
+
+        def restore_password_env():
+            if prior is None:
+                os.environ.pop("MES_ADMIN_PASSWORD", None)
+            else:
+                os.environ["MES_ADMIN_PASSWORD"] = prior
+
+        self.addCleanup(restore_password_env)
+
+        # 不设 MES_ADMIN_PASSWORD：默认口令仍是 123456，且写进库的是它的 hash
+        module = self.load_script()
+        self.assertTrue(module.ADMIN_PASSWORD_IS_DEFAULT)
+        self.assertEqual("123456", module.ADMIN_PASSWORD)
+        default_db = os.path.join(self.tmp, "default_pwd_v2.db")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(0, module.main(["--db", default_db]))
+        self.assertTrue(verify_password("123456", self._stored_admin_password(default_db)))
+
+        # 设了 MES_ADMIN_PASSWORD：建库后用新口令能校验通过，旧默认口令不通过
+        override = "env-override-strong-pwd"
+        with patch.dict(os.environ, {"MES_ADMIN_PASSWORD": override}, clear=False):
+            overridden = self.load_script()
+            self.assertFalse(overridden.ADMIN_PASSWORD_IS_DEFAULT)
+            self.assertEqual(override, overridden.ADMIN_PASSWORD)
+            env_db = os.path.join(self.tmp, "env_over_pwd_v2.db")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(0, overridden.main(["--db", env_db]))
+
+        stored = self._stored_admin_password(env_db)
+        self.assertTrue(verify_password(override, stored))
+        self.assertFalse(verify_password("123456", stored))
+
+    def _stored_admin_password(self, db_path: str) -> str:
+        connection = sqlite3.connect(db_path)
+        try:
+            row = connection.execute(
+                "SELECT Password FROM Users WHERE User_name = 'admin'"
+            ).fetchone()
+        finally:
+            connection.close()
+        self.assertIsNotNone(row, "Users 表里没有默认管理员 admin")
+        return row[0]
+
     def test_admin_password_env_override_used_and_not_printed(self):
         override = "s3cret-override-value"
         os.environ["MES_ADMIN_PASSWORD"] = override
