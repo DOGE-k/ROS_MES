@@ -26,7 +26,8 @@ def first_not_none(*values):
     return None
 
 
-def _register_session(db, *, module_id, seg, device_id, x, y, unit_ids, dispatcher) -> dict:
+def _register_session(db, *, session_id, module_id, seg, device_id, x, y,
+                      unit_ids, dispatcher) -> dict:
     """握手成功后登记可续接会话。
 
     写入失败不影响已完成的物理握手，但必须在响应里如实标注 session_error，
@@ -36,12 +37,22 @@ def _register_session(db, *, module_id, seg, device_id, x, y, unit_ids, dispatch
         # 直接调用（内部脚本/单测未解析 Depends）时不落会话
         return {"session_id": None, "session_error": "no_db"}
     try:
-        record = session_manager.create(
-            db, module_id=module_id, seg=seg, unit_ids=unit_ids, device_id=device_id,
-            x=x, y=y, connection_revision=getattr(dispatcher, "revision", None),
-        )
+        revision = getattr(dispatcher, "revision", None)
+        if session_id is None:
+            record = session_manager.create(
+                db, module_id=module_id, seg=seg, unit_ids=unit_ids, device_id=device_id,
+                x=x, y=y, connection_revision=revision,
+            )
+        else:
+            record = session_manager.append(
+                db, session_id, module_id=module_id, seg=seg, unit_ids=unit_ids,
+                device_id=device_id, x=x, y=y, current_revision=revision,
+            )
+            if record is None:
+                return {"session_id": None, "session_error": "会话已失效或不存在"}
         return {"session_id": record["id"], "session": record}
     except Exception as exc:  # SQLite 写锁等异常不应把已完成的握手判为失败
+        db.rollback()
         logger.warning("[会话] 登记失败，本次不可续接：%s", exc)
         return {"session_id": None, "session_error": str(exc)}
 
@@ -112,6 +123,16 @@ def lock_and_dispatch_module(payload: dict = Body(...), db: Session = Depends(ge
         "raw": payload,
     }
 
+    session_id = payload.get("session_id")
+    if session_id is not None and (not isinstance(session_id, str) or not session_id.strip()):
+        raise HTTPException(status_code=422, detail="session_id 必须是非空字符串")
+    if session_id is not None:
+        record = session_manager.read(
+            db, session_id, current_revision=getattr(dispatcher, "revision", None)
+        ) if isinstance(db, Session) else None
+        if record is None:
+            raise HTTPException(status_code=409, detail="会话已失效或不存在，请重新确认机械臂")
+
     arms = []
     for unit_id in unit_ids:
         try:
@@ -158,7 +179,7 @@ def lock_and_dispatch_module(payload: dict = Body(...), db: Session = Depends(ge
         "message": "module locked and confirmation command dispatched",
         "data": {**dispatch_payload, "seg": seg, "confirmations": confirmations,
                  "connection_revision": getattr(dispatcher, "revision", None),
-                 **_register_session(db, module_id=module_id, seg=seg, device_id=device_id, x=x, y=y,
+                 **_register_session(db, session_id=session_id, module_id=module_id, seg=seg, device_id=device_id, x=x, y=y,
                                      unit_ids=unit_ids, dispatcher=dispatcher)},
         "dispatch": {
             "action": "module_confirm",
