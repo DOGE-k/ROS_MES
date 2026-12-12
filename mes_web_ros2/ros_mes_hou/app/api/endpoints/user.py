@@ -23,23 +23,23 @@ os.makedirs(AVATAR_DIR, exist_ok=True)
 
 
 def user_to_dict(user: models.User):
-    avatar_url = f"/api/uploads/avatars/{user.Headimage}" if user.Headimage else ""
+    avatar_url = f"/api/uploads/avatars/{user.Head_image}" if user.Head_image else ""
     return {
-        "id": user.User_ID,
-        "account": user.Username,
-        "username": user.Username,
-        "name": user.Name or user.Username,
-        "typeId": user.Type_ID,
-        "typeLabel": "管理员" if user.Type_ID == 1 else "操作员",
+        "id": user.User_id,
+        "account": user.User_name,
+        "username": user.User_name,
+        "name": user.Name or user.User_name,
+        "typeId": user.Type_id,
+        "typeLabel": "管理员" if user.Type_id == 1 else "操作员",
         "headImage": avatar_url,
-        "isLock": user.Islock,
+        "isLock": user.Is_lock,
         "birthday": str(user.Birthday) if user.Birthday else "",
         "sex": user.Sex if user.Sex is not None else 0,
-        "creatorId": user.Creator_ID,
-        "createtime": str(user.Createtime),
-        "locktime": str(user.Locktime) if user.Locktime else "",
-        "modifytime": str(user.Modifytime) if user.Modifytime else "",
-        "delFlag": user.del_flag if user.del_flag is not None else False,
+        "creatorId": user.Creator_id,
+        "createtime": str(user.Create_time),
+        "locktime": str(user.Lock_time) if user.Lock_time else "",
+        "modifytime": str(user.Modify_time) if user.Modify_time else "",
+        "delFlag": user.Del_flag if user.Del_flag is not None else False,
         "notes": user.Notes or "",
     }
 
@@ -60,16 +60,16 @@ def list_users(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
-    query = db.query(models.User).filter(models.User.del_flag == False)
+    query = db.query(models.User).filter(models.User.Del_flag == False)
 
     if keyword:
         kw = f"%{keyword.strip()}%"
-        query = query.filter(models.User.Username.ilike(kw))
+        query = query.filter(models.User.User_name.ilike(kw))
 
     if type_id:
-        query = query.filter(models.User.Type_ID == type_id)
+        query = query.filter(models.User.Type_id == type_id)
 
-    users = query.order_by(models.User.User_ID.desc()).all()
+    users = query.order_by(models.User.User_id.desc()).all()
 
     return {
         "code": 200,
@@ -94,8 +94,8 @@ def create_user(
         raise HTTPException(status_code=400, detail="密码至少需要 6 位")
 
     existed = db.query(models.User).filter(
-        models.User.Username == username,
-        models.User.del_flag == False,
+        models.User.User_name == username,
+        models.User.Del_flag == False,
     ).first()
     if existed:
         raise HTTPException(status_code=400, detail="该用户名已存在")
@@ -104,7 +104,7 @@ def create_user(
         Username=username.strip(),
         Password=security.get_password_hash(password),
         Type_ID=type_id,
-        Creator_ID=current_user.User_ID,
+        Creator_ID=current_user.User_id,
         Name=name.strip() if name else None,
     )
 
@@ -160,7 +160,7 @@ async def upload_avatar(
     if safe_ext not in (".png", ".jpg", ".jpeg", ".gif", ".webp"):
         safe_ext = ".png"
 
-    filename = f"user_{current_user.User_ID}_{uuid.uuid4().hex[:8]}{safe_ext}"
+    filename = f"user_{current_user.User_id}_{uuid.uuid4().hex[:8]}{safe_ext}"
     filepath = os.path.join(AVATAR_DIR, filename)
     # 路径穿越防护：ext 源自用户上传文件名（已有白名单），写入路径必须仍在头像目录内
     _base = os.path.realpath(AVATAR_DIR)
@@ -175,7 +175,7 @@ async def upload_avatar(
     with open(filepath, "wb") as f:
         f.write(content)
 
-    current_user.Headimage = filename
+    current_user.Head_image = filename
     db.commit()
     db.refresh(current_user)
 
@@ -207,10 +207,10 @@ def update_profile(
 
     # 安全修复：普通用户不能通过个人资料接口把自己改成管理员，
     # 只有管理员才允许在这里调整用户类型
-    if type_id is not None and current_user.Type_ID == 1:
-        current_user.Type_ID = type_id
+    if type_id is not None and current_user.Type_id == 1:
+        current_user.Type_id = type_id
 
-    current_user.Modifytime = datetime.now(timezone.utc)
+    current_user.Modify_time = datetime.now(timezone.utc)
 
     db.commit()
     db.refresh(current_user)
@@ -233,25 +233,25 @@ def update_user(
     current_user: models.User = Depends(get_current_admin),
 ):
     user = db.query(models.User).filter(
-        models.User.User_ID == user_id,
-        models.User.del_flag == False,
+        models.User.User_id == user_id,
+        models.User.Del_flag == False,
     ).first()
 
     if not user:
         raise HTTPException(status_code=404, detail="用户不存在")
 
-    if username and username != user.Username:
+    if username and username != user.User_name:
         existed = db.query(models.User).filter(
-            models.User.Username == username,
-            models.User.del_flag == False,
+            models.User.User_name == username,
+            models.User.Del_flag == False,
         ).first()
         if existed:
             raise HTTPException(status_code=400, detail="该用户名已存在")
 
-        user.Username = username.strip()
+        user.User_name = username.strip()
 
     if type_id is not None:
-        user.Type_ID = type_id
+        user.Type_id = type_id
 
     if password:
         if len(password) < 6:
@@ -262,7 +262,7 @@ def update_user(
     if name is not None:
         user.Name = name.strip() if name.strip() else None
 
-    user.Modifytime = datetime.now(timezone.utc)
+    user.Modify_time = datetime.now(timezone.utc)
 
     db.commit()
     db.refresh(user)
@@ -280,21 +280,21 @@ def delete_user(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_admin),
 ):
-    if current_user.User_ID == user_id:
+    if current_user.User_id == user_id:
         raise HTTPException(status_code=400, detail="不能删除当前登录用户")
 
     user = db.query(models.User).filter(
-        models.User.User_ID == user_id,
-        models.User.del_flag == False,
+        models.User.User_id == user_id,
+        models.User.Del_flag == False,
     ).first()
 
     if not user:
         raise HTTPException(status_code=404, detail="用户不存在")
 
-    if user.Username == "admin":
+    if user.User_name == "admin":
         raise HTTPException(status_code=400, detail="admin 账号不允许删除")
 
-    user.del_flag = True
+    user.Del_flag = True
     db.commit()
 
     return {
@@ -311,21 +311,21 @@ def lock_user(
     current_user: models.User = Depends(get_current_admin),
 ):
     user = db.query(models.User).filter(
-        models.User.User_ID == user_id,
-        models.User.del_flag == False,
+        models.User.User_id == user_id,
+        models.User.Del_flag == False,
     ).first()
 
     if not user:
         raise HTTPException(status_code=404, detail="用户不存在")
 
-    if user.User_ID == current_user.User_ID:
+    if user.User_id == current_user.User_id:
         raise HTTPException(status_code=400, detail="不能锁定当前登录用户")
 
-    if user.Type_ID == 1:
+    if user.Type_id == 1:
         raise HTTPException(status_code=400, detail="不能锁定管理员账号")
 
-    user.Islock = True
-    user.Locktime = datetime.now(timezone.utc)
+    user.Is_lock = True
+    user.Lock_time = datetime.now(timezone.utc)
 
     db.commit()
     db.refresh(user)
@@ -344,18 +344,18 @@ def unlock_user(
     current_user: models.User = Depends(get_current_admin),
 ):
     user = db.query(models.User).filter(
-        models.User.User_ID == user_id,
-        models.User.del_flag == False,
+        models.User.User_id == user_id,
+        models.User.Del_flag == False,
     ).first()
 
     if not user:
         raise HTTPException(status_code=404, detail="用户不存在")
 
-    if user.Type_ID == 1:
+    if user.Type_id == 1:
         raise HTTPException(status_code=400, detail="不能解锁管理员账号")
 
-    user.Islock = False
-    user.Locktime = None
+    user.Is_lock = False
+    user.Lock_time = None
 
     db.commit()
     db.refresh(user)
@@ -378,17 +378,17 @@ def change_user_role(
         raise HTTPException(status_code=400, detail="无效的用户类型值")
 
     user = db.query(models.User).filter(
-        models.User.User_ID == user_id,
-        models.User.del_flag == False,
+        models.User.User_id == user_id,
+        models.User.Del_flag == False,
     ).first()
 
     if not user:
         raise HTTPException(status_code=404, detail="用户不存在")
 
-    if user.User_ID == current_user.User_ID:
+    if user.User_id == current_user.User_id:
         raise HTTPException(status_code=400, detail="不能修改自己的权限")
 
-    user.Type_ID = type_id
+    user.Type_id = type_id
 
     db.commit()
     db.refresh(user)
@@ -451,8 +451,8 @@ async def import_users(
             continue
 
         existed = db.query(models.User).filter(
-            models.User.Username == username_val,
-            models.User.del_flag == False,
+            models.User.User_name == username_val,
+            models.User.Del_flag == False,
         ).first()
 
         if existed:
@@ -463,7 +463,7 @@ async def import_users(
             Username=username_val,
             Password=security.get_password_hash(password_val),
             Type_ID=type_id_val if type_id_val in (1, 2) else 2,
-            Creator_ID=current_user.User_ID,
+            Creator_ID=current_user.User_id,
         )
 
         db.add(new_user)
@@ -493,8 +493,8 @@ def export_users(
 ):
     users = (
         db.query(models.User)
-        .filter(models.User.del_flag == False)
-        .order_by(models.User.User_ID.asc())
+        .filter(models.User.Del_flag == False)
+        .order_by(models.User.User_id.asc())
         .all()
     )
 
@@ -504,15 +504,15 @@ def export_users(
     writer.writerow(["ID", "账号", "姓名", "用户类型", "是否锁定", "创建时间"])
 
     for u in users:
-        type_text = "管理员" if u.Type_ID == 1 else "操作员"
-        lock_text = "是" if u.Islock else "否"
+        type_text = "管理员" if u.Type_id == 1 else "操作员"
+        lock_text = "是" if u.Is_lock else "否"
         writer.writerow([
-            u.User_ID,
-            u.Username,
+            u.User_id,
+            u.User_name,
             u.Name or "",
             type_text,
             lock_text,
-            str(u.Createtime),
+            str(u.Create_time),
         ])
 
     output.seek(0)

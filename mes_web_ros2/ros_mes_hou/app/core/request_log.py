@@ -20,7 +20,15 @@ import logging
 import os
 import time
 
-from app.core.logging_setup import REQUEST_KIND, bind_request_id, new_request_id, reset_request_id
+from app.api.deps import resolve_operator_from_authorization
+from app.core.logging_setup import (
+    REQUEST_KIND,
+    bind_operator_name,
+    bind_request_id,
+    new_request_id,
+    reset_operator_name,
+    reset_request_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +88,8 @@ class RequestLogMiddleware:
         incoming = headers.get(b"x-request-id", b"").decode("latin-1").strip()
         request_id = incoming[:16] or new_request_id()
         token = bind_request_id(request_id)
+        auth_header = headers.get(b"authorization", b"").decode("latin-1", "ignore")
+        operator_token = bind_operator_name(resolve_operator_from_authorization(auth_header))
 
         method = scope.get("method", "?")
         path = scope.get("path", "?")
@@ -109,6 +119,7 @@ class RequestLogMiddleware:
             elapsed = (time.perf_counter() - started) * 1000
             self._emit(method, target, status_code["value"], elapsed, quiet, request_id)
         finally:
+            reset_operator_name(operator_token)
             reset_request_id(token)
 
     def _emit(self, method, target, status, elapsed, quiet, request_id):

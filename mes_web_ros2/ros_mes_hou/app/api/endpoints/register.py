@@ -22,8 +22,8 @@ def register_user(
     # 与用户管理接口保持一致：只在未删除的账号里查重，
     # 这样被管理员删除的用户名可以重新注册
     db_user = db.query(models.User).filter(
-        models.User.Username == username,
-        models.User.del_flag == False,
+        models.User.User_name == username,
+        models.User.Del_flag == False,
     ).first()
 
     if db_user:
@@ -33,8 +33,8 @@ def register_user(
         )
 
     hashed_password = security.get_password_hash(password)
-    admin = db.query(models.User).filter(models.User.Type_ID == 1).order_by(models.User.User_ID).first()
-    creator_id = admin.User_ID if admin else 1
+    admin = db.query(models.User).filter(models.User.Type_id == 1).order_by(models.User.User_id).first()
+    creator_id = admin.User_id if admin else 1
     new_user = models.User(Username=username, Password=hashed_password, Type_ID=2, Creator_ID=creator_id)
 
     try:

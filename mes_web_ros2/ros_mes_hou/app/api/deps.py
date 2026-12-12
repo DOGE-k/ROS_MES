@@ -50,6 +50,21 @@ def get_current_user(
     return user
 
 
+def resolve_operator_from_authorization(auth_header: str | None) -> str:
+    """从 Authorization 头尽力解析操作员用户名（仅用于日志，不校验权限、不打印 Token）。"""
+    text = (auth_header or "").strip()
+    if not text.lower().startswith("bearer "):
+        return "anonymous"
+    token = text[7:].strip()
+    if not token:
+        return "anonymous"
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        return str(payload.get("sub") or "anonymous")
+    except Exception:
+        return "anonymous"
+
+
 def get_current_admin(
     current_user: models.User = Depends(get_current_user),
 ):
