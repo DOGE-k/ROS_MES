@@ -74,8 +74,9 @@
 | `y` | int | ✔（或别名） | Y 坐标 (1~8)；别名 `Y/targetY/moduleY/row` 或 `position.y` |
 | `module_id` | int | 可选 | 默认 `x*16+y` |
 | `device_id` | int | 可选 | 设备 ID |
-| `unit_ids` | int[] | ✔ | 本次确认的机械臂 `Unit_ID` 列表；页面可传 1~5 台，后端按顺序逐个确认 |
+| `unit_ids` | int[] | ✔ | 本次确认的机械臂 `Unit_ID` 列表；页面可传 1~5 台，后端先按物理臂位（1~5）归一化去重（同臂别名如 `21/1/32` 仅握手一次；ROS2 下统一保存为规范编号 `21~25`，ROS1 兼容模式保留原写法）再按顺序逐个确认 |
 | `position` | int | 可选 | 位置（前端传 0）；也可传对象 `{x, y}` |
+| `session_id` | str | 可选 | 追加绑定到已有有效会话；会话已失效、不存在或绑定损坏时在握手前返回 409 |
 | `connection_revision` | int | 可选 | 页面读取的连接配置版本；与后端当前版本不一致时返回 409，须重新读取并确认 |
 
 - 响应：
@@ -126,12 +127,12 @@
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `session_id` | str | 可选；提供时从有效会话读取全部模块和 `Arm_id` 绑定，一次提交作业图纸；无效会话返回 409 |
-| `device_id` | int | 单模块模式必填；会话模式由第一条绑定读取 `Module_row_id` |
-| `module_id` | int | 单模块模式必填；会话模式由绑定读取 `Module_id` |
-| `unit_id` | int | 单模块模式必填；会话模式取第一条绑定的 `Arm_id` 作为兼容字段 |
-| `unit_row_id` | int | 单模块模式必填；会话模式为空，完整机械臂清单见响应 `data.bindings` |
-| `bindings` | object[] | 会话模式响应字段；包含全部 `{module_id, module_row_id, x, y, arm_ids}` 绑定 |
+| `session_id` | str | 可选；提供时从有效会话读取全部模块和 `Arm_id` 绑定，一次提交作业图纸；会话失效、不存在或非空 `Bindings_json` 损坏/为空时返回 409 且不下发 |
+| `device_id` | int | 单模块模式必填；会话模式由第一条绑定读取 `module_row_id`（与 `device_id` 一致） |
+| `module_id` | int | 单模块模式必填；会话模式由第一条绑定读取 `module_id` |
+| `unit_id` | int | 单模块模式必填；会话模式取第一条绑定的首个 `arm_ids[0]` 作为兼容字段 |
+| `unit_row_id` | int 或 null | **双路径精确语义**：单模块模式（未传 `session_id`）**必填**（缺失返回 422）；作业会话模式（传 `session_id`）面向跨模块多臂作业，不对应单一 `Unit` 行主键，服务端显式置为 `null`，完整机械臂清单见响应 `data.bindings` 与下发载荷 `ros_payload.business.bindings` |
+| `bindings` | object[] | 会话模式响应与业务载荷字段；每条同时包含 V2 语义键与前端兼容键：`{module_id, module_row_id, device_id, x, y, seg, arm_ids, unit_ids}`（其中 `device_id == module_row_id`、`unit_ids == arm_ids`、`seg = resolve_module_seg(module_id)`）；校验阶段兼容读取 `arm_ids` / `unit_ids` 并要求合法整数 `module_id` 与非空 `arm_ids` |
 | `drawing_id` | int 或 null | `database` 来源必填实际图纸编号；内置模拟来源必须为 null |
 | `drawing_source` | str | `database`（默认）或 `builtin_mock`；其他值或非字符串返回 422 |
 | `connection_revision` | int | 可选；与当前服务版本不一致时返回 409 |
@@ -466,15 +467,15 @@ ROS 模拟时，串口/硬件检查和大屏底层工具不拉起 ROS/串口脚�
 
 ### 2.8 微调会话保持与续接（2026-11-11）
 
-微调页模块握手会在 `Control_sessions` 表登记会话：`Session_id / Module_id / Module_row_id / X / Y / Arm_ids_json / Bindings_json / Connection_revision / Creator_id / Create_time / Last_active_time / Invalidated_time / Invalid_reason`。首次握手 `POST /module/` 不带 `session_id`，成功时返回新 `session_id` 与 `session`；后续跨模块握手带该 `session_id`，把绑定追加到同一 `Bindings_json`，并在响应快照的 `bindings` 中返回完整清单。同一模块新增机械臂会合并进该模块的 `arm_ids`。ROS2 V2 的 `Module_id=0` 是有效 SEG。登记失败不影响已完成的物理握手，但响应带 `session_error`（无 `session_id`），前端提示“本次不可续接”。
+微调页模块握手会在 `Control_sessions` 表登记会话：`Session_id / Module_id / Module_row_id / X / Y / Arm_ids_json / Bindings_json / Connection_revision / Creator_id / Create_time / Last_active_time / Invalidated_time / Invalid_reason`。首次握手 `POST /module/` 不带 `session_id`，成功时返回新 `session_id` 与 `session`；后续跨模块握手带该 `session_id`，把绑定追加到同一 `Bindings_json`，并在响应快照的 `bindings` 中返回完整清单。同一模块新增机械臂会合并进该模块的 `arm_ids` / `unit_ids`；追加时若模块表查无对应行，则优先保留本次传入 `device_id` 再回退上一条绑定的 `module_row_id`。`bindings[]` 每条统一输出 `{module_id, module_row_id, device_id, x, y, seg, arm_ids, unit_ids}`（`device_id == module_row_id`、`unit_ids == arm_ids`、`seg = resolve_module_seg(module_id)`），与顶层会话快照及 ROS1 三步工作台前端保持一致。ROS2 V2 的 `Module_id=0` 是有效 SEG。只有历史行 `Bindings_json IS NULL` 时才兼容回退到单模块主绑定；若 `Bindings_json` 非空但 JSON 非法、为空列表或条目缺少合法整数 `module_id` / 非空整数 `arm_ids`，不会静默缩回单模块，而是在读取/下发校验阶段显式拒绝（`/coordination/send` 与 `/module/` 返回 409 且不触发 `dispatch`，历史行 `snapshot()` 返回 `bindings: []` 不崩溃）。登记失败不影响已完成的物理握手，但响应带 `session_error`（无 `session_id`），前端提示“本次不可续接”。
 
 会话有效期不落库，由前端“个人中心 → 调试设置 → 微调会话保持”偏好按请求参数 `ttl_seconds` 传入（15/30/60 分钟或不传表示不限）；有效期从 `last_active_at` 起算，续接成功即滑动。开关存浏览器本地偏好，不进入 `connection.revision`，避免一开开关就作废现有会话。
 
-- `GET /control/session?ttl_seconds=1800`：返回 `data:{session, latest, reason, connection_revision}`。`session` 只在可续接时非空；`latest` 是最近一条记录（可能是已失效的）；`reason` 取 `closed / superseded / connection_changed / expired / missing`。过期或版本不符时同时把记录落成失效终态，避免反复判定。
+- `GET /control/session?ttl_seconds=1800`：返回 `data:{session, latest, reason, connection_revision}`。`session` 只在可续接时非空；`latest` 是最近一条记录（可能是已失效的）；`reason` 取 `closed / superseded / connection_changed / expired / missing / corrupted_bindings`。过期或版本不符时同时把记录落成失效终态，避免反复判定。
 - `POST /control/session/{id}/resume`，请求体 `{"ttl_seconds":1800}`：返回 `data:{valid, reason, session, connection_revision}`。无效返回 HTTP 200 + `valid=false`（前端据 `reason` 提示并重新握手），不抛 4xx，避免全局错误提示掩盖真实原因。
 - `POST /control/session/{id}/close`：结束记录，返回会话快照；只清除 MES 续接依据，不解绑设备、不下发指令。
 
-失效口径（任一成立即不可续接）：记录已结束；SEG 或 Arm_id 冲突的新握手把其他会话标记为 `superseded`；连接配置变更后 `runtime_settings.update` 批量作废（`connection_changed`）；超过偏好时长（`expired`）。急停不使会话失效，但下发仍受既有联锁与批次检查约束。
+失效口径（任一成立即不可续接）：记录已结束；同 SEG（同模块）的新握手把该 SEG 下的其他会话标记为 `superseded`（ROS2 V2 不同模块可合法复用相同的 `Arm_id=21~25`，跨模块互不误作废；仅显式调用 `invalidate(..., seg=None, unit_ids=...)` 未指定 SEG 时才按全局 `arm_ids` 交集匹配）；非空 `Bindings_json` 损坏（`corrupted_bindings`）；连接配置变更后 `runtime_settings.update` 批量作废（`connection_changed`）；超过偏好时长（`expired`）。急停不使会话失效，但下发仍受既有联锁与批次检查约束。
 
 **边界（不要扩大解释）**：续接只读 MES 记录，**不发送模块确认握手**，也不自动重发运动或图纸。ROS 侧 `module_confirme_node` 的 `(seg, arm) → uid56` 会话表仅在节点内存中，节点重启或机械臂断电即失效，且当前没有对外的“查询当前绑定”话题（状态复核只在握手流程内部按 token 使用）。因此续接属于“按 MES 记录恢复”，**未经设备复核**，页面用“已续接会话 · 未重新握手”标注，不写成绑定已确认。
 
