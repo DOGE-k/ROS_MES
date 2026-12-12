@@ -20,6 +20,7 @@ except ImportError:  # pragma: no cover - depends on deployment environment
 
 from app.core.config import settings
 from app.ros.base import RosDispatcher, RosbridgeError
+from app.ros.can_status import can_status_updates
 from app.ros.normalizer import normalize_feedback_message
 from app.ros.profile import RosProfile, get_active_profile
 
@@ -827,12 +828,11 @@ class RosbridgeClient:
 
 
 class _RosbridgeStatusWatcher:
-    """常驻后台线程：订阅 /robot_status，维护 rosbridge 连接状态与最新测试状态。
+    """常驻后台线程：订阅测试状态与 CAN 故障话题。
 
     - 连接断开自动重连（5 秒间隔），连接状态反映在 connected 标志上；
-    - 收到的状态若是 JSON 对象则合并进缓存，普通字符串则记为 robot_status；
-    - 所有数据均来自 ROS 端测试程序，缓存恒带 test_data=True 标记。
-    ROS1/ROS2 共用（测试页通道已统一走 rosbridge，不再依赖 rospy）。
+    - /robot_status 用于 ROS 测试页面，CAN 状态从 feedback_can_fault 独立读取；
+    - 测试页通道统一走 rosbridge，不依赖 rospy。
     """
 
     RECONNECT_INTERVAL_S = 5.0
@@ -848,6 +848,15 @@ class _RosbridgeStatusWatcher:
             "robot_status": "unknown",
             "node": "ros_rosbridge",
             "test_data": True,
+        }
+        self._latest_can = {
+            "can_state": None,
+            "confirmed_by_event": False,
+            "message": None,
+            "detail": None,
+            "channel": None,
+            "timestamp": None,
+            "updated_at": None,
         }
 
     def start(self) -> None:
@@ -865,18 +874,66 @@ class _RosbridgeStatusWatcher:
         with self._lock:
             return {**self.latest_status, "ros_ready": self.connected}
 
+    def can_status(self, mode: str, revision: int) -> Dict[str, Any]:
+        with self._lock:
+            connected = self.connected
+            can = self._latest_can.copy()
+        if mode == "mock":
+            status = "mock"
+        elif not connected:
+            status = "ros_disconnected"
+        elif can["can_state"] == "failed":
+            status = "failed"
+        else:
+            status = "connected"
+        return {
+            "status": status,
+            "mode": mode,
+            "ros_connected": connected,
+            **can,
+            "connection_revision": revision,
+        }
+
     def _set_connected(self, value: bool) -> None:
         with self._lock:
+            if self.connected == value or self._stop.is_set():
+                return
             self.connected = value
+        can_status_updates.notify()
+
+    def _ingest_can_status(self, topic: str, message: Any) -> None:
+        feedback = normalize_feedback_message(topic, message, self._profile.topics)
+        state = feedback["state"]
+        with self._lock:
+            if self._stop.is_set():
+                return
+            self._latest_can.update(
+                can_state="ok" if isinstance(state, str) and state.strip().lower() == "ok" else "failed",
+                confirmed_by_event=True,
+                updated_at=time.time(),
+            )
+            for key in ("message", "detail"):
+                value = feedback[key]
+                self._latest_can[key] = value if isinstance(value, str) else None
+            for key in ("channel", "timestamp"):
+                value = feedback[key]
+                self._latest_can[key] = value if type(value) in (str, int, float) else None
+        can_status_updates.notify()
 
     def _ingest(self, raw: str, status_topic: str) -> None:
         try:
             event = json.loads(raw)
         except json.JSONDecodeError:
             return
-        if event.get("op") != "publish" or event.get("topic") != status_topic:
+        if event.get("op") != "publish":
             return
-        data = (event.get("msg") or {}).get("data")
+        topic, message = event.get("topic"), event.get("msg")
+        if topic == self._profile.topics["feedback_can_fault"]:
+            self._ingest_can_status(topic, message)
+            return
+        if topic != status_topic:
+            return
+        data = (message or {}).get("data")
         with self._lock:
             if isinstance(data, str):
                 try:
@@ -894,20 +951,22 @@ class _RosbridgeStatusWatcher:
 
     async def _main(self) -> None:
         status_topic = self._profile.topics["robot_status"]
-        subscribe_json = json.dumps(
-            {
+        subscriptions = [
+            json.dumps({
                 "op": "subscribe",
-                "topic": status_topic,
+                "topic": topic,
                 "type": self._profile.std_message_type("String"),
-            }
-        )
+            })
+            for topic in (status_topic, self._profile.topics["feedback_can_fault"])
+        ]
 
         while not self._stop.is_set():
             try:
                 async with websockets.connect(
                     self._url, close_timeout=1, open_timeout=3
                 ) as ws:
-                    await ws.send(subscribe_json)
+                    for subscription in subscriptions:
+                        await ws.send(subscription)
                     self._set_connected(True)
                     while not self._stop.is_set():
                         try:
@@ -1013,9 +1072,12 @@ class RosbridgeTransport(RosDispatcher):
             scope=scope, module_id=module_id, device_id=device_id)
 
     def start_native_node(self) -> None:
-        """启动 /robot_status 后台订阅（测试页状态来源；子类可叠加各自的后台通道）。"""
+        """启动 rosbridge 测试状态及 CAN 状态后台订阅。"""
         if self.client.execution_mode == "real":
             self._watcher.start()
+
+    def can_status(self) -> Dict[str, Any]:
+        return self._watcher.can_status(self.client.execution_mode, self.revision)
 
     def stop(self) -> None:
         self._watcher.stop()
