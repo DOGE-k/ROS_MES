@@ -15,7 +15,9 @@ from typing import Any, Dict, Iterable, Optional
 from app.db import models
 from app.ros.base import RosbridgeError
 from app.ros.control_session import _iso, utcnow_naive
+from app.ros.profile import get_active_profile
 from app.ros.rosbridge import resolve_arm_from_unit_id
+from app.ros2_contract import ContractError, validate_seg
 
 SCOPE_MODULE = "module"
 SCOPE_ARM = "arm"
@@ -146,12 +148,22 @@ class StopHoldManager:
             raise RosbridgeError(BLOCK_MESSAGE)
 
 
+def validate_stop_module(module_id: int) -> None:
+    """停机与按模块清锁共用同一编号边界，禁止把缺值或 False 当作 SEG 0。"""
+    if get_active_profile().name == "ros2":
+        try:
+            validate_seg(module_id)
+        except ContractError as exc:
+            raise RosbridgeError("局部停模块号必须为 CAN SEG 0~14") from exc
+    elif type(module_id) is not int or module_id <= 0:
+        raise RosbridgeError("局部停缺少有效模块号")
+
+
 def validate_target(*, scope: str, module_id: int, device_id: Optional[int]) -> None:
     """下发前的参数校验：模块必须可映射 SEG；臂号 1~5；轴号 1~15。"""
     if scope not in (SCOPE_MODULE, SCOPE_ARM, SCOPE_AXIS):
         raise RosbridgeError(f"局部停 scope 非法：{scope!r}（支持 module/arm/axis）")
-    if module_id is None or int(module_id) <= 0:
-        raise RosbridgeError("局部停缺少有效模块号")
+    validate_stop_module(module_id)
     if scope == SCOPE_ARM:
         if device_id is None:
             raise RosbridgeError("臂停必须指定臂号 device_id")

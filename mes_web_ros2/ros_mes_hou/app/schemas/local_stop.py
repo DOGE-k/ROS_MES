@@ -1,6 +1,6 @@
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, StrictInt
 
 
 class LocalStopRequest(BaseModel):
@@ -14,6 +14,6 @@ class LocalStopRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     scope: Literal["module", "arm", "axis"]
-    module_id: int
-    device_id: Optional[int] = None
+    module_id: StrictInt
+    device_id: Optional[StrictInt] = None
     connection_revision: Optional[int] = None

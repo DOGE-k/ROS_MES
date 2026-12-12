@@ -817,7 +817,7 @@ class RosbridgeClient:
                         if topic not in feedback_topics:
                             continue
                         try:
-                            feedback = normalize_feedback_message(topic, event.get("msg"), self.profile.topics)
+                            feedback = normalize_feedback_message(topic, event.get("msg"), profile=self.profile)
                         except (TypeError, ValueError, OverflowError):
                             # 单条格式损坏的消息不能终止整条反馈连接。
                             continue

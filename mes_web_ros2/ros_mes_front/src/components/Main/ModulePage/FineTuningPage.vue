@@ -395,6 +395,8 @@ import {
 } from '@/api/drawingBaseline';
 import {
   armIndexFromUnitId,
+  controlUnits,
+  parseSeg,
   axisDeviceId,
   armLevelDeviceId,
   type AxisParameterName,
@@ -464,7 +466,7 @@ const drawingList = ref<any[]>([]);
 const pointCloudViews = ref<Array<{ name: string; label: string; url: string }>>([]);
 const showPointCloudViews = ref(false);
 const route = useRoute();
-const moduleId = ref<number>(0);
+const moduleId = ref<number | null>(null);
 const moduleDisplay = ref("");
 // 续接所需：会话记录 + 模块坐标（刷新后 query 可能丢失，坐标以会话为准）
 const moduleX = ref<number | null>(null);
@@ -587,11 +589,14 @@ const formatUnitOption = (item: any) => {
   return `机械臂 ${item.Unit_ID}${desc}`;
 };
 
-const armNumber = (unitId: number) => {
-  const value = Number(unitId);
-  if (value >= 1 && value <= 5) return value;
-  if (value > 0 && value % 32 === 0) return value / 32;
-  return value;
+const armNumber = (unitId: number) => armIndexFromUnitId(unitId) || '—';
+
+// /unit/by_device 按 Module_id 查询。续接会话中的 device_id 可能是行主键。
+const loadModuleUnits = async (seg: number) => {
+  const response = await getUnitsByDeviceApi(seg);
+  const rows = Array.isArray(response) ? response : response.data;
+  return controlUnits(Array.isArray(rows) ? rows : [], seg)
+    .filter(unit => Number.isInteger(unit.id) && unit.id > 0);
 };
 
 const adjustmentKeys: AxisParameterName[] = ["rotation", "swing", "telescopic"];
@@ -875,7 +880,7 @@ const restoreArmProfile = (profile: any) => {
   if (batchState.value) void refreshLegacyBatch(batchState.value);
 };
 
-// 依据机械臂 Unit_ID（32/64/96 → 臂1/2/3）计算 V2 轴号，填充三轴与臂级 deviceId
+// 由 Arm_id（21～25）或兼容的 Unit_ID 计算轴号，避免使用行主键定位臂。
 const applyAxisEncoding = (unitId: number) => {
   const armIndex = armIndexFromUnitId(unitId);
   const axisIds = adjustmentKeys.map((key) => axisDeviceId(armIndex, key));
@@ -1155,12 +1160,12 @@ const applyDeviceFault = (feedback: any) => {
       (feedback.output_level !== null && feedback.output_level !== undefined
         ? ' · 输出 ' + feedback.output_level : '');
   } else if (kind === 'vacuum_loss_event') {
-    if (deviceId === null || !Number.isInteger(deviceId)) return;
-    const armNumber = deviceId >= 21 && deviceId <= 25 ? deviceId - 20 : null;
-    key = `vacuum:${deviceId}`;
+    const seg = parseSeg(feedback.module_id);
+    if (seg === null || deviceId === null || !Number.isInteger(deviceId) || deviceId < 31 || deviceId > 35) return;
+    key = `vacuum:${seg}:${deviceId}`;
     windowMs = FAULT_DEDUP_MS.vacuum;
     type = 'warning';
-    text = '臂 ' + (armNumber ?? deviceId) + ' 吸盘失压：压力值 ' +
+    text = `模块 ${seg} · 臂 ${deviceId - 30} 吸盘失压：压力值 ` +
       (feedback.pressure_raw ?? '未知') + ' / 阈值 ' + (feedback.loss_threshold ?? '未知');
   } else {
     return;
@@ -1711,12 +1716,11 @@ const readConnectionContext = async () => {
 };
 
 const openConfiguration = async () => {
-  if (busy.value) return;
+  if (busy.value || moduleId.value === null) return;
   busy.value = true;
   try {
     await readConnectionContext();
-    const unitResult: any = await getUnitsByDeviceApi(Number(initConfig.deviceId));
-    armIdList.value = Array.isArray(unitResult) ? unitResult : Array.isArray(unitResult.data) ? unitResult.data : [];
+    armIdList.value = await loadModuleUnits(moduleId.value);
     const unit = armIdList.value.find(item => Number(item.id) === Number(initConfig.unitRowId)) || armIdList.value[0];
     if (!unit) { ElMessage.warning('当前模块没有可用机械臂'); return; }
     if (!isDebugMode.value) {
@@ -1982,8 +1986,10 @@ const notifySessionUnavailable = (reason: string | null) => {
 };
 
 const restoreSessionContext = async (session: ControlSession) => {
+  const seg = parseSeg(session.module_id);
+  if (seg === null) return false;
   const snapshot = sessionStore.loadSnapshot<any>(session.id);
-  moduleId.value = Number(session.module_id);
+  moduleId.value = seg;
   initConfig.deviceId = Number(session.device_id ?? session.module_id);
   moduleX.value = session.x === null ? null : Number(session.x);
   moduleY.value = session.y === null ? null : Number(session.y);
@@ -2027,10 +2033,9 @@ const restoreSessionContext = async (session: ControlSession) => {
     tuningTotals[key] = JSON.parse(JSON.stringify(saved));
   }
 
-  const unitRes: any = await getUnitsByDeviceApi(initConfig.deviceId);
-  const units = Array.isArray(unitRes) ? unitRes : Array.isArray(unitRes.data) ? unitRes.data : [];
+  const units = await loadModuleUnits(seg);
   const bound = units.filter((item: any) => confirmedUnitIds.value.includes(Number(item.Unit_ID)));
-  armIdList.value = bound.length ? bound : units.filter((item: any) => Number.isFinite(Number(item.id)));
+  armIdList.value = bound;
   if (!armIdList.value.length) {
     ElMessage.warning("会话对应的模块已没有可用机械臂，请重新握手");
     return false;
@@ -2163,12 +2168,12 @@ const axisStopOptions = [
   { index: 2, label: '伸缩' },
 ];
 const moduleHolds = computed(() =>
-  stopHolds.value.filter((hold) => Number(hold.module_id) === Number(moduleId.value)),
+  stopHolds.value.filter((hold) => moduleId.value !== null && parseSeg(hold.module_id) === moduleId.value),
 );
 const hasLocalStop = computed(() => moduleHolds.value.length > 0);
 const localStopText = computed(() =>
   moduleHolds.value
-    .map((hold) => (hold.scope === 'module' ? '整模块' : `轴 ${hold.device_id}`))
+    .map((hold) => hold.scope === 'module' ? '整模块' : `${hold.scope === 'arm' ? '臂' : '轴'} ${hold.device_id}`)
     .join('、'),
 );
 
@@ -2182,14 +2187,14 @@ const loadStopHolds = async () => {
 
 const sendLocalStop = async (payload: { scope: 'module' | 'axis'; device_id?: number }) => {
   if (stopBusy.value) return;
-  if (!moduleId.value) {
+  if (moduleId.value === null) {
     ElMessage.warning('未进入模块会话，无法执行局部停');
     return;
   }
   stopBusy.value = true;
   try {
     const res = await requestLocalStop({
-      module_id: Number(moduleId.value),
+      module_id: moduleId.value,
       ...payload,
       ...(confirmedConnectionRevision.value !== null
         ? { connection_revision: confirmedConnectionRevision.value }
@@ -2208,7 +2213,7 @@ const sendLocalStop = async (payload: { scope: 'module' | 'axis'; device_id?: nu
 
 const stopAxis = (index: number) => {
   const deviceId = Number(armList.device[index]?.deviceId || 0);
-  if (!deviceId) {
+  if (!Number.isInteger(deviceId) || deviceId < 1 || deviceId > 15) {
     ElMessage.warning('当前轴号未就绪，无法单轴停');
     return;
   }
@@ -2216,10 +2221,11 @@ const stopAxis = (index: number) => {
 };
 
 const clearLocalStops = async () => {
-  if (stopBusy.value) return;
+  const target = moduleId.value;
+  if (stopBusy.value || target === null || !hasLocalStop.value) return;
   try {
     await ElMessageBox.confirm(
-      '清除只恢复 MES 的下发能力，不会发送解除或运动指令。若设备侧仍锁存，需要按现场规程处理后再运动。',
+      `确认清除模块 ${target} 的全部局部停记录？只恢复 MES 的下发能力，不会发送解除或运动指令。若设备侧仍锁存，需要按现场规程处理后再运动。`,
       '清除局部停记录',
       { type: 'warning', confirmButtonText: '清除记录', cancelButtonText: '取消' },
     );
@@ -2228,7 +2234,7 @@ const clearLocalStops = async () => {
   }
   stopBusy.value = true;
   try {
-    const res = await clearLocalStopHolds(Number(moduleId.value));
+    const res = await clearLocalStopHolds(target);
     ElMessage.success(`已清除 ${res.data.cleared} 条局部停记录；未发送任何指令`);
     await loadStopHolds();
   } catch {
@@ -2283,21 +2289,24 @@ onMounted(async () => {
   const qX = route.query.x;
   const qY = route.query.y;
   const qSession = typeof route.query.session === 'string' ? route.query.session : undefined;
-  const expectedModuleId = qModuleId ? parseInt(qModuleId as string, 10) : null;
+  const expectedModuleId = parseSeg(qModuleId);
+  if (qModuleId !== undefined && expectedModuleId === null) {
+    ElMessage.warning("模块编号无效，请重新选择 SEG 0～14");
+    router.push("/moduleManagement");
+    return;
+  }
 
   // 会话保持开启时优先续接：不弹握手弹窗、不发送模块确认（下位机无需断电重绑）
   if (await tryResumeSession(expectedModuleId, qSession)) return;
 
-  if (qModuleId) {
-    moduleId.value = parseInt(qModuleId as string);
-  } else {
+  if (expectedModuleId === null) {
     ElMessage.warning("未获取到模块编号，请从模块管理页面进入");
     router.push("/moduleManagement");
     return;
   }
 
-  const lockedDeviceId = qDeviceId ? Number(qDeviceId) : Number(moduleId.value);
-  initConfig.deviceId = lockedDeviceId;
+  moduleId.value = expectedModuleId;
+  initConfig.deviceId = Number(qDeviceId ?? expectedModuleId);
   moduleX.value = qX ? Number(qX) : null;
   moduleY.value = qY ? Number(qY) : null;
   moduleDisplay.value = moduleX.value !== null && moduleY.value !== null
@@ -2306,16 +2315,9 @@ onMounted(async () => {
 
   try {
     await readConnectionContext();
-    const unitRes: any = await getUnitsByDeviceApi(lockedDeviceId);
-
-    const units = Array.isArray(unitRes)
-      ? unitRes
-      : Array.isArray(unitRes.data)
-        ? unitRes.data
-        : [];
     // 机械臂由微调页首次配置弹窗统一选择。忽略旧版本链接携带的 unit_ids，
     // 避免历史路由参数把可选机械臂过滤为空。
-    const availableUnits = units.filter((item: any) => Number.isFinite(Number(item.id)));
+    const availableUnits = await loadModuleUnits(expectedModuleId);
     armIdList.value = availableUnits;
     for (const unit of availableUnits) {
       const active = await getActiveFineTuningBatch(Number(moduleId.value), Number(unit.Unit_ID));

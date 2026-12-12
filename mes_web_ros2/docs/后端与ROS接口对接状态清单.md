@@ -1,6 +1,12 @@
 # 后端与 ROS 接口对接状态清单
 
-原现状核查日期 2026-11-13（2026-11-20 按最新 ROS 源码复核）；2026-11-19 的迁移对照、隔离范围及新增独立消息模块见第 7 节。新模块仅离线验证，未接运行入口，不更新历史真机验证结论。维护范围：前后端视角的接入状态、证据和缺口。本清单不是 ROS 协议定义，不替代根 `docs/` 的[三轴版 V2.1 共享契约](../../docs/ROS_MES_前后端ROS接口清单_三轴版_V2.1.md)。前后端任务入口见 [AGENTS.md](../AGENTS.md)，HTTP/WS 字段见[接口文档](ROS_MES_前后端接口字段文档.md)，最终验证结果由[改动记录](ROS_MES_前后端改动记录.md)按日期维护。
+原现状核查日期 2026-11-13（2026-11-20 按最新 ROS 源码复核）；2026-11-19 的迁移对照、隔离范围及新增独立消息模块见第 7 节。第 7 节为当时的离线迁移快照，以下两项以 2026-12-12 更新为准。维护范围：前后端视角的接入状态、证据和缺口。本清单不是 ROS 协议定义，不替代根 `docs/` 的[三轴版 V2.1 共享契约](../../docs/ROS_MES_前后端ROS接口清单_三轴版_V2.1.md)。前后端任务入口见 [AGENTS.md](../AGENTS.md)，HTTP/WS 字段见[接口文档](ROS_MES_前后端接口字段文档.md)，最终验证结果由[改动记录](ROS_MES_前后端改动记录.md)按日期维护。
+
+## 2026-12-12 ROS2 局部停与失压接入更新
+
+- [硬件节点](../../ros2_robot_control_backend/scripts/hardware_node.py) 对模块停和轴停均查询 `seg_bind`。MES 按 SEG 0～14 校验目标，未绑定时硬件节点可拒绝处理。侧栏可停模块或臂，微调页可停轴，两处按模块清除 MES 记录。模块 0 的模拟请求、留锁和清锁已验证，发送结果不能证明设备停稳。
+- [发布端消息](../../ros2_robot_control_backend/msg/VacuumLoss.msg) 与 [设备目录](../ros_mes_hou/app/core/device_catalog.py) 一致。ROS2 连接的 `/hardware/vacuum_loss` 经 [rosbridge](../ros_mes_hou/app/ros/rosbridge.py) → [归一化](../ros_mes_hou/app/ros/normalizer.py) → [批次管理器](../ros_mes_hou/app/ros/finetuning_batch.py)。运行路径已复用 [ROS2 契约](../ros_mes_hou/app/ros2_contract/__init__.py) 的 SEG 校验、失压消息解析和设备寻址。压力传感器 31～35 对应臂 1～5，按 SEG 与臂共同判断。旧协议兼容模式仍用 21～25。
+- 同臂中止、跨臂和跨 SEG 隔离仅通过软件模拟。真实发布版本、压力标定、设备保护、局部停锁存与恢复均待现场核实。普通压力反馈、均值及 IMU 适配不在本次范围。
 
 ## 1. 状态与证据口径
 

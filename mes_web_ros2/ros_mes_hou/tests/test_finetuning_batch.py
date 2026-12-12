@@ -14,6 +14,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.core.config import settings
+from app.core.device_catalog import sensor_fields
 from app.db import models
 from app.db.database import Base
 from app.ros.finetuning_batch import AxisMotionLimits, BatchManager
@@ -953,6 +954,11 @@ class FineTuningBatchTest(unittest.IsolatedAsyncioTestCase):
         self.manager._save("missing-batch-id", "blocked", "test", [], unlock=True)
 
 
+def vacuum_message(device_id, seg=0):
+    return {"header": {"stamp": {"sec": 10, "nanosec": 500}, "frame_id": f"module_{seg}"},
+            "module_id": seg, "device_id": device_id, "pressure_raw": -1234, "loss_threshold": 250}
+
+
 class BatchSafetyTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.enterContext(patch.dict("os.environ", {"ROS_VERSION": "2"}))
@@ -975,13 +981,114 @@ class BatchSafetyTest(unittest.IsolatedAsyncioTestCase):
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def start(self, client, key="request_001"):
+    async def start(self, client, key="request_001", unit_id=21):
         client.profile = ROS2_PROFILE
-        request = FineTuningBatchCreate(request_id=key, module_id=0, unit_id=21, adjustments=[
+        request = FineTuningBatchCreate(request_id=key, module_id=0, unit_id=unit_id, adjustments=[
             {"parameter_name": "rotation", "position": 2}, {"parameter_name": "swing", "position": 1},
         ])
         job = await self.manager.start(request, client, 1)
         return job, self.manager.tasks[job["id"]]
+
+    async def test_ros2_vacuum_from_hardware_blocks_next_axis_for_each_arm(self):
+        with self.sessions() as db:
+            for unit_id in range(22, 26):
+                db.add(models.Unit(Module_id=0, Arm_id=unit_id, Creator_id=1))
+            db.commit()
+        for arm in range(1, 6):
+            with self.subTest(arm=arm):
+                sensor = sensor_fields(20 + arm, "压力传感器")["sensor_ID"]
+                self.assertEqual(30 + arm, sensor)
+                msg = vacuum_message(sensor)
+                frame = normalize_feedback_message("/hardware/vacuum_loss", msg)
+                first = 3 * arm - 2
+                client = FakeClient(positions={axis: 0 for axis in range(first, first + 3)})
+
+                async def publish(action, payload):
+                    client.sent.append(payload)
+                    client.queue.put_nowait(frame)
+                    client.finish(payload["message"]["device_id"], payload["message"]["position"][0])
+                    return {"sent": True}
+
+                client.publish = publish
+                job, task = await self.start(client, f"vacuum_arm_{arm}", unit_id=20 + arm)
+                await asyncio.wait_for(task, 3)
+                result = self.manager.get(job["id"])
+                self.assertEqual([first], [p["message"]["device_id"] for p in client.sent], frame)
+                self.assertEqual("uncertain", result["status"])
+                self.assertTrue(result["target_locked"])
+                self.assertIn("失压", result["message"])
+                self.assertEqual("vacuum_loss_event", frame["data_type"])
+                self.assertEqual(f"臂{arm}吸盘失压告警", frame["feedback_type"])
+                self.assertEqual(("seg", 0, sensor), (frame["module_id_space"], frame["module_id"], frame["device_id"]))
+                self.assertEqual((-1234, 250), (frame["pressure_raw"], frame["loss_threshold"]))
+                self.assertCountEqual(["pressure_raw", "loss_threshold"], frame["valid_fields"])
+                self.assertFalse(frame["position_valid"])
+                self.assertEqual(msg, frame["raw"])
+
+    async def test_ros2_vacuum_before_first_axis_blocks_even_with_preflight_off(self):
+        client = FakeClient(complete=True)
+        client.finetuning_preflight_enabled = False
+        client.queue.put_nowait(normalize_feedback_message("/hardware/vacuum_loss", vacuum_message(31)))
+        job, task = await self.start(client)
+        await asyncio.wait_for(task, 3)
+        self.assertEqual([], client.sent)
+        result = self.manager.get(job["id"])
+        self.assertEqual("blocked", result["status"])
+        self.assertIn("失压", result["message"])
+
+    async def test_ros2_vacuum_bridge_uses_client_profile_and_preserves_zero_values(self):
+        topic = "/hardware/vacuum_loss"
+        subscriptions = []
+
+        class Socket:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                pass
+
+            async def send(self, value):
+                subscriptions.append(json.loads(value)["topic"])
+
+            async def __aiter__(self):
+                for device in (21, 31):
+                    msg = dict(vacuum_message(device), pressure_raw=0, loss_threshold=0)
+                    yield json.dumps({"op": "publish", "topic": topic, "msg": msg})
+
+        with patch.dict("os.environ", {"ROS_VERSION": "1"}), patch(
+                "app.ros.rosbridge.websockets.connect", return_value=Socket()):
+            bridge = RosbridgeClient(ROS2_PROFILE)
+            other, event = [frame async for frame in bridge.stream_feedback(max_reconnects=0)]
+        self.assertIn(topic, subscriptions)
+        self.assertEqual("unknown", other["data_type"])
+        self.assertEqual("vacuum_loss_event", event["data_type"])
+        self.assertEqual((0, 0), (event["pressure_raw"], event["loss_threshold"]))
+
+    async def test_ros2_vacuum_rejects_other_targets_and_unrelated_or_invalid_data(self):
+        topic = "/hardware/vacuum_loss"
+        client = FakeClient(complete=True)
+        for msg in (vacuum_message(31, 14), vacuum_message(32)):
+            frame = normalize_feedback_message(topic, msg)
+            self.assertEqual("vacuum_loss_event", frame["data_type"])
+            client.queue.put_nowait(frame)
+        for invalid in ({"header": {}}, {"module_id": False}, {"module_id": -1}, {"module_id": 15},
+                        {"module_id": None}, {"device_id": 21}, {"device_id": 30}, {"device_id": 36},
+                        {"device_id": 31.5}, {"device_id": "31"}, {"device_id": None},
+                        {"pressure_raw": True}, {"loss_threshold": 65536}):
+            with self.subTest(invalid=invalid):
+                frame = normalize_feedback_message(topic, {**vacuum_message(31), **invalid})
+                self.assertEqual("unknown", frame["data_type"])
+                client.queue.put_nowait(frame)
+        for msg in ({}, None, {"device_id": 31}, {"module_id": 0}):
+            self.assertEqual("unknown", normalize_feedback_message(topic, msg)["data_type"])
+        client.queue.put_nowait(normalize_feedback_message("/hardware/sensor_feedback", vacuum_message(31)))
+        client.queue.put_nowait({"module_id_space": "seg", "module_id": 0, "device_id": 21,
+                                 "data_type": "vacuum_loss_event"})
+        client.queue.put_nowait({**normalize_feedback_message(topic, vacuum_message(31)), "simulated": True})
+        job, task = await self.start(client)
+        await asyncio.wait_for(task, 3)
+        self.assertEqual("completed", self.manager.get(job["id"])["status"])
+        self.assertEqual([1, 2], [p["message"]["device_id"] for p in client.sent])
 
     async def pause_after_record(self, client, number, action, key):
         """只暂停目标轴的记账提交。主循环在恢复执行前已完成停止或删除。"""
