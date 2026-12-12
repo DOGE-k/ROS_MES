@@ -13,6 +13,17 @@
 
 ---
 
+## 2026-12-08（招志锋：V2 数据库与日志底层 + 建库脚本 + 用户/微调接口字段名统一，已完成）
+
+- **数据库连接（对照 ROS1 `f1d2367`）**：`app/db/database.py` 文件型 SQLite 改用 `NullPool`（避免运行中替换 `.db` 时新旧 inode 混用），连接事件统一开启 `PRAGMA journal_mode=WAL / synchronous=NORMAL / busy_timeout=30000`。
+- **建库脚本（新建）**：仓库根目录新增 `sqlite_create_v2.py`，一键生成 `ros_database_v2.db`（23 张表 + 默认管理员 `admin/123456` + V2 初始设备 `Module_id=0`、`Arm_id=21~25`、`Device_id` 轴 1~15 / 压力 31~35 / 陀螺 36~40 + `Control_safety` 双行）。表结构由 `app/db/models.py` 建表，与 `tools/check_schema_drift.py` 天然零漂移；不触碰 ROS1 的 `sqlite_create.py` 与 `ros_database.db`。
+- **日志完整度（对照 ROS1 `f1d2367`）**：`app/core/logging_setup.py` 取消 `RouterFormatter` 的 34 字符路径截断、新增操作员 `OPERATOR_NAME` ContextVar；`app/core/request_log.py` + `app/api/deps.py` 从 Authorization 头解析操作员名并绑定到日志上下文（只记用户名，不记 Token）；`app/api/endpoints/finetuning.py` 补齐保存配置/校零的 `INFO/WARNING` 业务日志；新增 `tests/test_logging_completeness.py`（控制侧两条用例待核心控制后端合并后启用）。
+- **用户/微调接口字段名统一**：`login.py`、`register.py`、`user.py`、`crud/finetuning.py`、`api/endpoints/finetuning.py` 中对 `User`/`FineTuning`/`FineTuning_config` 的 ORM 属性访问，由旧 synonym（`Username`/`User_ID`/`Type_ID`/`del_flag`/`unit_id` 等）改为 V2 列名（`User_name`/`User_id`/`Type_id`/`Del_flag`/`Arm_id` 等），共 101 处；返回前端的 camelCase 键与 Pydantic 入参不变，接口契约未动。
+- **验证**：`cd mes_web_ros2/ros_mes_hou && python -m unittest discover -s tests` → 326 项通过；`tools/check_schema_drift.py` 对新库零漂移。
+- **未包含**：控制侧（`module.py`、`control.py`、`coordination.py`、`ros/control_session.py`、`ros/finetuning_batch.py`）的日志与批次保护，等彭思锦合并核心控制后端后补；任务状态五态、前端页面不在本次范围。
+
+---
+
 ## 2026-12-04（修复仪表盘微调表名大小写识别，已完成）
 
 - 合并 PR #39 后顺手修复 `ros_mes_hou/app/api/endpoints/dashboard.py` 中 `get_recent_fine_tuning_count()` 硬编码检查小写 `"fine_tuning"` 表名的问题：改为优先使用 `models.FineTuning.__tablename__`（`"Fine_tuning"`）并兼容旧 `"fine_tuning"` 表名，避免 SQLite 区分大小写导致首页今日微调次数恒为 0。
