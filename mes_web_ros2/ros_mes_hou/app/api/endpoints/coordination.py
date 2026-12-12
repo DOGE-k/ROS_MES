@@ -15,8 +15,8 @@ from app.db import models
 from app.db.database import get_db
 from app.ros import get_ros_dispatcher
 from app.ros.base import RosbridgeError
-from app.ros.control_session import session_manager
-from app.ros.rosbridge import build_drawing_path_publish_payload
+from app.ros.control_session import SessionBindingsCorruptedError, session_manager
+from app.ros.rosbridge import build_drawing_path_publish_payload, resolve_module_seg
 
 router = APIRouter()
 
@@ -93,7 +93,23 @@ def proxy_pointcloud_view(view_name: str, connection_revision: int | None = None
     return Response(content=content, media_type=media_type)
 
 
+def _strict_int(value, *, optional: bool = False) -> int | None:
+    if value is None:
+        if optional:
+            return None
+        raise ValueError("missing integer")
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("invalid integer")
+    return int(value)
+
+
 def _drawing_targets(payload, db, revision):
+    """解析作业图纸下发目标，区分单模块路径与作业会话路径。
+
+    - 单模块路径（无 session_id）：要求 device_id / module_id / unit_id / unit_row_id 全部必填。
+    - 会话路径（提供 session_id）：由有效会话读取跨模块多臂 bindings，兼容 arm_ids / unit_ids；
+      因对应多臂作业而非单一 Unit 行主键，unit_row_id 显式为 None，完整机械臂清单在 bindings 中。
+    """
     fields = ("device_id", "module_id", "unit_id", "unit_row_id")
     targets = {name: payload.get(name) for name in fields}
     session_id = payload.get("session_id")
@@ -105,7 +121,10 @@ def _drawing_targets(payload, db, revision):
     if not isinstance(session_id, str) or not session_id.strip():
         raise HTTPException(status_code=422, detail="session_id 必须是非空字符串")
 
-    session = session_manager.read(db, session_id, current_revision=revision)
+    try:
+        session = session_manager.read(db, session_id, current_revision=revision)
+    except SessionBindingsCorruptedError as exc:
+        raise HTTPException(status_code=409, detail="会话绑定信息已损坏，请重新确认机械臂后下发图纸") from exc
     if session is None:
         raise HTTPException(status_code=409, detail="会话已失效或不存在，请重新确认机械臂后下发图纸")
     bindings = session.get("bindings")
@@ -115,17 +134,53 @@ def _drawing_targets(payload, db, revision):
     drawing_bindings = []
     try:
         for binding in bindings:
-            arm_ids = binding.get("arm_ids")
-            if not isinstance(arm_ids, list) or not arm_ids:
+            if not isinstance(binding, dict):
+                raise TypeError("binding must be dict")
+            module_id = _strict_int(binding["module_id"])
+            if "arm_ids" in binding:
+                raw_arms = binding["arm_ids"]
+            elif "unit_ids" in binding:
+                raw_arms = binding["unit_ids"]
+            else:
+                raw_arms = None
+            if not isinstance(raw_arms, list) or not raw_arms:
                 raise HTTPException(status_code=409, detail="会话中存在没有机械臂的模块绑定")
+            arm_ids = [_strict_int(arm_id) for arm_id in raw_arms]
+            if "arm_ids" in binding and "unit_ids" in binding:
+                raw_units = binding["unit_ids"]
+                if not isinstance(raw_units, list) or [_strict_int(u) for u in raw_units] != arm_ids:
+                    raise ValueError("arm_ids and unit_ids mismatch")
+
+            raw_row_id = (
+                binding["module_row_id"]
+                if "module_row_id" in binding
+                else binding.get("device_id")
+            )
+            module_row_id = _strict_int(raw_row_id, optional=True)
+            if "module_row_id" in binding and "device_id" in binding:
+                if _strict_int(binding["device_id"], optional=True) != module_row_id:
+                    raise ValueError("module_row_id and device_id mismatch")
+
+            x = _strict_int(binding.get("x"), optional=True)
+            y = _strict_int(binding.get("y"), optional=True)
+            resolved_seg = resolve_module_seg(module_id)
+            if "seg" in binding and binding["seg"] is not None:
+                if _strict_int(binding["seg"]) != resolved_seg:
+                    raise ValueError("seg mismatch")
+
             drawing_bindings.append({
-                "module_id": int(binding["module_id"]),
-                "module_row_id": binding.get("module_row_id"),
-                "x": binding.get("x"),
-                "y": binding.get("y"),
-                "arm_ids": [int(arm_id) for arm_id in arm_ids],
+                "module_id": module_id,
+                "module_row_id": module_row_id,
+                "device_id": module_row_id,
+                "x": x,
+                "y": y,
+                "seg": resolved_seg,
+                "arm_ids": arm_ids,
+                "unit_ids": list(arm_ids),
             })
-    except (KeyError, TypeError, ValueError) as exc:
+    except HTTPException:
+        raise
+    except (KeyError, TypeError, ValueError, RosbridgeError) as exc:
         raise HTTPException(status_code=409, detail="会话绑定信息无效，请重新确认机械臂") from exc
 
     first = drawing_bindings[0]

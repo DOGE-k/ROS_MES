@@ -8,7 +8,8 @@ from sqlalchemy.orm import Session
 from app.db.database import get_db
 from app.ros import get_ros_dispatcher
 from app.ros.base import RosbridgeError
-from app.ros.control_session import session_manager
+from app.ros.control_session import SessionBindingsCorruptedError, session_manager
+from app.ros.profile import get_active_profile
 from app.ros.rosbridge import (
     build_module_confirm_publish_payload,
     resolve_arm_from_unit_id,
@@ -86,12 +87,30 @@ def lock_and_dispatch_module(payload: dict = Body(...), db: Session = Depends(ge
         raise HTTPException(status_code=422, detail="缺少 unit_ids：请选择至少一台机械臂")
     if len(unit_ids_raw) > 5:
         raise HTTPException(status_code=422, detail="unit_ids 最多选择 5 台机械臂")
-    try:
-        unit_ids = [int(item) for item in unit_ids_raw]
-    except (TypeError, ValueError) as exc:
-        raise HTTPException(status_code=422, detail="unit_ids 必须全部是整数") from exc
-    if len(set(unit_ids)) != len(unit_ids):
-        raise HTTPException(status_code=422, detail="unit_ids 不能重复")
+    raw_unit_ids = []
+    for item in unit_ids_raw:
+        if isinstance(item, bool):
+            raise HTTPException(status_code=422, detail="unit_ids 必须全部是整数")
+        try:
+            raw_unit_ids.append(int(item))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail="unit_ids 必须全部是整数") from exc
+
+    profile = get_active_profile()
+    unit_ids = []
+    arms = []
+    seen_arms = set()
+    for raw_unit_id in raw_unit_ids:
+        try:
+            arm = resolve_arm_from_unit_id(raw_unit_id)
+        except RosbridgeError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if arm in seen_arms:
+            continue
+        seen_arms.add(arm)
+        canonical_unit_id = (20 + arm) if profile.name == "ros2" else raw_unit_id
+        unit_ids.append(canonical_unit_id)
+        arms.append(arm)
 
     if isinstance(position, dict):
         x = first_not_none(x, position.get("x"))
@@ -127,18 +146,14 @@ def lock_and_dispatch_module(payload: dict = Body(...), db: Session = Depends(ge
     if session_id is not None and (not isinstance(session_id, str) or not session_id.strip()):
         raise HTTPException(status_code=422, detail="session_id 必须是非空字符串")
     if session_id is not None:
-        record = session_manager.read(
-            db, session_id, current_revision=getattr(dispatcher, "revision", None)
-        ) if isinstance(db, Session) else None
+        try:
+            record = session_manager.read(
+                db, session_id, current_revision=getattr(dispatcher, "revision", None)
+            ) if isinstance(db, Session) else None
+        except SessionBindingsCorruptedError as exc:
+            raise HTTPException(status_code=409, detail="会话绑定信息已损坏，请重新确认机械臂") from exc
         if record is None:
             raise HTTPException(status_code=409, detail="会话已失效或不存在，请重新确认机械臂")
-
-    arms = []
-    for unit_id in unit_ids:
-        try:
-            arms.append(resolve_arm_from_unit_id(unit_id))
-        except RosbridgeError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     confirmations = []
     for index, (unit_id, arm) in enumerate(zip(unit_ids, arms)):

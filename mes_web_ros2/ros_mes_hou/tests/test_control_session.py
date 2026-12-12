@@ -14,9 +14,11 @@ from app.ros.control_session import (
     ControlSessionManager,
     REASON_CLOSED,
     REASON_CONNECTION_CHANGED,
+    REASON_CORRUPTED,
     REASON_EXPIRED,
     REASON_MISSING,
     REASON_SUPERSEDED,
+    SessionBindingsCorruptedError,
     utcnow_naive,
 )
 
@@ -81,8 +83,26 @@ class ControlSessionTest(unittest.TestCase):
 
         self.assertEqual(first["session_id"], second["session_id"])
         self.assertEqual([
-            {"module_id": 0, "module_row_id": None, "x": 0, "y": 0, "arm_ids": [21]},
-            {"module_id": 3, "module_row_id": None, "x": 0, "y": 3, "arm_ids": [22]},
+            {
+                "module_id": 0,
+                "module_row_id": None,
+                "device_id": None,
+                "x": 0,
+                "y": 0,
+                "seg": 0,
+                "arm_ids": [21],
+                "unit_ids": [21],
+            },
+            {
+                "module_id": 3,
+                "module_row_id": None,
+                "device_id": None,
+                "x": 0,
+                "y": 3,
+                "seg": 3,
+                "arm_ids": [22],
+                "unit_ids": [22],
+            },
         ], second["session"]["bindings"])
 
         with self.Session() as db:
@@ -107,17 +127,118 @@ class ControlSessionTest(unittest.TestCase):
         self.assertEqual(stale["reason"], REASON_SUPERSEDED)
         self.assertTrue(fresh["valid"])
 
-    def test_new_handshake_supersedes_previous_session_on_shared_unit(self):
-        first = self._create(seg=1, unit_ids=[21])
-        second = self._create(seg=9, unit_ids=[21])
+    def test_cross_module_reused_arm_id_does_not_supersede_other_module_session(self):
+        first = self._create(seg=0, unit_ids=[21])
+        second = self._create(seg=3, unit_ids=[21])
+
+        with self.Session() as db:
+            resumed_first = self.manager.resume(db, first["id"], ttl_seconds=1800, current_revision=5)
+            resumed_second = self.manager.resume(db, second["id"], ttl_seconds=1800, current_revision=5)
+
+        self.assertTrue(resumed_first["valid"])
+        self.assertIsNone(resumed_first["reason"])
+        self.assertTrue(resumed_second["valid"])
+        self.assertIsNone(resumed_second["reason"])
+
+    def test_same_module_different_arm_new_handshake_still_supersedes(self):
+        first = self._create(seg=0, unit_ids=[21])
+        second = self._create(seg=0, unit_ids=[22])
 
         with self.Session() as db:
             stale = self.manager.resume(db, first["id"], ttl_seconds=1800, current_revision=5)
-
-        self.assertEqual(stale["reason"], REASON_SUPERSEDED)
-        with self.Session() as db:
             fresh = self.manager.resume(db, second["id"], ttl_seconds=1800, current_revision=5)
+
+        self.assertFalse(stale["valid"])
+        self.assertEqual(stale["reason"], REASON_SUPERSEDED)
         self.assertTrue(fresh["valid"])
+
+    def test_invalidate_without_seg_supersedes_matching_unit_ids(self):
+        first = self._create(seg=1, unit_ids=[21])
+        second = self._create(seg=9, unit_ids=[21])
+        untouched = self._create(seg=2, unit_ids=[22])
+
+        with self.Session() as db:
+            count = self.manager.invalidate(db, seg=None, unit_ids=[21])
+            stale_first = self.manager.resume(db, first["id"], ttl_seconds=1800, current_revision=5)
+            stale_second = self.manager.resume(db, second["id"], ttl_seconds=1800, current_revision=5)
+            valid_untouched = self.manager.resume(db, untouched["id"], ttl_seconds=1800, current_revision=5)
+
+        self.assertEqual(count, 2)
+        self.assertEqual(stale_first["reason"], REASON_SUPERSEDED)
+        self.assertEqual(stale_second["reason"], REASON_SUPERSEDED)
+        self.assertTrue(valid_untouched["valid"])
+
+    def test_corrupted_or_empty_bindings_json_is_rejected_not_shrunk(self):
+        for bad_json in (
+            "{bad-json",
+            "[]",
+            "{}",
+            '[{"arm_ids": [21]}]',
+            '[{"module_id": "bad", "arm_ids": [21]}]',
+            '[{"module_id": 0, "arm_ids": []}]',
+            '[{"module_id": 0, "arm_ids": ["bad"]}]',
+            '[{"module_id": 0, "arm_ids": [true]}]',
+        ):
+            with self.subTest(bad_json=bad_json):
+                record = self._create(seg=0, unit_ids=[21])
+                with self.Session() as db:
+                    row = db.get(models.ControlSession, record["id"])
+                    row.Bindings_json = bad_json
+                    db.commit()
+
+                    snap = self.manager.snapshot(row)
+                    self.assertEqual(snap["bindings"], [])
+
+                    with self.assertRaises(SessionBindingsCorruptedError):
+                        self.manager.read(db, record["id"], current_revision=5)
+
+                    resumed = self.manager.resume(db, record["id"], ttl_seconds=1800, current_revision=5)
+                    self.assertFalse(resumed["valid"])
+                    self.assertEqual(resumed["reason"], REASON_CORRUPTED)
+
+                    state = self.manager.state(db, ttl_seconds=1800, current_revision=5)
+                    self.assertIsNone(state["session"])
+                    self.assertEqual(state["reason"], REASON_CORRUPTED)
+                    self.assertEqual(state["latest"]["bindings"], [])
+
+    def test_null_bindings_json_keeps_legacy_primary_fallback(self):
+        record = self._create(seg=0, unit_ids=[21], device_id=10, x=0, y=0)
+        with self.Session() as db:
+            row = db.get(models.ControlSession, record["id"])
+            row.Bindings_json = None
+            db.commit()
+            loaded = self.manager.read(db, record["id"], current_revision=5)
+
+        self.assertEqual(loaded["bindings"], [{
+            "module_id": 0,
+            "module_row_id": 10,
+            "device_id": 10,
+            "x": 0,
+            "y": 0,
+            "seg": 0,
+            "arm_ids": [21],
+            "unit_ids": [21],
+        }])
+
+    def test_append_preserves_device_id_when_module_row_missing(self):
+        first = self._create(seg=0, unit_ids=[21], device_id=10, x=0, y=0)
+        with self.Session() as db:
+            appended = self.manager.append(
+                db, first["id"], module_id=3, seg=3, unit_ids=[22],
+                device_id=42, x=0, y=3, current_revision=5,
+            )
+            reappended = self.manager.append(
+                db, first["id"], module_id=3, seg=3, unit_ids=[23],
+                device_id=None, x=0, y=3, current_revision=5,
+            )
+
+        self.assertEqual(appended["device_id"], 42)
+        self.assertEqual(appended["bindings"][1]["module_row_id"], 42)
+        self.assertEqual(appended["bindings"][1]["device_id"], 42)
+        self.assertEqual(reappended["device_id"], 42)
+        self.assertEqual(reappended["bindings"][1]["module_row_id"], 42)
+        self.assertEqual(reappended["bindings"][1]["arm_ids"], [22, 23])
+        self.assertEqual(reappended["bindings"][1]["unit_ids"], [22, 23])
 
     def test_connection_revision_change_invalidates_session(self):
         record = self._create(connection_revision=5)

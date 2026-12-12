@@ -15,6 +15,7 @@ from threading import Lock
 from typing import Any, Dict, Iterable, Optional
 
 from app.db import models
+from app.ros.base import RosbridgeError
 from app.ros.rosbridge import resolve_module_seg
 
 REASON_CLOSED = "closed"
@@ -22,6 +23,29 @@ REASON_SUPERSEDED = "superseded"
 REASON_CONNECTION_CHANGED = "connection_changed"
 REASON_EXPIRED = "expired"
 REASON_MISSING = "missing"
+REASON_CORRUPTED = "corrupted_bindings"
+
+
+class SessionBindingsCorruptedError(ValueError):
+    """会话 Bindings_json 非空但损坏、为空或条目结构非法。"""
+
+
+def _parse_strict_int(value: Any, field_name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise SessionBindingsCorruptedError(f"会话绑定字段 {field_name} 必须是整数")
+    return int(value)
+
+
+def _parse_optional_int(value: Any, field_name: str) -> Optional[int]:
+    if value is None:
+        return None
+    return _parse_strict_int(value, field_name)
+
+
+def _parse_int_list(value: Any, field_name: str) -> list[int]:
+    if not isinstance(value, list) or not value:
+        raise SessionBindingsCorruptedError(f"会话绑定字段 {field_name} 必须是非空整数列表")
+    return [_parse_strict_int(item, field_name) for item in value]
 
 
 def utcnow_naive() -> datetime:
@@ -42,44 +66,161 @@ class ControlSessionManager:
     def __init__(self):
         self._lock = Lock()
 
-    def _primary_binding(self, row: models.ControlSession) -> Dict[str, Any]:
-        try:
-            arm_ids = [int(item) for item in json.loads(row.Arm_ids_json or "[]")
-                       if isinstance(item, (int, str))]
-        except (TypeError, ValueError):
-            arm_ids = []
+    @staticmethod
+    def _format_binding(
+        *,
+        module_id: int,
+        module_row_id: Optional[int],
+        x: Optional[int],
+        y: Optional[int],
+        arm_ids: list[int],
+        seg: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        module_id = int(module_id)
+        arms = [int(item) for item in arm_ids]
+        resolved_seg = int(seg) if seg is not None else resolve_module_seg(module_id)
         return {
-            "module_id": int(row.Module_id),
-            "module_row_id": row.Module_row_id,
-            "x": row.X,
-            "y": row.Y,
-            "arm_ids": arm_ids,
+            "module_id": module_id,
+            "module_row_id": module_row_id,
+            "device_id": module_row_id,
+            "x": x,
+            "y": y,
+            "seg": resolved_seg,
+            "arm_ids": arms,
+            "unit_ids": list(arms),
         }
 
-    def _bindings(self, row: models.ControlSession) -> list[Dict[str, Any]]:
-        if row.Bindings_json is not None:
+    @staticmethod
+    def _primary_arm_ids(row: models.ControlSession) -> list[int]:
+        try:
+            raw_arms = json.loads(row.Arm_ids_json or "[]")
+            if not isinstance(raw_arms, list):
+                return []
+            return [
+                int(item) for item in raw_arms
+                if (isinstance(item, int) and not isinstance(item, bool)) or isinstance(item, str)
+            ]
+        except (TypeError, ValueError):
+            return []
+
+    def _primary_binding(self, row: models.ControlSession) -> Dict[str, Any]:
+        return self._format_binding(
+            module_id=int(row.Module_id),
+            module_row_id=row.Module_row_id,
+            x=row.X,
+            y=row.Y,
+            arm_ids=self._primary_arm_ids(row),
+        )
+
+    def _parse_bindings(self, row: models.ControlSession) -> list[Dict[str, Any]]:
+        if row.Bindings_json is None:
+            return [self._primary_binding(row)]
+
+        try:
+            raw_bindings = json.loads(row.Bindings_json)
+        except (TypeError, ValueError) as exc:
+            raise SessionBindingsCorruptedError("会话 Bindings_json 不是合法 JSON") from exc
+
+        if not isinstance(raw_bindings, list) or not raw_bindings:
+            raise SessionBindingsCorruptedError("会话 Bindings_json 必须是非空列表")
+
+        normalized: list[Dict[str, Any]] = []
+        for item in raw_bindings:
+            if not isinstance(item, dict):
+                raise SessionBindingsCorruptedError("会话绑定条目必须是 JSON 对象")
+
+            if "module_id" not in item:
+                raise SessionBindingsCorruptedError("会话绑定条目缺少 module_id")
+            module_id = _parse_strict_int(item["module_id"], "module_id")
+
+            has_arm_ids = "arm_ids" in item
+            has_unit_ids = "unit_ids" in item
+            if has_arm_ids:
+                arm_ids = _parse_int_list(item["arm_ids"], "arm_ids")
+                if has_unit_ids:
+                    unit_ids = _parse_int_list(item["unit_ids"], "unit_ids")
+                    if unit_ids != arm_ids:
+                        raise SessionBindingsCorruptedError("会话绑定中的 arm_ids 与 unit_ids 不一致")
+            elif has_unit_ids:
+                arm_ids = _parse_int_list(item["unit_ids"], "unit_ids")
+            else:
+                raise SessionBindingsCorruptedError("会话绑定条目缺少 arm_ids")
+
+            has_row_id = "module_row_id" in item
+            has_device_id = "device_id" in item
+            if has_row_id:
+                module_row_id = _parse_optional_int(item["module_row_id"], "module_row_id")
+                if has_device_id:
+                    device_id = _parse_optional_int(item["device_id"], "device_id")
+                    if device_id != module_row_id:
+                        raise SessionBindingsCorruptedError("会话绑定中的 module_row_id 与 device_id 不一致")
+            elif has_device_id:
+                module_row_id = _parse_optional_int(item["device_id"], "device_id")
+            else:
+                module_row_id = None
+
+            x = _parse_optional_int(item.get("x"), "x")
+            y = _parse_optional_int(item.get("y"), "y")
+
             try:
-                bindings = json.loads(row.Bindings_json)
-            except (TypeError, ValueError):
-                bindings = None
-            if isinstance(bindings, list) and bindings:
-                return bindings
-        return [self._primary_binding(row)]
+                resolved_seg = resolve_module_seg(module_id)
+            except RosbridgeError as exc:
+                raise SessionBindingsCorruptedError(f"会话绑定 module_id={module_id} 无法解析 SEG") from exc
+
+            if "seg" in item and item["seg"] is not None:
+                raw_seg = _parse_strict_int(item["seg"], "seg")
+                if raw_seg != resolved_seg:
+                    raise SessionBindingsCorruptedError("会话绑定中的 seg 与 module_id 不一致")
+
+            normalized.append(
+                self._format_binding(
+                    module_id=module_id,
+                    module_row_id=module_row_id,
+                    x=x,
+                    y=y,
+                    arm_ids=arm_ids,
+                    seg=resolved_seg,
+                )
+            )
+        return normalized
+
+    def _bindings(self, row: models.ControlSession) -> list[Dict[str, Any]]:
+        return self._parse_bindings(row)
+
+    def _bindings_for_conflict_check(self, row: models.ControlSession) -> list[Dict[str, Any]]:
+        try:
+            return self._parse_bindings(row)
+        except (SessionBindingsCorruptedError, RosbridgeError):
+            return [{
+                "module_id": int(row.Module_id),
+                "arm_ids": self._primary_arm_ids(row),
+            }]
+
+    @staticmethod
+    def _binding_seg(binding: Dict[str, Any]) -> Optional[int]:
+        try:
+            return resolve_module_seg(binding["module_id"])
+        except (KeyError, TypeError, ValueError, RosbridgeError):
+            return None
 
     def snapshot(self, row: models.ControlSession, ttl_seconds: Optional[int] = None) -> Dict[str, Any]:
         expires_at = None
         if row.Last_active_time is not None and ttl_seconds:
             expires_at = _iso(row.Last_active_time + timedelta(seconds=int(ttl_seconds)))
         primary = self._primary_binding(row)
+        try:
+            bindings = self._parse_bindings(row)
+        except SessionBindingsCorruptedError:
+            bindings = []
         return {
             "id": row.Session_id,
             "module_id": primary["module_id"],
-            "device_id": primary["module_row_id"],
+            "device_id": primary["device_id"],
             "x": primary["x"],
             "y": primary["y"],
-            "unit_ids": primary["arm_ids"],
-            "seg": resolve_module_seg(row.Module_id),
-            "bindings": self._bindings(row),
+            "unit_ids": list(primary["unit_ids"]),
+            "seg": primary["seg"],
+            "bindings": bindings,
             "connection_revision": row.Connection_revision,
             "creator_id": row.Creator_id,
             "created_at": _iso(row.Create_time),
@@ -102,17 +243,30 @@ class ControlSessionManager:
 
     def _mark_conflicts(self, db, *, seg: Optional[int], unit_ids: Optional[Iterable[int]] = None,
                         reason: str = REASON_SUPERSEDED, except_id: Optional[str] = None) -> int:
-        """按 SEG 检查会话中的全部绑定。不同模块可重复使用同一 Arm_id。"""
+        """按 SEG 检查会话中的全部绑定。不同模块可重复使用同一 Arm_id。
+
+        - 指定 seg 时，仅按同 SEG 作用域判定冲突（不同模块复用相同 Arm_id 互不误作废）；
+        - 仅当调用方显式传 seg=None（如 invalidate(db, seg=None, unit_ids=...)）时，
+          才按全局 arm_ids 交集匹配。
+        """
         targets = {int(item) for item in (unit_ids or [])}
+        target_seg = int(seg) if seg is not None else None
         count = 0
         for row in self._active_rows(db):
             if row.Session_id == except_id:
                 continue
-            if any(
-                (seg is not None and resolve_module_seg(binding["module_id"]) == int(seg))
-                or bool(targets.intersection(binding["arm_ids"]))
-                for binding in self._bindings(row)
-            ):
+            bindings = self._bindings_for_conflict_check(row)
+            if target_seg is not None:
+                matched = any(
+                    self._binding_seg(binding) == target_seg
+                    for binding in bindings
+                )
+            else:
+                matched = bool(targets) and any(
+                    bool(targets.intersection(binding["arm_ids"]))
+                    for binding in bindings
+                )
+            if matched:
                 row.Invalidated_time = utcnow_naive()
                 row.Invalid_reason = reason
                 count += 1
@@ -141,7 +295,7 @@ class ControlSessionManager:
             row = models.ControlSession(
                 Session_id=str(uuid.uuid4()),
                 Module_id=module_id,
-                Module_row_id=module.Module_row_id if module is not None else device_id,
+                Module_row_id=module.Module_row_id if module is not None else (int(device_id) if device_id is not None else None),
                 X=x,
                 Y=y,
                 Arm_ids_json=json.dumps(units),
@@ -171,14 +325,18 @@ class ControlSessionManager:
                 return None
 
             module = db.query(models.Module).filter_by(Module_id=module_id).first()
-            bindings = self._bindings(row)
+            bindings = self._parse_bindings(row)
             bindings_by_module = {item["module_id"]: item for item in bindings}
             previous = bindings_by_module.get(module_id, {})
             merged_arms = list(dict.fromkeys([*previous.get("arm_ids", []), *units]))
             self._mark_conflicts(db, seg=seg, unit_ids=units, except_id=session_id)
 
             row.Module_id = module_id
-            row.Module_row_id = module.Module_row_id if module is not None else previous.get("module_row_id")
+            row.Module_row_id = (
+                module.Module_row_id
+                if module is not None
+                else (int(device_id) if device_id is not None else previous.get("module_row_id"))
+            )
             row.X = x
             row.Y = y
             row.Arm_ids_json = json.dumps(merged_arms)
@@ -190,11 +348,12 @@ class ControlSessionManager:
             return self.snapshot(row)
 
     def read(self, db, session_id: str, *, current_revision: Optional[int] = None) -> Optional[Dict[str, Any]]:
-        """供模块握手前检查会话，保持原有有效期。"""
+        """供模块握手前检查会话，保持原有有效期；非空 Bindings_json 损坏时显式抛出异常。"""
         with self._lock:
             row = db.get(models.ControlSession, session_id, populate_existing=True)
             if row is None or self._invalid_reason(row, None, current_revision) is not None:
                 return None
+            self._parse_bindings(row)
             return self.snapshot(row)
 
     def _invalid_reason(self, row: models.ControlSession, ttl_seconds: Optional[int],
@@ -230,6 +389,10 @@ class ControlSessionManager:
         if reason is not None:
             self._finalize(db, active, reason)
             return {"session": None, "latest": self.snapshot(active, ttl_seconds), "reason": reason}
+        try:
+            self._parse_bindings(active)
+        except SessionBindingsCorruptedError:
+            return {"session": None, "latest": self.snapshot(active, ttl_seconds), "reason": REASON_CORRUPTED}
         return {"session": self.snapshot(active, ttl_seconds),
                 "latest": self.snapshot(active, ttl_seconds), "reason": None}
 
@@ -244,6 +407,10 @@ class ControlSessionManager:
             if row.Invalidated_time is None:
                 self._finalize(db, row, reason)
             return {"valid": False, "reason": reason, "session": None}
+        try:
+            self._parse_bindings(row)
+        except SessionBindingsCorruptedError:
+            return {"valid": False, "reason": REASON_CORRUPTED, "session": None}
         row.Last_active_time = utcnow_naive()
         db.commit()
         db.refresh(row)
