@@ -302,7 +302,7 @@ class _AdjustCommandLink:
             return int(time.time()) * 100000 + (self._req_seq % 100000)
 
     # ---------- 对外同步接口（dispatch 工作线程调用）----------
-    def send(self, payload: Dict[str, Any], timeout: float | None = None) -> Dict[str, Any]:
+    def send(self, payload: Dict[str, Any], timeout: float | None = None, *, enqueue=None) -> Dict[str, Any]:
         self.start()
         if not self._loop_up.wait(5.0):
             raise RosbridgeError("微调常驻链路启动超时")
@@ -310,12 +310,12 @@ class _AdjustCommandLink:
         request_id = self._next_request_id()
         msg = dict(payload)
         msg["message"] = {**payload["message"], "request_id": request_id}
-        coro = self._send_and_confirm(msg, request_id, timeout)
+        coro = self._send_and_confirm(msg, request_id, timeout, enqueue=enqueue)
         future = asyncio.run_coroutine_threadsafe(coro, self._loop)
         return future.result(timeout * 2 + 10.0)
 
     # ---------- 以下仅在常驻事件循环内运行 ----------
-    async def _send_and_confirm(self, payload, request_id, timeout):
+    async def _send_and_confirm(self, payload, request_id, timeout, *, enqueue=None):
         try:
             await asyncio.wait_for(self._ready.wait(), timeout)
         except asyncio.TimeoutError:
@@ -333,23 +333,39 @@ class _AdjustCommandLink:
                 # _ready 置位后连接仍可能被重连置空：显式判空，避免 NoneType.send
                 return {"sent": False, "confirmed": False, "request_id": request_id,
                         "confirmation_status": "unconfirmed", "error": "常驻链路连接已断开，未发送"}
-            await ws.send(publish_json)
-            ack = await asyncio.wait_for(fut, timeout)
+            if enqueue is None:
+                await ws.send(publish_json)
+            else:
+                # 此处已经越过 to_thread、跨循环调度和连接就绪等待。
+                # 最后验证与 ws.send 入队串行，验证期间断线也不能改用重连后的连接。
+                def send_frame():
+                    if ws is not self._ws or not self._ready.is_set():
+                        raise RosbridgeError("微调常驻链路已切换，未发送")
+                    return ws.send(publish_json)
+
+                await enqueue(send_frame)
+            try:
+                ack = await asyncio.wait_for(fut, timeout)
+            except asyncio.TimeoutError:
+                return {"sent": True, "confirmed": False, "request_id": request_id,
+                        "confirmation_status": "unconfirmed",
+                        "error": "未收到控制节点 adjust_ack 回执，指令可能未送达；不自动重发，请核实后手动重试"}
             result = int(ack.get("result", 0))
             return {
                 "sent": True, "confirmed": True, "request_id": request_id,
                 "ack": ack, "result": result,
                 "confirmation_status": "confirmed" if result == 0 else "rejected",
             }
-        except asyncio.TimeoutError:
-            return {"sent": True, "confirmed": False, "request_id": request_id,
-                    "confirmation_status": "unconfirmed",
-                    "error": "未收到控制节点 adjust_ack 回执，指令可能未送达；不自动重发，请核实后手动重试"}
         except Exception as exc:
+            if enqueue is not None:
+                # 让批次层区分主动中止和执行异常，避免把校验异常误报为发送超时。
+                raise
             return {"sent": False, "confirmed": False, "request_id": request_id,
                     "confirmation_status": "unconfirmed", "error": str(exc)}
         finally:
             self._pending.pop(request_id, None)
+            if fut.done() and not fut.cancelled():
+                fut.exception()  # 入队检查期间断线，可能尚未 await 回执。
 
     async def _connection_manager(self):
         while True:
@@ -447,7 +463,7 @@ class RosbridgeClient:
             "error": result.get("error"),
         }
 
-    async def publish(self, action: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    async def publish(self, action: str, payload: Dict[str, Any], *, enqueue=None) -> Dict[str, Any]:
         if websockets is None:
             raise RosbridgeError("missing websockets dependency")
 
@@ -457,7 +473,7 @@ class RosbridgeClient:
         # finetuning_batch 的批次调用点走的是这里，导致常驻链路修复从未生效。
         # 改为复用 _AdjustCommandLink 常驻长连接并等待 adjust_ack 回执。
         if action == "fine_tuning":
-            result = await asyncio.to_thread(self._adjust_link.send, payload)
+            result = await asyncio.to_thread(self._adjust_link.send, payload, enqueue=enqueue)
             return {
                 "sent": result.get("sent", False),
                 "mode": "rosbridge_persistent",
@@ -849,6 +865,7 @@ class _RosbridgeStatusWatcher:
             "node": "ros_rosbridge",
             "test_data": True,
         }
+        self._can_revision = None
         self._latest_can = {
             "can_state": None,
             "confirmed_by_event": False,
@@ -868,7 +885,17 @@ class _RosbridgeStatusWatcher:
         self._thread.start()
 
     def stop(self) -> None:
-        self._stop.set()
+        with self._lock:
+            self._stop.set()
+            self.connected = False
+            self._invalidate_can()
+        can_status_updates.notify()
+
+    def _invalidate_can(self):
+        # 网络恢复不代表 CAN 已恢复。历史故障可继续警示，但不作为本次连接的事件。
+        if self._latest_can["can_state"] != "failed":
+            self._latest_can = dict.fromkeys(self._latest_can)
+        self._latest_can["confirmed_by_event"] = False
 
     def snapshot(self) -> Dict[str, Any]:
         with self._lock:
@@ -876,6 +903,9 @@ class _RosbridgeStatusWatcher:
 
     def can_status(self, mode: str, revision: int) -> Dict[str, Any]:
         with self._lock:
+            if self._can_revision is not None and self._can_revision != revision:
+                self._invalidate_can()
+            self._can_revision = revision
             connected = self.connected
             can = self._latest_can.copy()
         if mode == "mock":
@@ -898,6 +928,7 @@ class _RosbridgeStatusWatcher:
         with self._lock:
             if self.connected == value or self._stop.is_set():
                 return
+            self._invalidate_can()
             self.connected = value
         can_status_updates.notify()
 
@@ -905,7 +936,7 @@ class _RosbridgeStatusWatcher:
         feedback = normalize_feedback_message(topic, message, self._profile.topics)
         state = feedback["state"]
         with self._lock:
-            if self._stop.is_set():
+            if self._stop.is_set() or not self.connected:
                 return
             self._latest_can.update(
                 can_state="ok" if isinstance(state, str) and state.strip().lower() == "ok" else "failed",
@@ -1011,6 +1042,8 @@ class RosbridgeTransport(RosDispatcher):
         self.drawing_client = client("real" if config["drawing_mode"] == "real" else "mock", config["drawing_ros_url"] or config["ros_url"])
         self.emergency_client = client(self.emergency_mode, config["emergency_ros_url"] or config["ros_url"])
         self._watcher = _RosbridgeStatusWatcher(self.profile, self.client.url)
+        # 切到 mock 时没有 watcher 线程产生连接事件。
+        can_status_updates.notify()
 
     def dispatch(self, action: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         from app.ros.runtime_settings import runtime_settings

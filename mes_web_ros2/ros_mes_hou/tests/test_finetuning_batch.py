@@ -1,13 +1,15 @@
 import asyncio
 import json
+import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from fastapi import HTTPException
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -16,7 +18,7 @@ from app.db import models
 from app.db.database import Base
 from app.ros.finetuning_batch import AxisMotionLimits, BatchManager
 from app.ros.normalizer import normalize_feedback_message
-from app.ros.profile import ROS1_PROFILE
+from app.ros.profile import ROS1_PROFILE, ROS2_PROFILE
 from app.ros.rosbridge import RosbridgeClient
 from app.schemas.finetuning import FineTuningBatchCreate
 
@@ -39,11 +41,12 @@ def arrive(axis, value, seg=0, pos_error=0):
 class FakeClient:
     profile = ROS1_PROFILE
 
-    def __init__(self, *, initial=True, complete=False, arrive_offset=0.0, positions=None):
+    def __init__(self, *, initial=True, complete=False, arrive_offset=0.0, pos_error=0, positions=None):
         self.queue = asyncio.Queue()
         self.sent = []
         self.complete = complete
         self.arrive_offset = arrive_offset
+        self.pos_error = pos_error
         self.positions = {1: 0, 2: 0, 3: 0, **(positions or {})}
         if initial:
             for axis in self.positions:
@@ -59,7 +62,7 @@ class FakeClient:
         self.sent.append(payload)
         axis = payload["message"]["device_id"]
         if self.complete:
-            self.finish(axis, payload["message"]["position"][0], arrive_offset=self.arrive_offset)
+            self.finish(axis, payload["message"]["position"][0], arrive_offset=self.arrive_offset, pos_error=self.pos_error)
         return {"sent": True}
 
     def finish(self, axis, increment, *, run=True, arrive_offset=0.0, pos_error=0):
@@ -582,13 +585,13 @@ class FineTuningBatchTest(unittest.IsolatedAsyncioTestCase):
     async def test_relative_motion_warning_reports_degrees_and_millimeters(self):
         for name, axis, unit, motion in (("rotation", 1, "°", "转动"), ("telescopic", 3, "mm", "移动")):
             with self.subTest(parameter=name):
-                client = FakeClient(positions={axis: 9.05})
+                # 偏差格式测试在模拟发送时同步生成反馈，不依靠主循环轮询赶在超时前注入。
+                client = FakeClient(positions={axis: 9.05}, complete=True, arrive_offset=-0.45, pos_error=45)
                 job, task = await self.start(client, key=f"warning_{name}", adjustments=[
                     {"parameter_name": name, "position": 5},
                 ])
-                await self.wait_sent(client)
-                client.finish(axis, 5, arrive_offset=-0.45, pos_error=45)
                 await task
+                self.assertEqual([axis], [p["message"]["device_id"] for p in client.sent])
 
                 step = self.manager.get(job["id"])["steps"][0]
                 self.assertEqual("completed", step["status"])
@@ -948,6 +951,382 @@ class FineTuningBatchTest(unittest.IsolatedAsyncioTestCase):
             self.manager._check("missing-batch-id", 0)
         self.assertIn("执行批次记录不存在", str(error.exception))
         self.manager._save("missing-batch-id", "blocked", "test", [], unlock=True)
+
+
+class BatchSafetyTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.enterContext(patch.dict("os.environ", {"ROS_VERSION": "2"}))
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        engine = create_engine(f"sqlite:///{folder}/batch.db", connect_args={"check_same_thread": False})
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        self.sessions = sessionmaker(bind=engine)
+        with self.sessions() as db:
+            db.add(models.User(User_id=1, User_name="test", Password="x", Creator_id=1))
+            db.add(models.Type(Type_id=1, Type_name="type", Creator_id=1))
+            db.add(models.Module(Module_row_id=100, Module_id=0, Type_id=1, Module_address="17", Creator_id=1))
+            db.add(models.Unit(Unit_id=200, Module_id=0, Arm_id=21, Creator_id=1))
+            db.commit()
+        self.manager = BatchManager(self.sessions, state_timeout=1, motion_timeout=1)
+
+    async def asyncTearDown(self):
+        tasks = list(self.manager.tasks.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def start(self, client, key="request_001"):
+        client.profile = ROS2_PROFILE
+        request = FineTuningBatchCreate(request_id=key, module_id=0, unit_id=21, adjustments=[
+            {"parameter_name": "rotation", "position": 2}, {"parameter_name": "swing", "position": 1},
+        ])
+        job = await self.manager.start(request, client, 1)
+        return job, self.manager.tasks[job["id"]]
+
+    async def pause_after_record(self, client, number, action, key):
+        """只暂停目标轴的记账提交。主循环在恢复执行前已完成停止或删除。"""
+        reached, resume = asyncio.Event(), threading.Event()
+        loop = asyncio.get_running_loop()
+        inserts = 0
+
+        def before_flush(db, *_):
+            if any(isinstance(row, models.FineTuning) for row in db.new):
+                db.info["inserted_step"] = True
+
+        def after_commit(db):
+            nonlocal inserts
+            if db.info.pop("inserted_step", False):
+                inserts += 1
+                if inserts == number:
+                    loop.call_soon_threadsafe(reached.set)
+                    if not resume.wait(5):
+                        raise TimeoutError("记账测试没有释放")
+
+        event.listen(self.sessions, "before_flush", before_flush)
+        event.listen(self.sessions, "after_commit", after_commit)
+        try:
+            job, task = await self.start(client, key=key)
+            try:
+                await asyncio.wait_for(reached.wait(), 2)
+                await action(job["id"])
+            finally:
+                resume.set()
+            await asyncio.wait_for(task, 2)
+            self.assertEqual(list(range(1, number)), [p["message"]["device_id"] for p in client.sent])
+            return job["id"]
+        finally:
+            event.remove(self.sessions, "before_flush", before_flush)
+            event.remove(self.sessions, "after_commit", after_commit)
+
+    async def test_stop_or_delete_after_accounting_never_publishes_first_or_later_axis(self):
+        for number in (1, 2):
+            for operation in ("interrupt", "hold", "emergency", "delete"):
+                with self.subTest(axis=number, operation=operation):
+                    client = FakeClient(complete=True)
+                    client.finetuning_preflight_enabled = operation != "interrupt"
+
+                    async def stop(batch_id):
+                        if operation == "interrupt":
+                            await asyncio.to_thread(self.manager.interrupt, batch_id)
+                        elif operation == "hold":
+                            await asyncio.to_thread(self.manager.hold_target, 0, device_id=number)
+                        elif operation == "emergency":
+                            await asyncio.to_thread(self.manager.set_safety, "stop_requested")
+                            await asyncio.to_thread(self.manager.set_safety, "clear")
+                        else:
+                            with self.sessions() as db:
+                                db.delete(db.get(models.FineTuningBatch, batch_id))
+                                db.commit()
+
+                    batch_id = await self.pause_after_record(client, number, stop, f"stop_{operation}_{number}")
+                    if operation == "delete":
+                        with self.assertRaises(HTTPException):
+                            self.manager.get(batch_id)
+                    else:
+                        result = self.manager.get(batch_id)
+                        self.assertEqual("uncertain", result["status"])
+                        self.assertTrue(result["target_locked"])
+                        self.assertEqual("unknown", result["steps"][number - 1]["outcome"])
+                        if number == 2:
+                            self.assertEqual("moved", result["steps"][0]["outcome"])
+                        self.manager.acknowledge(batch_id)
+
+    async def test_final_check_rejects_changed_generation_stale_or_new_busy_feedback(self):
+        for reason in ("generation", "stale", "busy", "invalid_position"):
+            with self.subTest(reason=reason):
+                client = FakeClient(complete=True)
+                self.manager.freshness = 3
+                delivered = asyncio.Event()
+                stream = client.stream_feedback
+
+                async def feedback(*, ready=None):
+                    async for frame in stream(ready=ready):
+                        yield frame
+                        if frame.get("axis_state") == 1 or frame.get("position_valid") is False:
+                            delivered.set()
+
+                client.stream_feedback = feedback
+
+                async def change(_):
+                    if reason == "generation":
+                        self.manager.set_safety("clear")
+                    elif reason == "stale":
+                        self.manager.freshness = 0
+                    else:
+                        frame = status(2, 1, 259) if reason == "busy" else dict(position(2), position_valid=False)
+                        client.queue.put_nowait(frame)
+                        await asyncio.wait_for(delivered.wait(), 1)
+
+                batch_id = await self.pause_after_record(client, 1, change, f"changed_{reason}")
+                self.assertEqual("blocked", self.manager.get(batch_id)["status"])
+
+    async def test_stop_committed_between_final_read_and_enqueue_invalidates_read(self):
+        loop = asyncio.get_running_loop()
+        read, release = asyncio.Event(), threading.Event()
+        original = self.manager._check
+        client = FakeClient(complete=True)
+
+        def delayed_check(*args):
+            original(*args)
+            with self.sessions() as db:
+                recorded = db.query(models.FineTuning).count()
+            if recorded:
+                loop.call_soon_threadsafe(read.set)
+                if not release.wait(3):
+                    raise TimeoutError("读取测试没有释放")
+
+        with patch.object(self.manager, "_check", delayed_check):
+            job, task = await self.start(client)
+            try:
+                await asyncio.wait_for(read.wait(), 2)
+                await asyncio.to_thread(self.manager.interrupt, job["id"])
+            finally:
+                release.set()
+            await asyncio.wait_for(task, 2)
+        self.assertFalse(client.sent)
+
+    async def test_transport_ready_wait_rechecks_stop_and_network_wait_does_not_block_stop(self):
+        # 使用真实的 publish -> to_thread -> send -> _send_and_confirm，
+        # 在独立线程上运行发送循环，替换连接管理器和 WebSocket，不联机。
+        for stop_before_ready in (True, False):
+            with self.subTest(stop_before_ready=stop_before_ready):
+                client = RosbridgeClient(ROS2_PROFILE, url="ws://test.invalid")
+                client.stream_feedback = FakeClient().stream_feedback
+                link = client._adjust_link
+                batch_loop = asyncio.get_running_loop()
+                waiting, ready, writing, finish, done = (asyncio.Event() for _ in range(5))
+                frames = []
+
+                async def wait_ready():
+                    batch_loop.call_soon_threadsafe(waiting.set)
+                    await ready.wait()
+
+                async def write(raw):
+                    frames.append(json.loads(raw))
+                    batch_loop.call_soon_threadsafe(writing.set)
+                    await finish.wait()
+                    link._on_message(json.dumps({"op": "publish", "topic": link._ack_topic,
+                                                 "msg": {"request_id": frames[-1]["msg"]["request_id"]}}))
+
+                async def run_link():
+                    link._loop = asyncio.get_running_loop()
+                    link._ready = SimpleNamespace(wait=wait_ready, is_set=ready.is_set)
+                    link._ws = SimpleNamespace(send=write)
+                    link._loop_up.set()
+                    await done.wait()
+
+                with patch.object(link, "start"):
+                    worker = asyncio.create_task(asyncio.to_thread(asyncio.run, run_link()))
+                    try:
+                        job, task = await self.start(client, key=f"ready_{stop_before_ready}")
+                        await asyncio.wait_for(waiting.wait(), 2)
+                        if not stop_before_ready:
+                            link._loop.call_soon_threadsafe(ready.set)
+                            await asyncio.wait_for(writing.wait(), 2)
+                        stopped = await asyncio.wait_for(asyncio.to_thread(self.manager.interrupt, job["id"]), 1)
+                        self.assertEqual("uncertain", stopped["status"])
+                        link._loop.call_soon_threadsafe(ready.set)
+                        link._loop.call_soon_threadsafe(finish.set)
+                        await asyncio.wait_for(task, 2)
+                    finally:
+                        link._loop.call_soon_threadsafe(done.set)
+                        await asyncio.wait_for(worker, 2)
+                self.assertEqual(0 if stop_before_ready else 1, len(frames))
+                self.manager.acknowledge(job["id"])
+
+    async def test_terminal_commit_contains_outcome_and_lock_for_completed_and_uncertain(self):
+        terminal_writes = []
+
+        def observe(db):
+            for row in list(db.dirty):
+                if isinstance(row, models.FineTuningBatch) and row.Status in ("completed", "uncertain"):
+                    step = json.loads(row.Progress_json)[0]
+                    record = db.get(models.FineTuning, step["record_id"])
+                    terminal_writes.append((row.Status, row.Target_key is not None, step.get("outcome"), record.Outcome))
+
+        event.listen(self.sessions, "before_commit", observe)
+        try:
+            for complete in (True, False):
+                client = FakeClient(complete=complete)
+                if not complete:
+                    async def refused(*_):
+                        return {"sent": False}
+                    client.publish = refused
+                job, task = await self.start(client, key=f"terminal_{complete}")
+                await asyncio.wait_for(task, 3)
+                result = self.manager.get(job["id"])
+                self.assertEqual(complete, not result["target_locked"])
+        finally:
+            event.remove(self.sessions, "before_commit", observe)
+        self.assertEqual([("completed", False, "moved", "moved"),
+                          ("uncertain", True, "unknown", "unknown")], terminal_writes)
+
+    async def test_manual_no_motion_survives_late_network_completion_and_automatic_write(self):
+        entered, resume = asyncio.Event(), asyncio.Event()
+        client = FakeClient()
+
+        async def delayed(*_):
+            entered.set()
+            await resume.wait()
+            return {"sent": True}
+
+        client.publish = delayed
+        job, task = await self.start(client)
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            stopped = await asyncio.to_thread(self.manager.interrupt, job["id"])
+            self.assertEqual("unknown", stopped["steps"][0]["outcome"])
+            self.assertEqual("uncertain", stopped["steps"][0]["status"])
+            self.assertIn("record_id", stopped["steps"][0])
+            self.assertEqual("waiting_start", stopped["steps"][0]["phase"])
+            marked = self.manager.set_outcome(job["id"], "rotation", True, 1)
+            self.assertEqual("no_motion", marked["steps"][0]["outcome"])
+        finally:
+            resume.set()
+        await asyncio.wait_for(task, 2)
+        self.assertEqual("no_motion", self.manager.get(job["id"])["steps"][0]["outcome"])
+        with self.sessions() as db:
+            record = db.query(models.FineTuning).one()
+            self.assertEqual(f"batch={job['id']}; mode=real", record.Notes)
+            self.assertEqual(("no_motion", 1), (record.Outcome, record.Outcome_by))
+            self.assertIsNotNone(record.Outcome_at)
+
+    async def test_terminal_write_failure_rolls_back_unlock_and_reports_locked_target(self):
+        attempts = []
+
+        def fail(db):
+            for row in list(db.dirty):
+                if isinstance(row, models.FineTuningBatch) and row.Status in ("completed", "uncertain"):
+                    attempts.append(row.Status)
+                    raise RuntimeError("simulated transaction failure")
+
+        event.listen(self.sessions, "before_commit", fail)
+        try:
+            with self.assertLogs("app.ros.finetuning_batch", "ERROR") as logs:
+                job, task = await self.start(FakeClient(complete=True))
+                await asyncio.wait_for(task, 3)
+        finally:
+            event.remove(self.sessions, "before_commit", fail)
+        self.assertEqual(["completed", "uncertain"], attempts)
+        self.assertTrue(any("保留目标锁" in message for message in logs.output))
+        result = self.manager.get(job["id"])
+        self.assertEqual("executing", result["status"])
+        self.assertTrue(result["target_locked"])
+        with self.sessions() as db:
+            self.assertTrue(all(record.Outcome == "unknown" for record in db.query(models.FineTuning)))
+
+    async def test_initial_read_failures_are_logged_and_closed_without_sending(self):
+        for method in ("get", "safety"):
+            with self.subTest(method=method):
+                client = FakeClient(complete=True)
+                with patch.object(self.manager, method, side_effect=RuntimeError("read failed")), self.assertLogs(
+                    "app.ros.finetuning_batch", "ERROR"
+                ) as logs:
+                    job, task = await self.start(client, key=f"startup_{method}")
+                    await task
+                result = self.manager.get(job["id"])
+                self.assertEqual("blocked", result["status"])
+                self.assertFalse(result["target_locked"])
+                self.assertEqual(2, len(result["steps"]))
+                self.assertFalse(client.sent)
+                self.assertTrue(logs.records[0].exc_info)
+
+    async def test_failed_startup_and_failed_recovery_keep_lock_and_log_both(self):
+        with patch.object(self.manager, "safety", side_effect=RuntimeError("read failed")), patch.object(
+            self.manager, "_save", side_effect=RuntimeError("write failed")
+        ), self.assertLogs("app.ros.finetuning_batch", "ERROR") as logs:
+            job, task = await self.start(FakeClient())
+            await task
+        self.assertEqual(2, len(logs.records))
+        self.assertIn("保留目标锁", logs.output[-1])
+        self.assertTrue(self.manager.get(job["id"])["target_locked"])
+
+    async def test_live_progress_includes_only_current_step_and_logs_phase_changes(self):
+        loop = asyncio.get_running_loop()
+        waiting, moving = asyncio.Event(), asyncio.Event()
+        original = self.manager._save
+
+        def observe(*args, **kwargs):
+            original(*args, **kwargs)
+            step = args[3][0]
+            if step.get("phase") in ("waiting_start", "moving"):
+                loop.call_soon_threadsafe((waiting if step["phase"] == "waiting_start" else moving).set)
+
+        client = FakeClient()
+        with patch.object(self.manager, "_save", observe), self.assertLogs("app.ros.finetuning_batch", "INFO") as logs:
+            job, task = await self.start(client)
+            await asyncio.wait_for(waiting.wait(), 2)
+            steps = self.manager.get(job["id"])["steps"]
+            self.assertEqual("waiting_start", steps[0]["phase"])
+            self.assertEqual(0, steps[0]["last_position"])
+            self.assertIsNotNone(datetime.fromisoformat(steps[0]["started_at"]).tzinfo)
+            self.assertNotIn("phase", steps[1])
+            client.queue.put_nowait(position(1, 0.5))
+            await asyncio.wait_for(moving.wait(), 2)
+            current = self.manager.get(job["id"])["steps"][0]
+            self.assertEqual("moving", current["phase"])
+            self.assertEqual(0.5, current["last_position"])
+            self.assertEqual(steps[0]["started_at"], current["started_at"])
+            self.manager.interrupt(job["id"])
+            await task
+        for message in ("等待运行或位移反馈", "已检测到运动"):
+            self.assertTrue(any(message in line for line in logs.output))
+
+    def test_invalid_env_only_resets_bad_values_and_explicit_limits_still_raise(self):
+        env = {"ROS_FINETUNING_ROTATION_START_TIMEOUT_S": "bad-input",
+               "ROS_FINETUNING_ROTATION_STALL_TIMEOUT_S": "inf",
+               "ROS_FINETUNING_ROTATION_MAX_TIMEOUT_S": "0",
+               "ROS_FINETUNING_ROTATION_PROGRESS_THRESHOLD": "-1",
+               "ROS_FINETUNING_SWING_START_TIMEOUT_S": "3",
+               "ROS_FINETUNING_SWING_STALL_TIMEOUT_S": "nan"}
+        with patch.dict("os.environ", env), self.assertLogs("app.ros.finetuning_batch", "WARNING") as logs:
+            manager = BatchManager(self.sessions)
+        self.assertEqual(5, len(logs.records))
+        self.assertNotIn("bad-input", str(logs.output))
+        self.assertEqual(AxisMotionLimits(6, 8, 30), manager.axis_limits["rotation"])
+        self.assertEqual(AxisMotionLimits(3, 8, 30), manager.axis_limits["swing"])
+        for value in (0, -1, float("nan"), float("inf"), True, "invalid"):
+            with self.assertRaises(ValueError):
+                AxisMotionLimits(value, 1, 1)
+
+
+    async def test_unexpected_publish_exception_logs_stack_without_configuration(self):
+        client = FakeClient()
+        sensitive = "private-config-marker"
+
+        async def fail(*_):
+            raise RuntimeError(sensitive)
+
+        client.publish = fail
+        with self.assertLogs("app.ros.finetuning_batch", "ERROR") as logs:
+            job, task = await self.start(client)
+            await task
+        result = self.manager.get(job["id"])
+        self.assertTrue(logs.records[0].exc_info)
+        self.assertNotIn(sensitive, str(logs.output))
+        self.assertNotIn(sensitive, result["message"])
+        self.assertEqual("uncertain", result["status"])
+        self.assertTrue(result["target_locked"])
 
 
 if __name__ == '__main__':

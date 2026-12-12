@@ -4,7 +4,8 @@ import logging
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, WebSocketException
+from fastapi.security.utils import get_authorization_scheme_param
 from app.api.deps import get_current_user
 from app.crud import finetuning as finetuning_crud
 from app.db import models
@@ -36,9 +37,10 @@ def update_debug_settings(record: SettingsChange, current_user: models.User = De
     before = runtime_settings.snapshot()
     result = runtime_settings.update(record)
     get_ros_dispatcher().start_native_node()
+    # 新 dispatcher 已就位，唤醒旧订阅者（即使没有新 CAN 帧）。
+    can_status_updates.notify()
     # 连接配置切换是"日志里为什么突然变成 mock/real"的唯一解释，必须留痕
-    changed = {key: (before.get(key), result.get(key))
-               for key in result if key != "revision" and before.get(key) != result.get(key)}
+    changed = [key for key in result if key != "revision" and before.get(key) != result.get(key)]
     logger.info("🔧 连接设置已更新 | 操作员=%s | revision %s→%s | 变更 %s",
                 current_user.User_name, before.get("revision"), result.get("revision"), changed or "无字段变化")
     return {"code": 200, "message": "连接设置已应用，未自动下发任务", "data": result}
@@ -378,7 +380,25 @@ async def _wait_for_can_status_disconnect(websocket: WebSocket):
         continue
 
 
-@router.websocket("/can_status/ws")
+def _authorize_can_status(websocket: WebSocket, db: Session = Depends(get_db)):
+    # OAuth2PasswordBearer 只接收 HTTP Request。这里仅适配凭据来源，
+    # JWT、软删除和锁定校验与 GET 共用，握手后不长期占用数据库连接。
+    token = websocket.query_params.get("token")
+    websocket.scope["query_string"] = b""  # 在 accept / close 访问日志前移除查询串
+    authorization = websocket.headers.get("authorization")
+    if authorization is not None:
+        scheme, value = get_authorization_scheme_param(authorization)
+        token = value if scheme.lower() == "bearer" else None
+    if not token:
+        raise WebSocketException(code=1008)
+    try:
+        with db:
+            get_current_user(token, db)
+    except HTTPException:
+        raise WebSocketException(code=1008) from None
+
+
+@router.websocket("/can_status/ws", dependencies=[Depends(_authorize_can_status)])
 async def can_status_ws(websocket: WebSocket):
     await websocket.accept()
     with can_status_updates.subscribe() as changed:

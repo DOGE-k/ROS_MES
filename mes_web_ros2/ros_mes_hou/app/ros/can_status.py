@@ -25,9 +25,16 @@ class CanStatusUpdates:
     def notify(self):
         with self._lock:
             listeners = tuple(self._listeners)
+        try:
+            current = asyncio.get_running_loop()
+        except RuntimeError:
+            current = None
         for loop, event in listeners:
             try:
-                loop.call_soon_threadsafe(event.set)
+                if loop is current:
+                    event.set()
+                else:
+                    loop.call_soon_threadsafe(event.set)
             except RuntimeError:
                 pass
 
