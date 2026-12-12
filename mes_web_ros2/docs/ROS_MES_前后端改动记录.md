@@ -13,6 +13,15 @@
 
 ---
 
+## 2026-12-12（ROS2 PR #45 / #47 联合审核加固，已完成）
+
+- **Track A（PR #47 数据库与日志加固）**：收紧 `app/db/database.py` 的 `NullPool` 与 WAL/synchronous/busy_timeout PRAGMA 判定为仅文件型 SQLite（排除内存及共享内存 URI）；`app/core/request_log.py` 增加 `sanitize_query()` 对敏感 query 参数（`token`/`password`/`session_id` 等）脱敏与超长截断；`tools/check_schema_drift.py` 改为只读 URI 检查不修改库文件；补充 `tests/test_pr47_hardening.py`，明确 `sqlite_create_v2.py` 与 `sqlite_create_ros2.py` 共存边界。
+- **Track B（PR #45 控制安全、CAN 状态与回归修复）**：`control.py` 为 `/can_status/ws` 补齐登录态鉴权（复用 `get_current_user`、支持 `Authorization` 与 `token` query）并在握手/访问日志前清空 ASGI `query_string` 防令牌泄漏；`can_status.py`、`rosbridge.py`、`finetuning_batch.py` 加固控制联锁/看门狗/拒绝回执翻译与异步落库边界并修复相关回归测试。
+- **Track C（PR #45 会话管理、多模块绑定与作业图纸契约修复）**：`control_session.py` 修复 `_mark_conflicts` 同 SEG 作用域判定（不同模块复用 `Arm_id=21~25` 互不误作废，仅显式 `seg=None` 才按全局 `arm_ids` 交集匹配）；非空 `Bindings_json` 损坏/空数组显式拒绝（仅 `None` 兼容旧行回退主绑定，`snapshot()` 安全返回 `bindings: []` 不崩溃）；统一 `bindings[]` 8 字段契约并修复 `append()` 在模块表缺行时的 `device_id` 兜底；`module.py` 按物理臂（1~5）归一化去重与 ROS2 规范化（`21~25`）防同请求别名重复握手；`coordination.py` 规范 `_drawing_targets` 双路径校验（单模块必填 `unit_row_id`，会话模式显式 `unit_row_id=None`）并同步更新《ROS_MES_前后端接口字段文档》。
+- **三路联合验证**：在 `fix/ros2-pr45-pr47-integrated` 合并全部改动后，后端 `unittest`、`pytest`、`sqlite_create_v2.py` 临时库建库及 `check_schema_drift.py` 只读零漂移检查全量通过（仅软件/模拟验证，未做真机确认）。
+
+---
+
 ## 2026-12-09（微调运动期间数据库访问异步化，已完成）
 
 - 任务二第 6 小项：ROS2 `finetuning_batch.py` 将运动期间的批次读取/检查/状态写回、每轴微调记录写入与结果回填移到工作线程，急停或中止代次变化立即检查，常规检查间隔为 0.25 秒。
