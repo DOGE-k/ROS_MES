@@ -1,0 +1,60 @@
+name: docs-check
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  docs-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 核对整个 PR（试行，只提醒文档问题）
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: python
+        run: |
+          import html
+          import os
+          import re
+          import subprocess
+          import sys
+
+          # Never interpolate paths, messages or checker output into runner commands.
+          base, head = os.environ["BASE_SHA"], os.environ["HEAD_SHA"]
+          if not all(re.fullmatch("[0-9a-f]{40}", sha) for sha in (base, head)):
+              sys.exit("未完成检查，事件缺少有效的目标或来源提交")
+          result = subprocess.run(
+              [sys.executable, "-I", "-B", "tools/check_docs.py", "--base", base, "--head", head],
+              env={k: os.environ[k] for k in ("PATH", "HOME", "SystemRoot", "TEMP") if k in os.environ},
+              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300,
+          )
+          output = result.stdout.decode("utf-8", "replace").strip()
+          last = output.splitlines()[-1] if output else ""
+          expected = {0: "通过", 1: "发现错误"}.get(result.returncode)
+          complete = expected and last.startswith(expected + " | ")
+          title = expected if complete else "未完成检查"
+          # One HTML block, including when the input contains blank lines, tags
+          # or Markdown. Only constant messages reach the Actions command channel.
+          report = html.escape(output[:60000]).replace("\r", "").replace("\n", "&#10;")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              print(f"## 文档检查 · {title}\n\n<pre>{report}</pre>", file=summary)
+              if len(output) > 60000:
+                  print("\n明细过长，请用相同的 base/head 在本地复查。", file=summary)
+          if not complete:
+              sys.exit("未完成检查，请核对历史和脚本运行情况")
+          if result.returncode == 1:
+              print("::warning::发现文档错误，请查看任务摘要。试行期间不阻止合并。")
+          else:
+              print("文档检查通过，请在任务摘要核对提醒。")
