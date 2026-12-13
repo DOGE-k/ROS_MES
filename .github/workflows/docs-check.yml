@@ -13,9 +13,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
+      # The default PR merge ref brings in both histories. Never run its Python files.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -23,38 +23,78 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        shell: python
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_BRANCH: ${{ github.event.pull_request.head.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        shell: python3 -I -B {0}
         run: |
           import html
           import os
+          from pathlib import Path
           import re
           import subprocess
           import sys
+          import tempfile
 
-          # Never interpolate paths, messages or checker output into runner commands.
           base, head = os.environ["BASE_SHA"], os.environ["HEAD_SHA"]
-          if not all(re.fullmatch("[0-9a-f]{40}", sha) for sha in (base, head)):
-              sys.exit("未完成检查，事件缺少有效的目标或来源提交")
-          result = subprocess.run(
-              [sys.executable, "-I", "-B", "tools/check_docs.py", "--base", base, "--head", head],
-              env={k: os.environ[k] for k in ("PATH", "HOME", "SystemRoot", "TEMP") if k in os.environ},
-              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300,
-          )
-          output = result.stdout.decode("utf-8", "replace").strip()
-          last = output.splitlines()[-1] if output else ""
-          expected = {0: "通过", 1: "发现错误"}.get(result.returncode)
-          complete = expected and last.startswith(expected + " | ")
-          title = expected if complete else "未完成检查"
-          # One HTML block, including when the input contains blank lines, tags
-          # or Markdown. Only constant messages reach the Actions command channel.
+          child = {k: os.environ[k] for k in ("PATH", "HOME", "SystemRoot", "TEMP") if k in os.environ}
+          child.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="", GIT_NO_REPLACE_OBJECTS="1")
+
+          def git(*args):
+              return subprocess.run(["git", *args], check=True, capture_output=True,
+                                    env=child, timeout=60).stdout
+
+          def checker():
+              for sha in (base, head):
+                  if not re.fullmatch("[0-9a-f]{40}", sha) or git("cat-file", "-t", sha) != b"commit\n":
+                      raise ValueError("事件提交无效")
+              git("merge-base", base, head)
+              path = "tools/check_docs.py"
+              source = base
+              entry = git("ls-tree", "-z", source, "--", path)
+              # Only an explicitly absent path at this exact pre-deployment base
+              # permits the pinned bootstrap. No checkout or head code is imported.
+              if not entry:
+                  if not (base == "0948dbda2baa29dee44576dfe7067d1ab8d13751"
+                          and os.environ["GITHUB_REPOSITORY"] == os.environ["HEAD_REPO"] == "DOGE-k/ROS_MES"
+                          and os.environ["PR_NUMBER"] == "53"
+                          and os.environ["HEAD_BRANCH"] == "docs/ai-maintenance-v1-1"):
+                      raise ValueError("目标分支没有可信检查器")
+                  source = "425a8d4d3a0bdeeafc06313ae8a7ba4b4bf760f5"
+                  git("merge-base", "--is-ancestor", source, head)
+                  entry = git("ls-tree", "-z", source, "--", path)
+              match = re.fullmatch(rb"100(?:644|755) blob ([0-9a-f]{40})\ttools/check_docs\.py\0", entry)
+              if not match:
+                  raise ValueError("可信检查器必须是普通文件")
+              return source, git("cat-file", "blob", match[1].decode("ascii"))
+
+          title, source, output, counts = "未完成检查", "未取得", "", None
+          try:
+              source, code = checker()
+              with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
+                  script = Path(directory) / "check_docs.py"
+                  script.write_bytes(code)
+                  result = subprocess.run(
+                      [sys.executable, "-I", "-B", str(script), "--base", base, "--head", head],
+                      env=child, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300,
+                  )
+              output = result.stdout.decode("utf-8", "replace").strip()
+              last = output.splitlines()[-1] if output else ""
+              match = re.fullmatch(r"(通过|发现错误) \| 变更路径 ([0-9]+) \| 错误 ([0-9]+) \| 提醒 ([0-9]+)", last)
+              if (match and (result.returncode, match[1], int(match[3]) > 0)
+                      in ((0, "通过", False), (1, "发现错误", True))):
+                  title, counts = match[1], last
+          except (OSError, ValueError, subprocess.SubprocessError) as exc:
+              output = f"{type(exc).__name__}，请核对事件提交、完整历史、可信检查器和运行环境。"
+
+          # Only the validated SHA and numeric summary reach the command channel.
           report = html.escape(output[:60000]).replace("\r", "").replace("\n", "&#10;")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-              print(f"## 文档检查 · {title}\n\n<pre>{report}</pre>", file=summary)
+              print(f"## 文档检查 · {title}\n\n检查器来源 {source}\n\n<pre>{report}</pre>", file=summary)
               if len(output) > 60000:
                   print("\n明细过长，请用相同的 base/head 在本地复查。", file=summary)
-          if not complete:
+          if not counts:
               sys.exit("未完成检查，请核对历史和脚本运行情况")
+          print(f"检查器来源 {source} · {counts}")
           if result.returncode == 1:
               print("::warning::发现文档错误，请查看任务摘要。试行期间不阻止合并。")
-          else:
-              print("文档检查通过，请在任务摘要核对提醒。")

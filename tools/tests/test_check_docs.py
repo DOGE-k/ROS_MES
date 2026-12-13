@@ -404,36 +404,105 @@ class Repository(unittest.TestCase):
         self.put(PORT, table("| 旧 | 错 |\n| 🔄 | 1 | 已完成一部分 | 123abcd | 验收 |"))
         self.assertIn("目录.md:1", self.check())
 
-    def test_workflow_distinguishes_content_failure_and_crash(self):
-        # Execute the real, self-contained Python step without Actions or a YAML dependency.
+    def install_checker(self):
+        shutil.copyfile(CHECK, self.put("tools/check_docs.py"))
+        return self.save("trusted checker")
+
+    def workflow(self, base, head, *, pins=None, **event):
+        # Execute the actual inline runner. Only substitute the two immutable
+        # bootstrap IDs with equivalent commits from this isolated repository.
         step = textwrap.dedent(WORKFLOW.read_text(encoding="utf-8").split("run: |\n", 1)[1])
-        script = self.put("tools/check_docs.py")
-        shutil.copyfile(CHECK, script)
+        if pins:
+            step = step.replace("0948dbda2baa29dee44576dfe7067d1ab8d13751", pins[0])
+            step = step.replace("425a8d4d3a0bdeeafc06313ae8a7ba4b4bf760f5", pins[1])
+        with tempfile.TemporaryDirectory() as runner:
+            summary = Path(runner) / "summary"
+            env = dict(self.env, BASE_SHA=base, HEAD_SHA=head, GITHUB_STEP_SUMMARY=str(summary),
+                       RUNNER_TEMP=runner, GITHUB_REPOSITORY="DOGE-k/ROS_MES", PR_NUMBER="53",
+                       HEAD_REPO="DOGE-k/ROS_MES", HEAD_BRANCH="docs/ai-maintenance-v1-1")
+            env.update(event)
+            result = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", "-c", step],
+                                    env=env, cwd=self.root, capture_output=True)
+            self.assertTrue(summary.exists(), result.stderr)
+            return result, summary.read_text(encoding="utf-8")
+
+    def test_old_branch_without_checker_uses_target(self):
+        base = self.install_checker()
+        self.git("switch", "-qc", "old", self.base)
+        self.put("旧分支.md", "[坏](缺.md)")
+        head = self.save()
+        self.assertFalse((self.root / "tools/check_docs.py").exists())
+        result, report = self.workflow(base, head, HEAD_REPO="other/fork")
+        self.assertEqual(result.returncode, 0, report)
+        self.assertIn(f"检查器来源 {base}", report)
+        self.assertIn("旧分支.md:1", report)
+        self.assertIn("错误 1", report)
+
+    def test_changed_head_checker_cannot_override_base_or_inject(self):
+        base = self.install_checker()
+        self.put("tools/check_docs.py", "raise SystemExit('head script executed')")
+        self.put("html.py", "raise SystemExit('checkout module imported')")
         self.put("报告.md", "[恶意](abc</pre><script>)\n[缺](缺.md)\n[命令](::warning::bad)")
         head = self.save()
-        summary = self.root / "summary"
-        env = dict(self.env, BASE_SHA=self.base, HEAD_SHA=head, GITHUB_STEP_SUMMARY=str(summary))
-
-        def run():
-            return subprocess.run([sys.executable, "-I", "-B", "-c", step], env=env, cwd=self.root,
-                                  capture_output=True)
-
-        result = run()
-        self.assertEqual(result.returncode, 0, result.stderr)
+        result, report = self.workflow(base, head)
+        self.assertEqual(result.returncode, 0, report)
+        self.assertIn(f"检查器来源 {base}", report)
+        self.assertIn(b"::warning::", result.stdout)
         self.assertNotIn(b"::warning::bad", result.stdout)
-        report = summary.read_text(encoding="utf-8")
         self.assertIn("发现错误", report)
         self.assertIn("&lt;script&gt;", report)
         self.assertNotIn("<script>", report)
         self.assertEqual(report.count("</pre>"), 1)
-        env["HEAD_SHA"] = self.base
-        self.assertEqual(run().returncode, 0)
-        self.assertIn("文档检查 · 通过", summary.read_text(encoding="utf-8"))
-        env["BASE_SHA"] = "f" * 40
-        self.assertNotEqual(run().returncode, 0)
-        self.put("tools/check_docs.py", "raise ValueError('crash')")
-        self.assertNotEqual(run().returncode, 0)
-        self.assertIn("未完成检查", summary.read_text(encoding="utf-8"))
+        result, report = self.workflow(base, base)
+        self.assertEqual(result.returncode, 0, report)
+        self.assertIn("文档检查 · 通过", report)
+
+    def test_bootstrap_is_pinned_and_restricted(self):
+        initial = self.install_checker()
+        self.put("tools/check_docs.py", "raise SystemExit('must not run head')")
+        self.put("遗漏.md", "[缺](缺.md)")
+        head = self.save()
+        pins = self.base, initial
+        result, report = self.workflow(self.base, head, pins=pins)
+        self.assertEqual(result.returncode, 0, report)
+        self.assertIn(f"检查器来源 {initial}", report)
+        self.assertIn("遗漏.md:1", report)
+        for override in ({"HEAD_REPO": "other/fork"}, {"PR_NUMBER": "54"},
+                         {"HEAD_BRANCH": "unrelated"}, {"GITHUB_REPOSITORY": "other/repo"},
+                         {"pins": (head, initial)}, {"pins": (self.base, "e" * 40)}):
+            with self.subTest(override=override):
+                result, report = self.workflow(self.base, head, **({"pins": pins} | override))
+                self.assertNotEqual(result.returncode, 0, report)
+                self.assertIn("未完成检查", report)
+                self.assertNotIn("must not run head", report)
+
+    def test_bad_history_or_failed_trusted_checker_never_falls_back(self):
+        self.put("tools/check_docs.py", "raise ValueError('fixture crash')")
+        base = self.save()
+        head = self.install_checker()
+        for target, source in ((base, head), ("f" * 40, head), (base, "e" * 40), ("--help", head)):
+            with self.subTest(target=target, source=source):
+                result, report = self.workflow(target, source, pins=(base, head))
+                self.assertNotEqual(result.returncode, 0, report)
+                self.assertIn("未完成检查", report)
+                if (target, source) == (base, head):
+                    self.assertIn("fixture crash", report)
+                    self.assertIn(f"检查器来源 {base}", report)
+
+    def test_nonregular_target_path_cannot_trigger_bootstrap(self):
+        # A Git symlink is a blob too. Its bytes must never run as Python.
+        regular = self.install_checker()
+        oid = self.git("rev-parse", regular + ":tools/check_docs.py")
+        self.git("update-index", "--cacheinfo", "120000", oid, "tools/check_docs.py")
+        self.git("commit", "-qm", "symlink")
+        base = self.git("rev-parse", "HEAD")
+        # Git for Windows can retain the link mode when core.symlinks is false.
+        self.git("update-index", "--cacheinfo", "100644", oid, "tools/check_docs.py")
+        self.git("commit", "-qm", "restore")
+        head = self.git("rev-parse", "HEAD")
+        result, report = self.workflow(base, head, pins=(base, regular))
+        self.assertNotEqual(result.returncode, 0, report)
+        self.assertIn("未完成检查", report)
 
 
 if __name__ == "__main__":
