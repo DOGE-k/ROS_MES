@@ -41,15 +41,18 @@ class ArmSequenceController(Node):
         super().__init__("arm_sequence_controller")
         load_env_config()
 
+        # V2 空指令判定阈值：position 增量绝对值小于该值视为无需轴动（单位 °/mm）
         self.EMPTY_CMD_EPS = 1e-6
 
-        self.ARRIVE_TIMEOUT_S = 120.0
+        # ---------- V2 到位事件门控（时序阶段改为等真实到位）----------
+        self.ARRIVE_TIMEOUT_S = 120.0              # 单阶段等待到位的兜底超时（2min），超时仅告警放行
         self.arrive_cond = threading.Condition()
-        self.arrived = set()
-
+        self.arrived = set()                       # {(module_id, axis)} 已到位轴
+        # 在线轴集合：由模块状态应答的电机存在掩码推导；为空时回退为等待该阶段全部轴
         self.online_lock = threading.Lock()
         self.online_axes = set()
-
+        # 业务模块号(网格号) → CAN SEG 映射：到位事件的 module_id 是 SEG，而图纸链路的
+        # 模块号是业务网格号（如 17/18），必须换算后才能匹配到位事件，否则每阶段都白等超时。
         self.seg_lock = threading.Lock()
         self.mid_to_seg = {}
 
@@ -59,32 +62,51 @@ class ArmSequenceController(Node):
             depth=10
         )
 
+        # ---------- 输出话题（发布给功能节点，强制从 .env 读取）----------
         self.pub_rot_seq = self.create_publisher(
-            RotationCmd, os.environ['ROS_TOPIC_KINEMATICS_ROTATION_CMD_SEQ'], qos_profile)
+            RotationCmd,
+            os.environ['ROS_TOPIC_KINEMATICS_ROTATION_CMD_SEQ'],   # 如 /control/kinematics_rotation_cmd_sequenced
+            qos_profile)
         self.pub_sw_seq = self.create_publisher(
-            SwingCmd, os.environ['ROS_TOPIC_KINEMATICS_SWING_CMD_SEQ'], qos_profile)
+            SwingCmd,
+            os.environ['ROS_TOPIC_KINEMATICS_SWING_CMD_SEQ'],
+            qos_profile)
         self.pub_tel_seq = self.create_publisher(
-            TelescopicCmd, os.environ['ROS_TOPIC_KINEMATICS_TELESCOPIC_CMD_SEQ'], qos_profile)
+            TelescopicCmd,
+            os.environ['ROS_TOPIC_KINEMATICS_TELESCOPIC_CMD_SEQ'],
+            qos_profile)
 
+        # 压力传感器触发话题（发布给独立压力传感器节点）
         self.pub_sensor_trigger = self.create_publisher(
-            IntCmd, os.environ['ROS_TOPIC_SENSOR_CMD'], qos_profile)
+            IntCmd,
+            os.environ['ROS_TOPIC_SENSOR_CMD'],                    # 如 /control/sensor_cmd
+            qos_profile)
 
+        # 微调应用层回执话题（发布给后端，确认微调指令已送达控制节点）
         self.pub_adjust_ack = self.create_publisher(
-            AdjustAck, os.environ.get('ROS_TOPIC_ADJUST_ACK', '/control/adjust_ack'), qos_profile)
+            AdjustAck,
+            os.environ.get('ROS_TOPIC_ADJUST_ACK', '/control/adjust_ack'),
+            qos_profile)
 
+        # ---------- 第一套功能：逆解指令缓冲 ----------
         self.buffer_lock = threading.Lock()
+        # 缓冲结构：module_id -> arm_idx -> joint_name -> 对应的消息
         self.cmd_buffer = defaultdict(lambda: defaultdict(dict))
+        # 每个模块缓冲的最后来帧时刻：用于超时清理，避免某帧丢失导致永久滞留
         self.cmd_buffer_ts = {}
+        # 缓冲集齐超时（秒）：正常 15 帧同轮发出（CYCLE_INTERVAL=8s），留足排队/错开余量
         self.CMD_BUFFER_TIMEOUT_S = 30.0
-        self.ready_queue = []
-
+        self.ready_queue = []                                      # 已集齐的模块指令队列
         self.seq_thread = threading.Thread(target=self._sequence_worker)
         self.seq_thread.daemon = True
         self.seq_thread.start()
 
+        # ---------- 压力传感器去抖定时器 ----------
         self.timers_lock = threading.Lock()
-        self.adjust_timers = {}
+        self.adjust_timers = {}                                    # 每个模块一个7秒定时器
+        self.pressure_gen = {}
 
+        # ---------- 订阅逆运算原始话题（强制从 .env 读取）----------
         self.create_subscription(
             RotationCmd, os.environ['ROS_TOPIC_KINEMATICS_ROTATION_CMD_INPUT'],
             self.cb_rotation, qos_profile)
@@ -95,6 +117,7 @@ class ArmSequenceController(Node):
             TelescopicCmd, os.environ['ROS_TOPIC_KINEMATICS_TELESCOPIC_CMD_INPUT'],
             self.cb_telescopic, qos_profile)
 
+        # ---------- 第二套功能：订阅前端微调话题 ----------
         self.create_subscription(
             RotationCmd, os.environ['ROS_TOPIC_ADJUST_ROTATION_CMD_INPUT'],
             self.cb_adjust_rotation, qos_profile)
@@ -105,14 +128,17 @@ class ArmSequenceController(Node):
             TelescopicCmd, os.environ['ROS_TOPIC_ADJUST_TELESCOPIC_CMD_INPUT'],
             self.cb_adjust_telescopic, qos_profile)
 
+        # ---------- V2 到位事件（时序阶段门控依据）----------
         self.create_subscription(
             ArriveNotification, os.environ['ROS_TOPIC_ARRIVE_NOTIFICATION'],
             self.cb_arrive, qos_profile)
 
+        # ---------- 模块号→SEG 绑定（把业务模块号换算成到位事件的 SEG）----------
         self.create_subscription(
             IntCmd, os.environ.get('ROS_TOPIC_SEG_BIND', '/control/seg_bind'),
             self.cb_seg_bind, qos_profile)
 
+        # ---------- 模块状态应答（在线轴识别，避免等待离线臂导致阶段空等）----------
         self.create_subscription(
             ModuleStatus, os.environ['ROS_TOPIC_MODULE_STATUS'],
             self.cb_module_status, qos_profile)
@@ -120,11 +146,7 @@ class ArmSequenceController(Node):
         self.get_logger().info("🔧 控制节点启动（所有话题强制从 .env 读取）")
 
     def _parse_device(self, device_id):
-        """V2 规则：device_id 即 AXIS（1~15）
-        每臂 3 轴：J1旋转/J2摆动/J3伸缩
-        臂索引 arm_idx = (axis-1)//3（0~4，共5臂）
-        关节：axis%3==1→rotate, ==2→swing, ==0→extend
-        """
+        """V2 规则：device_id 即 AXIS（1~15）"""
         axis = int(device_id)
         if axis < 1 or axis > 15:
             raise ValueError(f"非法 device_id={axis}（允许轴号 1~15）")
@@ -176,10 +198,11 @@ class ArmSequenceController(Node):
 
     def cb_module_status(self, msg):
         """登记在线轴：exist_mask bit0~2 对应 axis_base 起的三轴（仅模块确认状态应答）"""
+        # 🚨 适配最新 msg 文档的 status 和 arm_slot 字段
         if msg.status != 1:
             return
         arm, axis_base = int(msg.arm_slot), int(msg.axis_base)
-        if arm < 1 or axis_base < 1 or int(msg.seg) == 0xFF:
+        if arm < 1 or axis_base < 1:
             return
         axes = {axis_base + bit for bit in range(3)
                 if int(msg.exist_mask) & (1 << bit)}
@@ -258,11 +281,16 @@ class ArmSequenceController(Node):
     def _schedule_pressure(self, module_id):
         """为指定模块启动/重置一个7秒的去抖定时器"""
         with self.timers_lock:
+            self.pressure_gen[module_id] = self.pressure_gen.get(module_id, 0) + 1
+            gen = self.pressure_gen[module_id]
             if module_id in self.adjust_timers:
                 self.adjust_timers[module_id].cancel()
 
             def timer_cb():
                 with self.timers_lock:
+                    if self.pressure_gen.get(module_id) != gen:
+                        return
+                    self.pressure_gen.pop(module_id, None)
                     if module_id in self.adjust_timers:
                         self.adjust_timers[module_id].cancel()
                         del self.adjust_timers[module_id]
@@ -273,18 +301,30 @@ class ArmSequenceController(Node):
             self.get_logger().info(f"⏳ 模块{module_id} 压力传感器定时器已启动/重置 (7s)")
 
     def _check_cmd_source(self, msg, expected_topic, label):
-        """校验指令来源话题：ROS2 话题隔离，直接放行"""
+        """校验指令来源话题：ROS 2 话题隔离，直接放行。"""
         pass
 
     def cb_rotation(self, msg):
-        """处理旋转逆解指令"""
-        self._store_cmd(msg, "rotate")
+        self._check_cmd_source(msg, os.environ['ROS_TOPIC_KINEMATICS_ROTATION_CMD_INPUT'], "逆解旋转")
+        # 🚨 为防止 ROS 2 节点因 ValueError 崩溃，在这里捕获
+        try:
+            self._store_cmd(msg, "rotate")
+        except Exception as e:
+            self.get_logger().error(f"处理旋转逆解异常: {e}")
 
     def cb_swing(self, msg):
-        self._store_cmd(msg, "swing")
+        self._check_cmd_source(msg, os.environ['ROS_TOPIC_KINEMATICS_SWING_CMD_INPUT'], "逆解摆动")
+        try:
+            self._store_cmd(msg, "swing")
+        except Exception as e:
+            self.get_logger().error(f"处理摆动逆解异常: {e}")
 
     def cb_telescopic(self, msg):
-        self._store_cmd(msg, "extend")
+        self._check_cmd_source(msg, os.environ['ROS_TOPIC_KINEMATICS_TELESCOPIC_CMD_INPUT'], "逆解伸缩")
+        try:
+            self._store_cmd(msg, "extend")
+        except Exception as e:
+            self.get_logger().error(f"处理伸缩逆解异常: {e}")
 
     def _store_cmd(self, msg, joint_name):
         """将一条指令存入缓冲，当模块的 5 臂×3 轴都集齐后打包放入执行队列"""
@@ -376,18 +416,20 @@ class ArmSequenceController(Node):
             run_stage("rotate", "旋转", self.pub_rot_seq, "°", ".2f")
             run_stage("swing", "摆动", self.pub_sw_seq, "°", ".2f")
             run_stage("extend", "伸缩", self.pub_tel_seq, "mm", ".1f")
-
             self._schedule_pressure(mid)
         except Exception as e:
             self.get_logger().error(f"模块{mid} 顺序执行异常: {e}")
 
     def cb_adjust_rotation(self, msg):
+        self._check_cmd_source(msg, os.environ['ROS_TOPIC_ADJUST_ROTATION_CMD_INPUT'], "微调旋转")
         self._handle_adjust(msg, "rotate")
 
     def cb_adjust_swing(self, msg):
+        self._check_cmd_source(msg, os.environ['ROS_TOPIC_ADJUST_SWING_CMD_INPUT'], "微调摆动")
         self._handle_adjust(msg, "swing")
 
     def cb_adjust_telescopic(self, msg):
+        self._check_cmd_source(msg, os.environ['ROS_TOPIC_ADJUST_TELESCOPIC_CMD_INPUT'], "微调伸缩")
         self._handle_adjust(msg, "extend")
 
     def _handle_adjust(self, msg, joint_name):
