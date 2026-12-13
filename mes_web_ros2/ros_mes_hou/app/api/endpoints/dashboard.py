@@ -23,11 +23,11 @@ def get_recent_fine_tuning_count(db: Session, today_start: datetime) -> int:
     if "Create_time" in columns:
         return (
             db.query(func.count(models.FineTuning.id))
-            .filter(models.FineTuning.create_time >= today_start)
+            .filter(models.FineTuning.Create_time >= today_start)
             .scalar()
             or 0
         )
-    time_column = "create_time" if "create_time" in columns else "adjusted_at"
+    time_column = "Create_time" if "Create_time" in columns else "adjusted_at"
     if time_column in columns:
         return (
             db.execute(
@@ -45,20 +45,20 @@ def get_dashboard_stats(db: Session = Depends(get_db)):
     today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
 
     module_count = (
-        db.query(func.count(models.Module.Module_ID))
-        .filter(models.Module.del_flag == False)
+        db.query(func.count(models.Module.Module_id))
+        .filter(models.Module.Del_flag == FALSE)
         .scalar()
         or 0
     )
     unit_count = (
         db.query(func.count(models.Unit.id))
-        .filter(models.Unit.del_flag == False)
+        .filter(models.Unit.Del_flag == FALSE)
         .scalar()
         or 0
     )
     sensor_count = (
         db.query(func.count(models.Sensor.id))
-        .filter(models.Sensor.del_flag == False)
+        .filter(models.Sensor.Del_flag == FALSE)
         .scalar()
         or 0
     )
@@ -68,7 +68,7 @@ def get_dashboard_stats(db: Session = Depends(get_db)):
     # Keep dashboard stable and reserve fault counting for sensor_log/status data later.
     fault_count = 0
 
-    total_users = db.query(func.count(models.User.User_ID)).scalar() or 0
+    total_users = db.query(func.count(models.User.User_id)).scalar() or 0
 
     recent_task_count = get_recent_fine_tuning_count(db, today_start)
 

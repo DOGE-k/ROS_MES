@@ -156,7 +156,7 @@ def create_task(
         Drawing_ID=data.Drawing_ID,
         creater_id=current_user.User_ID,
         TaskAssignment_id=data.TaskAssignment_id,
-        Status="0",
+        Status=0,
         del_flag=False,
         Notes=data.Notes.strip() if data.Notes else None,
     )
@@ -175,7 +175,7 @@ def create_task(
 @router.get("/list")
 def list_tasks(
     keyword: Optional[str] = None,
-    status: Optional[str] = None,
+    status: Optional[int] = None,
     drawing_id: Optional[int] = None,
     workflow_id: Optional[int] = None,
     db: Session = Depends(get_db),
@@ -332,10 +332,10 @@ def start_task(
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
 
-    if task.Status not in ("0", "2"):
+    if task.Status not in (0, 4):
         raise HTTPException(status_code=400, detail="当前状态下不允许启动任务")
 
-    task.Status = "1"
+    task.Status = 2
     task.Modifytime = datetime.now(timezone.utc)
 
     workflow_id = task.Workflow_ID if task.Workflow_ID else 0
@@ -372,10 +372,10 @@ def pause_task(
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
 
-    if task.Status != "1":
+    if task.Status != 2:
         raise HTTPException(status_code=400, detail="当前状态下不允许暂停任务")
 
-    task.Status = "2"
+    task.Status = 4
     task.Modifytime = datetime.now(timezone.utc)
 
     workflow_id = task.Workflow_ID if task.Workflow_ID else 0
@@ -412,10 +412,10 @@ def resume_task(
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
 
-    if task.Status != "2":
+    if task.Status != 4:
         raise HTTPException(status_code=400, detail="当前状态下不允许唤醒任务")
 
-    task.Status = "1"
+    task.Status = 2
     task.Modifytime = datetime.now(timezone.utc)
 
     workflow_id = task.Workflow_ID if task.Workflow_ID else 0
@@ -452,10 +452,10 @@ def finish_task(
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
 
-    if task.Status not in ("1", "2"):
+    if task.Status not in (1, 2):
         raise HTTPException(status_code=400, detail="当前状态下不允许结束任务")
 
-    task.Status = "3"
+    task.Status = 3
     task.Modifytime = datetime.now(timezone.utc)
 
     workflow_id = task.Workflow_ID if task.Workflow_ID else 0
@@ -492,16 +492,16 @@ def dispatch_task(
     if not target_task:
         raise HTTPException(status_code=404, detail="目标任务不存在")
 
-    if target_task.Status != "0":
+    if target_task.Status != 0:
         raise HTTPException(status_code=400, detail="只有就绪状态的任务才能被调度")
 
     running_task = db.query(models.Task).filter(
-        models.Task.Status == "1",
+        models.Task.Status == 2,
         models.Task.del_flag == False,
     ).first()
 
     if running_task:
-        running_task.Status = "2"
+        running_task.Status = 4
         running_task.Modifytime = datetime.now(timezone.utc)
 
         r_workflow_id = running_task.Workflow_ID if running_task.Workflow_ID else 0
@@ -514,7 +514,7 @@ def dispatch_task(
             "因任务调度被暂停",
         )
 
-    target_task.Status = "1"
+    target_task.Status = "2"
     target_task.Modifytime = datetime.now(timezone.utc)
 
     t_workflow_id = target_task.Workflow_ID if target_task.Workflow_ID else 0

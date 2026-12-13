@@ -11,22 +11,22 @@ router = APIRouter()
 
 def serialize_device(module):
     try:
-        device_address = int(module.ModuleAddress)
+        Device_id = int(module.Module_address)
     except (TypeError, ValueError):
-        device_address = module.Module_ID
+        Device_id= module.Module_id
     return {
-        "Device_ID": module.Module_ID,
-        "Model_ID": module.Type_ID,
-        "DeviceAddress": device_address,
-        "Devicedescript": module.Moduledescript,
-        "creater_id": module.creater_id,
-        "Createtime": module.Createtime,
-        "del_flag": module.del_flag,
+        "Device_id": module.Module_id,
+        "Model_id": module.Type_id,
+        "Device_id": Device_id,
+        "Devicedescript": module.Module_descript,
+        "Creator_id": module.Creator_id,
+        "Create_time": module.Create_time,
+        "Del_flag": module.Del_flag,
         "Notes": module.Notes,
-        "Module_ID": module.Module_ID,
-        "Type_ID": module.Type_ID,
-        "ModuleAddress": module.ModuleAddress,
-        "Moduledescript": module.Moduledescript,
+        "Module_id": module.Module_id,
+        "Type_id": module.Type_id,
+        "Module_address": module.Module_address,
+        "Module_descript": module.Module_descript,
     }
 
 
@@ -59,8 +59,8 @@ def get_device(device_id: int, db: Session = Depends(get_db)):
 def create_device(data: schemas.DeviceCreate, db: Session = Depends(get_db)):
     db_item = crud.create_device(db, data)
     if db_item is None:
-        x = (data.DeviceAddress >> 4) & 0x0F
-        y = data.DeviceAddress & 0x0F
+        x = (data.Device_id >> 4) & 0x0F
+        y = data.Device_id & 0x0F
         raise HTTPException(status_code=409, detail=f"该型号下坐标({x},{y})的模块已存在")
     return {"code": 200, "message": "新增模块成功", "data": serialize_device(db_item)}
 

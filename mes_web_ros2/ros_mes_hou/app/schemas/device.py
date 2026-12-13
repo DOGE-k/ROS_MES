@@ -5,29 +5,29 @@ from pydantic import BaseModel, Field
 
 
 class DeviceBase(BaseModel):
-    Model_ID: int
+    Model_id: int
     Devicedescript: Optional[str] = None
-    DeviceAddress: int
+    Device_id: int
     Notes: Optional[str] = None
 
 
 class DeviceCreate(DeviceBase):
-    Module_id: int = Field(ge=0, le=14, description="模块 CAN SEG，必须显式指定")
-    creater_id: int = 1
+    Module_id: int = Field(ge=0, le=14, description="模块 CAN SEG 0~14，必须显式指定")
+    Creator_id: int = 1
 
 
 class DeviceUpdate(BaseModel):
-    Model_ID: Optional[int] = None
+    Model_id: Optional[int] = None
     Devicedescript: Optional[str] = None
-    DeviceAddress: Optional[int] = None
+    Device_id: Optional[int] = None
     Notes: Optional[str] = None
 
 
 class DeviceResponse(DeviceBase):
-    Device_ID: int
-    creater_id: int
-    Createtime: Optional[datetime] = None
-    del_flag: bool = False
+    Device_id: int
+    Creator_id: int
+    Create_time: Optional[datetime] = None
+    Del_flag: bool = FALSE
 
     class Config:
         from_attributes = True

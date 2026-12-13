@@ -15,46 +15,46 @@ workflow_router = APIRouter()
 def work_to_dict(work: models.Work):
     module_id = work.Module_ID
     return {
-        "Work_ID": work.Work_ID,
-        "Workname": work.Workname,
-        "WorkDescript": work.WorkDescript or "",
-        "Drawing_ID": work.Drawing_ID,
-        "Module_ID": module_id,
-        "Device_id": module_id,
-        "unit_id": work.unit_id,
-        "sensor_id": work.sensor_id,
-        "data": work.data or "",
-        "creater_id": work.creater_id,
-        "Createtime": str(work.Createtime) if work.Createtime else "",
-        "Modifytime": str(work.Modifytime) if work.Modifytime else "",
-        "del_flag": work.del_flag,
+        "Work_id": work.Work_id,
+        "Work_name": work.Work_name,
+        "Work_descript": work.Work_descript or "",
+        "Drawing_id": work.Drawing_id,
+        "Module_id": Module_id,
+        "Device_id": Module_id,
+        "Unit_id": work.Unit_id,
+        "Sensor_id": work.Sensor_id,
+        "Data": work.Data or "",
+        "Creator_id": work.Creator_id,
+        "Create_time": str(work.Create_time) if work.Create_time else "",
+        "Modify_time": str(work.Modify_time) if work.Modify_time else "",
+        "Del_flag": work.Del_flag,
         "Notes": work.Notes or "",
     }
 
 
 def workflow_to_dict(wf: models.Workflow):
     return {
-        "Workflow_ID": wf.Workflow_ID,
-        "Workflowname": wf.Workflowname,
-        "WorkflowDescript": wf.WorkflowDescript or "",
-        "creater_id": wf.creater_id,
-        "Createtime": str(wf.Createtime) if wf.Createtime else "",
-        "Modifytime": str(wf.Modifytime) if wf.Modifytime else "",
-        "del_flag": wf.del_flag,
+        "Workflow_id": wf.Workflow_id,
+        "Workflow_name": wf.Workflow_name,
+        "Workflow_descript": wf.Workflow_descript or "",
+        "Creator_id": wf.Creator_id,
+        "Create_time": str(wf.Create_time) if wf.Create_time else "",
+        "Modify_time": str(wf.Modify_time) if wf.Modify_time else "",
+        "Del_flag": wf.Del_flag,
         "Notes": wf.Notes or "",
     }
 
 
 def relation_to_dict(rel: models.WorkFlowRelation):
     return {
-        "work_flow_relation_ID": rel.work_flow_relation_ID,
-        "Workflow_ID": rel.Workflow_ID,
-        "Work_ID": rel.Work_ID,
-        "flow_seq": rel.flow_seq,
-        "creater_id": rel.creater_id,
-        "Createtime": str(rel.Createtime) if rel.Createtime else "",
-        "Modifytime": str(rel.Modifytime) if rel.Modifytime else "",
-        "del_flag": rel.del_flag,
+        "Work_flow_relation_id": rel.Work_flow_relation_id,
+        "Workflow_id": rel.Workflow_id,
+        "Work_id": rel.Work_id,
+        "Flow_seq": rel.Flow_seq,
+        "Creator_id": rel.Creator_id,
+        "Create_time": str(rel.Create_time) if rel.Create_time else "",
+        "Modify_time": str(rel.Modify_time) if rel.Modify_time else "",
+        "Del_flag": rel.Del_flag,
         "Notes": rel.Notes or "",
     }
 
@@ -86,14 +86,14 @@ def create_work(
             raise HTTPException(status_code=400, detail="data 字段不是合法的 JSON 格式")
 
     work = models.Work(
-        Workname=Workname.strip(),
-        WorkDescript=WorkDescript.strip() if WorkDescript else "",
-        Drawing_ID=Drawing_ID,
-        Module_ID=Module_ID if Module_ID is not None else Device_id,
-        unit_id=unit_id,
-        sensor_id=sensor_id,
-        data=data,
-        creater_id=current_user.User_ID,
+        Work_name=Workname.strip(),
+        Work_descript=WorkDescript.strip() if WorkDescript else "",
+        Drawing_id=Drawing_ID,
+        Module_id=Module_ID if Module_ID is not None else Device_id,
+        Unit_id=unit_id,
+        Sensor_id=sensor_id,
+        Data=data,
+        Creator_id=current_user.User_ID,
         Notes=Notes.strip() if Notes else "",
     )
     db.add(work)
@@ -142,7 +142,7 @@ def update_work(
 ):
     work = (
         db.query(models.Work)
-        .filter(models.Work.Work_ID == work_id, models.Work.del_flag == False)
+        .filter(models.Work.Work_id == work_id, models.Work.Del_flag == FALSE)
         .first()
     )
     if not work:
@@ -151,24 +151,24 @@ def update_work(
     if Workname is not None:
         if not Workname.strip():
             raise HTTPException(status_code=400, detail="工作名称不能为空")
-        work.Workname = Workname.strip()
+        work.Work_name = Workname.strip()
 
     if WorkDescript is not None:
-        work.WorkDescript = WorkDescript.strip()
+        work.Work_descript = WorkDescript.strip()
 
     if Drawing_ID is not None:
-        work.Drawing_ID = Drawing_ID
+        work.Drawing_id = Drawing_ID
 
     if Module_ID is not None:
-        work.Module_ID = Module_ID
+        work.Module_id = Module_ID
     elif Device_id is not None:
-        work.Module_ID = Device_id
+        work.Module_id = Device_id
 
     if unit_id is not None:
-        work.unit_id = unit_id
+        work.Unit_id = unit_id
 
     if sensor_id is not None:
-        work.sensor_id = sensor_id
+        work.Sensor_id = sensor_id
 
     if data is not None:
         if data.strip():
@@ -176,12 +176,12 @@ def update_work(
                 json.loads(data)
             except (json.JSONDecodeError, ValueError):
                 raise HTTPException(status_code=400, detail="data 字段不是合法的 JSON 格式")
-        work.data = data
+        work.Data = data
 
     if Notes is not None:
         work.Notes = Notes.strip()
 
-    work.Modifytime = datetime.now(timezone.utc)
+    work.Modify_time = datetime.now(timezone.utc)
     db.commit()
     db.refresh(work)
 
@@ -200,20 +200,20 @@ def delete_work(
 ):
     work = (
         db.query(models.Work)
-        .filter(models.Work.Work_ID == work_id, models.Work.del_flag == False)
+        .filter(models.Work.Work_id == work_id, models.Work.Del_flag == FALSE)
         .first()
     )
     if not work:
         raise HTTPException(status_code=404, detail="工作不存在")
 
-    work.del_flag = True
-    work.Modifytime = datetime.now(timezone.utc)
+    work.Del_flag = True
+    work.Modify_time = datetime.now(timezone.utc)
     db.commit()
 
     return {
         "code": 200,
         "message": "删除工作成功",
-        "data": {"Work_ID": work_id},
+        "data": {"Work_id": work_id},
     }
 
 
@@ -233,9 +233,9 @@ def create_workflow(
         raise HTTPException(status_code=400, detail="工作流名称不能为空")
 
     wf = models.Workflow(
-        Workflowname=Workflowname.strip(),
-        WorkflowDescript=WorkflowDescript.strip() if WorkflowDescript else "",
-        creater_id=current_user.User_ID,
+        Workflow_name=Workflowname.strip(),
+        Workflow_descript=WorkflowDescript.strip() if WorkflowDescript else "",
+        Creator_id=current_user.User_ID,
         Notes=Notes.strip() if Notes else "",
     )
     db.add(wf)
@@ -251,10 +251,10 @@ def create_workflow(
 
     for seq, wid in enumerate(work_id_list, start=1):
         relation = models.WorkFlowRelation(
-            Workflow_ID=wf.Workflow_ID,
-            Work_ID=wid,
-            flow_seq=seq,
-            creater_id=current_user.User_ID,
+            Workflow_id=wf.Workflow_ID,
+            Work_id=wid,
+            Flow_seq=seq,
+            Creator_id=current_user.User_ID,
         )
         db.add(relation)
 
@@ -282,8 +282,8 @@ def list_workflows(
         work_count = (
             db.query(models.WorkFlowRelation)
             .filter(
-                models.WorkFlowRelation.Workflow_ID == wf.Workflow_ID,
-                models.WorkFlowRelation.del_flag == False,
+                models.WorkFlowRelation.Workflow_id == wf.Workflow_id,
+                models.WorkFlowRelation.Del_flag == FALSE,
             )
             .count()
         )
@@ -306,8 +306,8 @@ def get_workflow(
     wf = (
         db.query(models.Workflow)
         .filter(
-            models.Workflow.Workflow_ID == workflow_id,
-            models.Workflow.del_flag == False,
+            models.Workflow.Workflow_id == workflow_id,
+            models.Workflow.Del_flag == FALSE,
         )
         .first()
     )
@@ -317,8 +317,8 @@ def get_workflow(
     relations = (
         db.query(models.WorkFlowRelation)
         .filter(
-            models.WorkFlowRelation.Workflow_ID == workflow_id,
-            models.WorkFlowRelation.del_flag == False,
+            models.WorkFlowRelation.Workflow_id == workflow_id,
+            models.WorkFlowRelation.Del_flag == FALSE,
         )
         .order_by(models.WorkFlowRelation.flow_seq)
         .all()
@@ -326,16 +326,16 @@ def get_workflow(
 
     work_list = []
     for rel in relations:
-        work = db.query(models.Work).filter(models.Work.Work_ID == rel.Work_ID).first()
+        work = db.query(models.Work).filter(models.Work.Work_id == rel.Work_id).first()
         if work:
             work_info = work_to_dict(work)
             work_info["flow_seq"] = rel.flow_seq
             work_list.append(work_info)
         else:
             work_list.append({
-                "Work_ID": rel.Work_ID,
-                "Workname": "(已删除)",
-                "flow_seq": rel.flow_seq,
+                "Work_id": rel.Work_id,
+                "Work_name": "(已删除)",
+                "Flow_seq": rel.Flow_seq,
             })
 
     wf_dict = workflow_to_dict(wf)
@@ -361,8 +361,8 @@ def update_workflow(
     wf = (
         db.query(models.Workflow)
         .filter(
-            models.Workflow.Workflow_ID == workflow_id,
-            models.Workflow.del_flag == False,
+            models.Workflow.Workflow_id == workflow_id,
+            models.Workflow.Del_flag == FALSE,
         )
         .first()
     )
@@ -372,15 +372,15 @@ def update_workflow(
     if Workflowname is not None:
         if not Workflowname.strip():
             raise HTTPException(status_code=400, detail="工作流名称不能为空")
-        wf.Workflowname = Workflowname.strip()
+        wf.Workflow_name = Workflowname.strip()
 
     if WorkflowDescript is not None:
-        wf.WorkflowDescript = WorkflowDescript.strip()
+        wf.Workflow_descript = WorkflowDescript.strip()
 
     if Notes is not None:
         wf.Notes = Notes.strip()
 
-    wf.Modifytime = datetime.now(timezone.utc)
+    wf.Modify_time = datetime.now(timezone.utc)
 
     if work_ids is not None:
         try:
@@ -393,19 +393,19 @@ def update_workflow(
 
         old_relations = (
             db.query(models.WorkFlowRelation)
-            .filter(models.WorkFlowRelation.Workflow_ID == workflow_id)
+            .filter(models.WorkFlowRelation.Workflow_id == workflow_id)
             .all()
         )
         for rel in old_relations:
-            rel.del_flag = True
-            rel.Modifytime = datetime.now(timezone.utc)
+            rel.Del_flag = True
+            rel.Modify_time = datetime.now(timezone.utc)
 
         for seq, wid in enumerate(work_id_list, start=1):
             relation = models.WorkFlowRelation(
-                Workflow_ID=wf.Workflow_ID,
-                Work_ID=wid,
-                flow_seq=seq,
-                creater_id=current_user.User_ID,
+                Workflow_id=wf.Workflow_ID,
+                Work_id=wid,
+                Flow_seq=seq,
+                Creator_id=current_user.User_id,
             )
             db.add(relation)
 
@@ -428,30 +428,30 @@ def delete_workflow(
     wf = (
         db.query(models.Workflow)
         .filter(
-            models.Workflow.Workflow_ID == workflow_id,
-            models.Workflow.del_flag == False,
+            models.Workflow.Workflow_id == workflow_id,
+            models.Workflow.Del_flag == False,
         )
         .first()
     )
     if not wf:
         raise HTTPException(status_code=404, detail="工作流不存在")
 
-    wf.del_flag = True
-    wf.Modifytime = datetime.now(timezone.utc)
+    wf.Del_flag = True
+    wf.Modify_time = datetime.now(timezone.utc)
 
     relations = (
         db.query(models.WorkFlowRelation)
-        .filter(models.WorkFlowRelation.Workflow_ID == workflow_id)
+        .filter(models.WorkFlowRelation.Workflow_id == workflow_id)
         .all()
     )
     for rel in relations:
-        rel.del_flag = True
-        rel.Modifytime = datetime.now(timezone.utc)
+        rel.Del_flag = True
+        rel.Modify_time = datetime.now(timezone.utc)
 
     db.commit()
 
     return {
         "code": 200,
         "message": "删除工作流成功",
-        "data": {"Workflow_ID": workflow_id},
+        "data": {"Workflow_id": workflow_id},
     }

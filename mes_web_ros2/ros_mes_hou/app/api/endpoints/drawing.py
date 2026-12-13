@@ -19,30 +19,30 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 def drawing_to_dict(drawing: models.Drawing):
     return {
-        "drawingId": drawing.Drawing_ID,
-        "drawingName": drawing.Drawingname,
-        "drawingDescription": drawing.Drawingdescripte or "",
-        "drawingFile": drawing.Drawingfile or "",
-        "creatorId": drawing.Creator_ID,
-        "createTime": str(drawing.Createtime) if drawing.Createtime else "",
-        "modifyTime": str(drawing.Modifytime) if drawing.Modifytime else "",
-        "latestVersionId": drawing.NewVersion_ID,
-        "delFlag": drawing.del_flag,
-        "notes": drawing.Notes or "",
+        "Drawing_id": drawing.Drawing_id,
+        "Drawing_name": drawing.Drawingname,
+        "Drawing_descript": drawing.Drawing_descript or "",
+        "Drawing_file_address": drawing.Drawing_file_address or "",
+        "Creator_id": drawing.Creator_id,
+        "Create_time": str(drawing.Createtime) if drawing.Create_time else "",
+        "Modify_time": str(drawing.Modifytime) if drawing.Modify_time else "",
+        "latestVersionId": drawing.New_version_id,
+        "Del_flag": drawing.Del_flag,
+        "Notes": drawing.Notes or "",
     }
 
 
 def version_to_dict(version: models.DrawingVersion):
     return {
-        "versionId": version.DrawingsVersion_ID,
-        "drawingId": version.Drawing_ID,
-        "drawingFile": version.Drawingfile or "",
-        "creatorId": version.Creator_ID,
-        "createTime": str(version.Createtime) if version.Createtime else "",
-        "modifyId": version.Modify_ID,
-        "modifyTime": str(version.Modifytime) if version.Modifytime else "",
-        "delFlag": version.del_flag,
-        "notes": version.Notes or "",
+        "Drawings_version_id": version.Drawings_version_id,
+        "Drawing_id": version.Drawing_id,
+        "Drawing_file_address": version.Drawing_file_address or "",
+        "Creator_id": version.Creator_id,
+        "Create_time": str(version.Createtime) if version.Create_time else "",
+        "Modify_id": version.Modify_id,
+        "Modify_time": str(version.Modifytime) if version.Modify_time else "",
+        "Del_flag": version.Del_flag,
+        "Notes": version.Notes or "",
     }
 
 
@@ -73,22 +73,22 @@ def list_drawings(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
-    query = db.query(models.Drawing).filter(models.Drawing.del_flag == False)
+    query = db.query(models.Drawing).filter(models.Drawing.Del_flag == FALSE)
     if keyword and keyword.strip():
         like_pattern = f"%{keyword.strip()}%"
         query = query.filter(
-            models.Drawing.Drawingname.ilike(like_pattern)
-            | models.Drawing.Drawingdescripte.ilike(like_pattern)
+            models.Drawing.Drawing_name.ilike(like_pattern)
+            | models.Drawing.Drawing_descript.ilike(like_pattern)
             | models.Drawing.Notes.ilike(like_pattern)
         )
-    drawings = query.order_by(models.Drawing.Drawing_ID.desc()).all()
+    drawings = query.order_by(models.Drawing.Drawing_id.desc()).all()
     data = [drawing_to_dict(d) for d in drawings]
     if for_tuning:
         from app.ros.runtime_settings import runtime_settings
         data = [{**item, "drawingSource": "database"} for item in data]
         if runtime_settings.snapshot()["drawing_mode"] == "mock":
-            data.insert(0, {"drawingId": None, "drawingName": "内置模拟图纸（无需导入）",
-                            "drawingDescription": "后端模拟示例，不是正式图纸记录", "drawingFile": "",
+            data.insert(0, {"Drawing_id": None, "Drawing_name": "内置模拟图纸（无需导入）",
+                            "Drawing_descript": "后端模拟示例，不是正式图纸记录", "Drawing_file_address": "",
                             "drawingSource": "builtin_mock", "simulated": True})
     return {
         "code": 200,
@@ -105,7 +105,7 @@ def get_drawing(
 ):
     drawing = (
         db.query(models.Drawing)
-        .filter(models.Drawing.Drawing_ID == drawing_id, models.Drawing.del_flag == False)
+        .filter(models.Drawing.Drawing_id == drawing_id, models.Drawing.Del_flag == FALSE)
         .first()
     )
     if not drawing:
@@ -126,16 +126,16 @@ def get_drawing_versions(
 ):
     drawing = (
         db.query(models.Drawing)
-        .filter(models.Drawing.Drawing_ID == drawing_id, models.Drawing.del_flag == False)
+        .filter(models.Drawing.Drawing_id == drawing_id, models.Drawing.Del_flag == FALSE)
         .first()
     )
     if not drawing:
         raise HTTPException(status_code=404, detail="图纸不存在")
 
     versions = (
-        db.query(models.DrawingVersion)
-        .filter(models.DrawingVersion.Drawing_ID == drawing_id)
-        .order_by(models.DrawingVersion.DrawingsVersion_ID.desc())
+        db.query(models.Drawings_version)
+        .filter(models.DrawingVersion.Drawing_id == drawing_id)
+        .order_by(models.DrawingVersion.Drawings_version_id.desc())
         .all()
     )
     return {
@@ -153,7 +153,7 @@ def get_drawing_file_content(
 ):
     drawing = (
         db.query(models.Drawing)
-        .filter(models.Drawing.Drawing_ID == drawing_id, models.Drawing.del_flag == False)
+        .filter(models.Drawing.Drawing_id == drawing_id, models.Drawing.Del_flag == FALSE)
         .first()
     )
     if not drawing:
@@ -229,30 +229,30 @@ async def import_drawing(
     if drawing_id:
         drawing = (
             db.query(models.Drawing)
-            .filter(models.Drawing.Drawing_ID == drawing_id, models.Drawing.del_flag == False)
+            .filter(models.Drawing.Drawing_id == drawing_id, models.Drawing.Del_flag == FALSE)
             .first()
         )
         if not drawing:
             raise HTTPException(status_code=404, detail="图纸不存在")
 
-        drawing.Drawingfile = file_path
-        drawing.Modifytime = datetime.now(timezone.utc)
+        drawing.Drawing_file_address = file_path
+        drawing.Modify_time = datetime.now(timezone.utc)
         if drawing_description is not None:
-            drawing.Drawingdescripte = drawing_description.strip()
+            drawing.Drawing_descript = drawing_description.strip()
         if summary_notes:
             drawing.Notes = summary_notes
 
         version = models.DrawingVersion(
-            Drawing_ID=drawing.Drawing_ID,
-            Drawingfile=file_path,
-            Creator_ID=current_user.User_ID,
-            Modify_ID=current_user.User_ID,
+            Drawing_id=drawing.Drawing_id,
+            Drawing_file_address=file_path,
+            Creator_id=current_user.User_id,
+            Modify_id=current_user.User_id,
             Notes=summary_notes,
         )
         db.add(version)
         db.flush()
 
-        drawing.NewVersion_ID = version.DrawingsVersion_ID
+        drawing.New_version_id = version.Drawings_version_id
         db.commit()
         db.refresh(drawing)
 
@@ -263,21 +263,21 @@ async def import_drawing(
         }
     else:
         drawing = models.Drawing(
-            Drawingname=drawing_name.strip(),
-            Drawingdescripte=drawing_description.strip() if drawing_description else "",
-            Drawingfile=file_path,
-            Creator_ID=current_user.User_ID,
+            Drawing_name=drawing_name.strip(),
+            Drawing_descript=drawing_description.strip() if drawing_description else "",
+            Drawing_file_address=file_path,
+            Creator_id=current_user.User_ID,
             Notes=summary_notes,
-            NewVersion_ID=1,
+            New_version_id=1,
         )
         db.add(drawing)
         db.flush()
 
         version = models.DrawingVersion(
-            Drawing_ID=drawing.Drawing_ID,
-            Drawingfile=file_path,
-            Creator_ID=current_user.User_ID,
-            Modify_ID=current_user.User_ID,
+            Drawing_id=drawing.Drawing_id,
+            Drawing_file_address=file_path,
+            Creator_id=current_user.User_id,
+            Modify_id=current_user.User_id,
             Notes=summary_notes,
         )
         db.add(version)
@@ -305,7 +305,7 @@ def update_drawing(
 ):
     drawing = (
         db.query(models.Drawing)
-        .filter(models.Drawing.Drawing_ID == drawing_id, models.Drawing.del_flag == False)
+        .filter(models.Drawing.Drawing_id == drawing_id, models.Drawing.Del_flag == FALSE)
         .first()
     )
     if not drawing:
@@ -314,15 +314,15 @@ def update_drawing(
     if drawing_name is not None:
         if not drawing_name.strip():
             raise HTTPException(status_code=400, detail="图纸名称不能为空")
-        drawing.Drawingname = drawing_name.strip()
+        drawing.Drawing_name = drawing_name.strip()
 
     if drawing_description is not None:
-        drawing.Drawingdescripte = drawing_description.strip()
+        drawing.Drawing_descript = drawing_description.strip()
 
     if notes is not None:
         drawing.Notes = notes.strip()
 
-    drawing.Modifytime = datetime.now(timezone.utc)
+    drawing.Modify_time = datetime.now(timezone.utc)
     db.commit()
     db.refresh(drawing)
 
@@ -341,18 +341,18 @@ def delete_drawing(
 ):
     drawing = (
         db.query(models.Drawing)
-        .filter(models.Drawing.Drawing_ID == drawing_id, models.Drawing.del_flag == False)
+        .filter(models.Drawing.Drawing_id == drawing_id, models.Drawing.Del_flag == FALSE)
         .first()
     )
     if not drawing:
         raise HTTPException(status_code=404, detail="图纸不存在")
 
-    drawing.del_flag = True
-    drawing.Modifytime = datetime.now(timezone.utc)
+    drawing.Del_flag = True
+    drawing.Modify_time = datetime.now(timezone.utc)
     db.commit()
 
     return {
         "code": 200,
         "message": "删除图纸成功",
-        "data": {"drawingId": drawing_id},
+        "data": {"Drawing_id": drawing_id},
     }
