@@ -25,7 +25,7 @@
 
 | 状态 | 日期 | 功能 | ROS1 位置 | 移植要点 |
 |---|---|---|---|---|
-| ⬜ | 2026-12-13 | 图纸管理 3D 离线预览 | `mes_web/ros_mes_hou/app/services/drawing_preview.py`、图纸端点与配置、`ros_mes_front/src/components/Main/DrawingManage/`、本地网格、依赖与测试 | ROS1 提交 工作区未提交。ROS2 移植时需注意 `PREVIEW_ARM_TIP_ZERO_CM` 对齐 ROS2 `rob_arm.env` 的 `10.0`。按 V2 图纸和臂号独立适配，复核零位、行程、坐标及吸盘端点，保持鉴权只读与无下发。见[校准记录](../../mes_web/docs/图纸管理3D预览功能设计方案.md)。 |
+| ⬜ | 2026-12-13 | 图纸管理 3D 离线预览 | `mes_web/ros_mes_hou/app/services/drawing_preview.py`、图纸端点与配置、`ros_mes_front/src/components/Main/DrawingManage/`、本地网格、依赖与测试 | ROS1 提交 `a7f230af0b15328ac51d5c4ad376f2179d432c28`。ROS2 移植时需注意 `PREVIEW_ARM_TIP_ZERO_CM` 对齐 ROS2 `rob_arm.env` 的 `10.0`。按 V2 图纸和臂号独立适配，复核零位、行程、坐标及吸盘端点，保持鉴权只读与无下发。见[校准记录](../../mes_web/docs/图纸管理3D预览功能设计方案.md)。 |
 | 🔄 | 2026-11-30 | 全局 CAN 连接状态前端：顶栏胶囊与断线全站弹窗（后端已完成） | `mes_web/ros_mes_front/src/stores/canStatus.ts`、`MainPage.vue`、`FineTuningPage.vue` | ROS1 提交 `0c489f4`；前端迁移 `canStatus.ts`、顶栏状态胶囊与断线全站弹窗，对接 ROS2 后端 `/can_status/ws`（含鉴权）并替换顶栏旧串口测试按钮 |
 | 🔄 | 2026-11-30 | 超位与拒绝回执（`cmd_ack`）前端居中弹窗与故障/停止字典展示（后端已完成） | `mes_web/ros_mes_front/src/components/Main/ModulePage/FineTuningPage.vue` | ROS1 提交 `0c489f4`；前端移植 `ElMessageBox.alert` 超位弹窗及 7 位故障码/6 种停止原因中文展示，对接已移植的后端拒绝回执 |
 | 🔄 | 2026-11-30 | 跨模块三步式联调微调工作台前端（后端已完成） | `mes_web/ros_mes_front/src/components/Main/ModulePage/ModuleManagement.vue`、`FineTuningPage.vue` | ROS1 提交 `0c489f4`；前端移植三步工作台、逐台绑定与作业级图纸下发界面，对接 ROS2 后端 8 键 `bindings[]` 与作业级下发接口，并一并带入同标签页切页自动恢复逻辑（ROS1 提交 `d82fe4e`） |
