@@ -522,6 +522,8 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
 |---|---|---|
 | ROS 节点启动即报 `KeyError: 'DB_PATH'` | `rob_arm.env` 缺少 `DB_PATH` | 补上绝对路径；不要用旧版模板 |
 | 后端启动报 `ModuleNotFoundError` / pydantic 版本错误 | 用了 Python 3.8 | 用 3.10+ 的 venv/conda |
+| 后端启动报 `No module named 'numpy'` | 升级代码后没重装后端依赖（图纸 3D 预览自 2026-12-13 起依赖 numpy） | 激活 venv 后 `pip install -r mes_web/ros_mes_hou/requirements.txt` |
+| 前端构建或 3D 预览报找不到 `three` | 升级代码后没重装前端依赖 | 在 `mes_web/ros_mes_front` 下 `npm install` |
 | ROS 节点报 `No module named rospy` | 在 ROS 终端激活了后端 venv | 退出 venv，重新 source ROS |
 | `VCI_OpenDevice` 失败 | `libusbcan.so` 路径错/无权限/USB 端口异常 | 改 `ZLG_LIBUSB_PATH`、`ldconfig`、udev 规则、换 USB 口 |
 | 后端起不来但 8000 被占用 | 旧进程未退出 | `ss -lntp \| grep 8000` 后结束旧进程 |
@@ -539,6 +541,7 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
 
 - **升级顺序**：停前端 → 停后端 → 停 roslaunch → 备份 `ros_database.db` → 替换代码 → 处理配置差异 → `catkin_make` → 按第 7 节顺序启动。
 - **配置差异**：每次升级对比 `robot_control_backend/rob_arm.env` 与 `deploy/config/rob_arm.env`，不要直接覆盖现场配置。
+- **依赖**：替换代码后必须重装前后端依赖——后端在 venv 里 `pip install -r mes_web/ros_mes_hou/requirements.txt`，前端在 `mes_web/ros_mes_front` 下 `npm install`。`requirements.txt` / `package.json` 变了却不重装时，后端会在导入期直接起不来（例如 2026-12-13 图纸 3D 预览引入 `numpy`，前端引入 `three`）。
 - **日志**：roslaunch 终端输出各节点日志；后端 uvicorn 标准输出；前端浏览器控制台。
 - **备份**：至少备份 `ros_database.db`、`mes_web/ros_mes_hou/app/uploads/`（如有）和现场 `rob_arm.env`、后端 `.env`。
 
