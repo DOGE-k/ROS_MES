@@ -1,5 +1,6 @@
 """Exercise the CLI against disposable Git repositories, never the developer's index."""
 
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import shutil
@@ -34,6 +35,23 @@ def table(todo="", done=""):
     return TABLE.format(todo=todo, done=done)
 
 
+@contextmanager
+def directory_alias(link, target):
+    """Make a disposable alias, then unlink just the alias, never its target."""
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(target.resolve(strict=True)), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+    try:
+        yield link
+    finally:
+        if os.name == "nt":
+            link.rmdir()
+        else:
+            link.unlink()
+
+
 class Repository(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="docs check ")
@@ -66,9 +84,10 @@ class Repository(unittest.TestCase):
         self.git("commit", "-qm", message)
         return self.git("rev-parse", "HEAD")
 
-    def check(self, *args, rc=0):
+    def check(self, *args, rc=0, cwd=None):
         result = subprocess.run([sys.executable, "-I", "-B", str(CHECK), *(args or ["--worktree"])],
-                                cwd=self.root, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                                cwd=cwd or self.root, env=self.env,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         text = result.stdout.decode("utf-8")
         self.assertEqual(rc, result.returncode, text)
         return text
@@ -155,6 +174,56 @@ class Repository(unittest.TestCase):
         self.put(PORT, table(done=f"| 1 | ➖ 说明 | {oid} | 文档 |"))
         self.save()
         self.assertIn("错误 0 | 提醒 0", self.pr())
+
+    def test_multiline_marker_at_title_or_message_end_only(self):
+        messages = [
+            f"修订 {MARKER}\n\n验证说明\n\nCo-authored-by: A <a@example.invalid>",
+            f"修订\n\n说明 {MARKER}",
+            f"修订\n\n正文 {MARKER}\n\nCo-authored-by: A <a@example.invalid>",
+            f"修订 {MARKER} 更多文字\n\n说明",
+            "修订\n\n[需移植ROS2",
+            "修订\n\n没有标记",
+        ]
+        ids = []
+        for i, message in enumerate(messages):
+            self.put("mes_web/文件.md", str(i))
+            ids.append(self.save(message))
+        self.put(LOG1)
+        self.put(PORT, table(done="\n".join(f"| 1 | ➖ {i} | {oid} | 说明 |"
+                                            for i, oid in enumerate(ids))))
+        self.save()
+        output = self.pr()
+        self.assertEqual(output.count("提交说明末尾缺少"), 4, output)
+        for i, sha in enumerate(ids):
+            self.assertEqual(sha[:12] in output, i >= 2, output)
+
+    def test_redirected_checkout_checks_actual_files(self):
+        self.put(PORT, table("| ✅ | 1 | 已完成 | 123abcd | 旧位置 |"))
+        self.put("未跟踪.md", "[缺](缺.md)")
+        with tempfile.TemporaryDirectory() as outer:
+            with directory_alias(Path(outer) / "仓库", self.root) as alias:
+                output = self.check(rc=1, cwd=alias)
+        self.assertIn("状态列为 ✅", output)
+        self.assertIn("未跟踪.md:1", output)
+        self.assertIn("错误 2", output)
+
+    def test_nested_redirect_cannot_read_external_document(self):
+        # A previously tracked directory becomes a redirect outside the checkout.
+        folder = self.root / "docs"
+        folder.rename(self.root / "原目录")
+        with tempfile.TemporaryDirectory() as outside:
+            target = Path(outside)
+            secret = target / "旧 文.md"
+            secret.write_text("[不能输出](外部内容.md)", encoding="utf-8")
+            with directory_alias(folder, target):
+                output = self.check(rc=2)
+            self.assertTrue(secret.is_file())
+        self.assertIn("未完成检查", output)
+        self.assertNotIn("外部内容", output)
+
+    def test_unreadable_markdown_does_not_pass(self):
+        self.put("坏编码.md").write_bytes(b"\xff")
+        self.assertIn("未完成检查", self.check(rc=2))
 
     def test_pr_uses_merge_base_and_is_replayable(self):
         self.put("mes_web/仅基线.py")

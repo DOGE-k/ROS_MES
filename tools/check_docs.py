@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import posixpath
 import re
+import stat
 import subprocess
 import sys
 from urllib.parse import unquote
@@ -66,10 +67,16 @@ def worktree(index, base, files):
         if name not in index and name not in others:
             files.pop(name, None)
             continue
-        path = Path(name)
-        if path.is_symlink():
+        try:
+            mode = Path(name).lstat().st_mode
+        except (FileNotFoundError, NotADirectoryError):
+            if name in others:
+                raise RuntimeError(f"{name} 在检查期间消失，请重试")
+            files.pop(name, None)
+            continue
+        if stat.S_ISLNK(mode):
             files[name] = "120000", None
-        elif path.is_file():
+        elif stat.S_ISREG(mode):
             files[name] = "100644", None
         elif name in index and index[name][0] == "160000":
             files[name] = index[name]
@@ -122,13 +129,14 @@ class Snapshot:
                 wanted[name] = oid
 
         objects = blobs(sorted({oid for oid in wanted.values() if oid}))
+        # An ancestor of the checkout (e.g. Windows TEMP) may itself be a
+        # junction. Resolve that prefix once, never a redirect *inside* it.
+        root = Path.cwd().resolve(strict=True) if None in wanted.values() else None
         for name, oid in wanted.items():
             if oid is None:
-                # Refuse links, junctions and directory aliases outside the checkout.
-                path = Path(name)
-                if path.resolve(strict=True) != Path.cwd() / path:
-                    self.notes.append(Finding(name, 1, "路径包含重定向，未读取，请核对实际位置"))
-                    continue
+                path = root / name
+                if not path.is_relative_to(root) or path.resolve(strict=True) != path:
+                    raise RuntimeError(f"{name} 路径包含仓内重定向，未读取，请核对实际位置")
                 raw = path.read_bytes()
             else:
                 raw = objects[oid]
@@ -301,8 +309,9 @@ def check_port(before, after, changed, commits):
             elif not ids and not re.search(r"ROS2\s*专项|mes_web_ros2/|无来源", source):
                 yield Finding(PORT, line, "来源列未识别到提交号，请区分 ROS1 来源与 ROS2 专项")
     for sha, message in commits.items():
-        if not message.rstrip().endswith(MARKER):
-            yield Finding("mes_web/", 1, f"{sha[:12]} 提交说明末尾缺少 {MARKER}，请复核来源范围")
+        title = message.partition("\n")[0]
+        if not (title.rstrip().endswith(MARKER) or message.rstrip().endswith(MARKER)):
+            yield Finding("mes_web/", 1, f"{sha[:12]} 首行标题和提交说明末尾缺少 {MARKER}，请复核来源范围")
         if not any(sha.startswith(source) for source in sources):
             yield Finding(PORT, 1, f"来源列未匹配 {sha[:12]}，请核对来源号、变基或压缩记录")
 
@@ -447,7 +456,11 @@ def main():
     if git("rev-parse", "--show-prefix").strip():
         raise RuntimeError("请在仓库根目录执行检查")
     before, after, changed, commits = snapshots(args)
-    findings = [f for f in after.notes if f.path in changed]
+    for note in after.notes:
+        if note.path in changed:
+            raise RuntimeError(f"{note.path} {note.message}")
+    findings = [Finding(path, 1, "符号链接或子模块未读取，请人工核对")
+                for path in changed & after.opaque if path.lower().endswith((".md", ".markdown"))]
     findings.extend(registration(before, after, changed))
     findings.extend(check_port(before, after, changed, commits))
     findings.extend(check_links(before, after))
