@@ -11,6 +11,17 @@
 
 ---
 
+## 2026-12-13（图纸管理 3D 离线预览，已完成本地软件验收）
+
+- [图纸端点](../ros_mes_hou/app/api/endpoints/drawing.py)新增登录只读 GET `/api/drawing/{drawing_id}/preview-3d`，使用[预览配置](../ros_mes_hou/app/core/config.py)和[独立计算服务](../ros_mes_hou/app/services/drawing_preview.py)完成坐标校验、PCA、落位、模块切分、五臂选点、三轴逆解和显示抽稀。新增 NumPy，未改表、原图、ROS、微调或三视图。字段见[接口文档 §9.2.1](ROS_MES_前后端接口字段文档.md#921-图纸管理-3d-离线预览)。
+- [图纸列表](../ros_mes_front/src/components/Main/DrawingManage/DrawingManage.vue)按需加载[预览弹窗](../ros_mes_front/src/components/Main/DrawingManage/Drawing3DPreviewDialog.vue)。更新前端 API、类型、依赖和锁文件，新增 Three.js 场景、四片[机械臂网格及零位矩阵](../ros_mes_front/public/sim/arm_meshes.json)、托盘分带、点云和托举点标注。支持聚焦、视角与图层切换、局部增补、手动调角、平滑归零和恢复逆解。关闭时回收 WebGL 资源。参考包只提取网格和首臂标定数据，[设计稿](图纸管理3D预览功能设计方案.md)原位标记实施状态与算法差异。
+- Windows，独立 Python 3.12.7 环境和测试库，后端 `python -m unittest discover -s tests -p test_drawing_preview_3d.py` 13 项、`python -m unittest discover -s tests` 354 项、`python -m pytest tests -q` 356 项均通过。Node 24.14，`npm run test:drawing` 17 项、`npm run test:finetuning` 219 项及 `npm run build` 通过。Vite 提示主包和懒加载 3D 分块超过 500 kB，后者 gzip 约 146 kB。
+- 仅在本机回环地址挂载图纸列表、真实预览路由和认证，页面外壳 CAN、局部停、急停状态用只读替身。Chrome 在 1536×864 与 1366×768 下交替打开两张真图副本共 7 次，模型请求 1 次。正常预览无外部请求、写请求、控制台错误或 WebGL 警告，另测空点云如期返回 422。手动增加 (2,1) 后原 5 个编号投影不动，重复与越界均拒绝。
+- `ace6685…` 800 点，模块 17 第 3 臂可达。`772de5e…` 29,346 点，模块 19 含 1 个远点，模块 113 含其余 29,345 点，2 臂可达。按逆解数值驱动网格，取吸盘上表面中心对比 `target_cm`，3 个可达点最大水平误差 0.000819 cm，最大高度误差 0.000800 cm。另测 42,000 点合成夹具，显示 30,000 点，9 模块 45 臂最大水平误差 0.001827 cm。[前端专项](../ros_mes_front/tests/drawing-preview.test.mjs)另覆盖 192 组关节组合。
+- 未做现场部署、ROS 或真机测试。浏览器需支持 WebGL 2 和 gzip 流解压。现有 ROS 对接清单及库表文档无协议、表结构变化。ROS2 按[待移植清单](../../mes_web_ros2/docs/ROS2_移植清单.md)独立跟进。
+
+---
+
 ## 2026-12-13（ROS1 文档检查入口和多行提交说明，已完成）
 
 - [本线入口](../AGENTS.md)补上从本目录返回仓库根运行检查的步骤。ROS1 标记可放在首行标题末尾或完整说明末尾，正文中间的标记仍提醒。

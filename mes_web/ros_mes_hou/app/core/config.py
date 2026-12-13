@@ -50,6 +50,18 @@ class Settings:
     PROJECT_ROOT: str = os.getenv("PROJECT_ROOT") or _find_project_root(BACKEND_ROOT)
     # 数据库文件位于仓库根目录
     DATABASE_URL: str = os.getenv("DATABASE_URL", f"sqlite:///{os.path.join(PROJECT_ROOT, 'ros_database.db')}")
+    # 图纸离线预演的本地参数，不读取 ROS 配置或连接设置。
+    PREVIEW_MODULE_SIZE_X_CM: float = float(os.getenv("PREVIEW_MODULE_SIZE_X_CM", "10.0"))
+    PREVIEW_MODULE_SIZE_Y_CM: float = float(os.getenv("PREVIEW_MODULE_SIZE_Y_CM", "50.0"))
+    PREVIEW_ARM_TIP_ZERO_CM: float = float(os.getenv("PREVIEW_ARM_TIP_ZERO_CM", "12.5"))
+    PREVIEW_WORKPIECE_CLEARANCE_CM: float = float(os.getenv("PREVIEW_WORKPIECE_CLEARANCE_CM", "0.0"))
+    PREVIEW_ROTATION_MIN_DEG: float = float(os.getenv("PREVIEW_ROTATION_MIN_DEG", "-180.0"))
+    PREVIEW_ROTATION_MAX_DEG: float = float(os.getenv("PREVIEW_ROTATION_MAX_DEG", "180.0"))
+    PREVIEW_SWING_MIN_DEG: float = float(os.getenv("PREVIEW_SWING_MIN_DEG", "0.0"))
+    PREVIEW_MAX_SWING_DEG: float = float(os.getenv("PREVIEW_MAX_SWING_DEG", "20.0"))
+    PREVIEW_TELESCOPIC_MIN_MM: float = float(os.getenv("PREVIEW_TELESCOPIC_MIN_MM", "-20.0"))
+    PREVIEW_TELESCOPIC_MAX_MM: float = float(os.getenv("PREVIEW_TELESCOPIC_MAX_MM", "20.0"))
+    PREVIEW_MAX_RENDER_POINTS: int = int(os.getenv("PREVIEW_MAX_RENDER_POINTS", "30000"))
     # ROS 端脚本目录（robot_control_backend/scripts），供按需拉起底层脚本；
     # ROS2 部署或脚本换位置时，用环境变量 ROS_SCRIPTS_DIR 覆盖即可
     ROS_SCRIPTS_DIR: str = os.getenv(
