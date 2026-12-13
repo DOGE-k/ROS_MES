@@ -14,6 +14,7 @@
 - [运行与兼容注意事项](#6-运行与兼容注意事项)
 - [版本适配](#7-ros1ros2-适配)
 - [业务管理接口](#9-业务管理接口基准补充)
+- [图纸管理 3D 离线预览](#921-图纸管理-3d-离线预览)
 - [数据库字段](#10-数据库表字段基准补充)
 - [认证矩阵](#11-认证矩阵基准补充)
 
@@ -644,6 +645,7 @@ ROS 模拟时，串口/硬件检查和大屏底层工具不拉起 ROS/串口脚�
 - **GET `/api/dashboard/stats`**（免认证）→ 7 项 `{label, value, unit, trend}`：`deviceStatus, taskCount, faultCount, onlineUsers, responseTime, concurrency, deviceConnections`
 - **图纸 `/drawing`（登录）**：`drawing_to_dict` = `drawingId, drawingName, drawingDescription, drawingFile, creatorId, createTime, modifyTime, latestVersionId, delFlag, notes`
   - GET `/`（query `keyword?`, `for_tuning=false`；微调可传 true 获取带来源标记及 mock 内置示例的选择列表，详见 §2.7）、GET `/{id}`、GET `/{id}/versions`、GET `/{id}/file` → `{content(前10000字符), fullLength, truncated}`
+  - GET `/{drawing_id}/preview-3d` 读取当前图纸的完整 JSON 并离线计算，详见 §9.2.1。
   - POST `/import`（FormData：`drawing_name`✔, `drawing_description`, `drawing_id?`(有则追加新版本), `file`(.json)✔）
   - PUT `/{id}`（FormData：`drawing_name?`, `drawing_description?`, `notes?`）、DELETE `/{id}`（软删除）
 - **工作 `/work`（登录，⚠ 参数走 query string）**：`work_to_dict` = `Work_ID, Workname, WorkDescript, Drawing_ID, Module_ID, Device_id(=Module_ID), unit_id, sensor_id, data, creater_id, Createtime, Modifytime, del_flag, Notes`
@@ -658,6 +660,29 @@ ROS 模拟时，串口/硬件检查和大屏底层工具不拉起 ROS/串口脚�
   - GET `/list`（query `keyword?, status?, drawing_id?, workflow_id?`）、GET/PUT/DELETE `/{id}`
   - POST `/{id}/start|pause|resume|finish|dispatch`（dispatch：仅 "0" 可调度，其余运行中任务置 "2"）
   - GET `/{id}/tracing`（operate_type：0 启动/1 暂停/2 唤醒/3 结束/4 进度/5 调度/6 删除）、GET `/{id}/works`、POST `/{id}/progress`（body `Notes`✔；前端将工件记录 JSON 字符串化存入）
+
+### 9.2.1 图纸管理 3D 离线预览
+
+在[图纸列表](../ros_mes_front/src/components/Main/DrawingManage/DrawingManage.vue)点击「3D 预览」。[弹窗](../ros_mes_front/src/components/Main/DrawingManage/Drawing3DPreviewDialog.vue)调用 `getDrawingPreview3DApi` → [GET `/api/drawing/{drawing_id}/preview-3d`](../ros_mes_hou/app/api/endpoints/drawing.py) → [本地 NumPy 计算](../ros_mes_hou/app/services/drawing_preview.py)。需要登录，路径参数为整数，没有请求体。只读当前未删除图纸，文件解析后的实际路径须在后端 `app/uploads/drawings/` 或项目 `Drawing/` 内。使用预览自己的 [PREVIEW_* 配置](../ros_mes_hou/app/core/config.py)，与三视图、连接模式和绑定会话独立。不写库、不发布话题、不调用控制接口。
+
+支持带「虚拟部件列表 → 坐标列表 → 全局X(mm)、全局Y(mm)、全局Z(mm)」的图纸、含 `points` 的对象（`unit` 取 `mm` 或 `cm`，缺省 mm）和裸 N×3 数组（mm）。这里只说明预览读取能力，既有导入接口的校验规则不变。未登录或凭证失效返回 401，账号锁定 403，图纸或可读取的文件不存在 404，非法 JSON、空点云、非有限数、维度、单位或编号范围错误 422，错误说明见 `detail`。
+
+成功返回 `code=200`、`message="获取图纸 3D 预览成功"` 和以下 `data`。除注明可空外均必返非空，坐标单位 cm，角度单位 °，相对零位伸缩单位 mm。
+
+| 位置 | 字段及类型 | 说明 |
+|---|---|---|
+| 顶层 | `drawing_id` 整数、`drawing_name` 字符串、`is_simulated_preview` 布尔 | 当前图纸 ID、名称（无名称为空串）、固定 true |
+| 顶层 | `point_count_total`、`point_count_rendered` 整数，`points` 三元数值数组列表 | 完整点数、返回点数、摆正落位后的 XYZ。超过 30,000 点（可配置）仅对显示按种子 42 抽稀，选点和逆解仍用全量数据 |
+| `bbox` | `min`、`max` 各为三元数值数组 | 全量点云包围盒的两个角 |
+| `module_spec` | `size_x_cm`、`size_y_cm`、`arm_tip_zero_cm`、`swing_max_deg`、`telescopic_min_mm`、`telescopic_max_mm` 均为数值 | 默认依次为 10、50、12.5、20、-20、20 |
+| `modules[]` | `grid_x`、`grid_y`、`module_id`、`point_count` 整数，`origin_cm` 二元数组 | 列行从 1 起，每轴最多 15，编号为列 × 16 + 行。给出全量点数和左下角 XY，空模块跳过 |
+| `arms[]` | `module_id`、`arm_index`、`unit_id` 整数，`base_cm` 三元数组 | 模块内 1～5 臂，业务号为臂序 × 32，基座 XYZ |
+| `arms[]` | `strategy`、`unreachable_reason` 字符串，`is_reachable` 布尔 | `normal` 可达时原因空串，`no_material` 无料、`unreachable` 不可达时返回中文原因 |
+| `arms[]` | `target_cm` 三元数组，`j1_deg`、`j2_deg`、`j3_mm` 数值 | 托举点、旋转、摆动和伸缩，非可达时这四项均为 null |
+
+场景按 Z 高度着色，中间色取渲染点的中位高度。点集中在单个模块且占比超过 95% 时优先聚焦主体，点「全景」可看全部模块。右侧两表分别显示原始逆解与本地姿态，悬停逆解行可查看原因。手动旋转限 ±180°，摆动从 0° 到配置上限，伸缩按返回行程。左侧 1～8 列、行补入的模块只存在于弹窗，初始五臂为零位，`manual` 仅为页面标记。添加不移动相机，点击组标题聚焦。关闭清除调角和补入项。
+
+校准方式、与 ROS 源码的差异和复测入口见[设计稿状态](图纸管理3D预览功能设计方案.md)及[改动记录](ROS_MES_前后端改动记录.md)。预览展示计划姿态，不反映现场反馈、碰撞检测或执行结果。
 
 ### 9.3 设备四层 CRUD `/model` `/device` `/unit` `/sensors`（均免认证）
 

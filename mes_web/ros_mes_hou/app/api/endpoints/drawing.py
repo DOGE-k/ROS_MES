@@ -2,13 +2,16 @@ import json
 import os
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
+from app.core.config import settings
 from app.db import models
 from app.db.database import get_db
+from app.services.drawing_preview import DrawingPreviewError, build_drawing_preview
 
 router = APIRouter()
 
@@ -115,6 +118,47 @@ def get_drawing(
         "code": 200,
         "message": "获取图纸详情成功",
         "data": drawing_to_dict(drawing),
+    }
+
+
+@router.get("/{drawing_id}/preview-3d")
+def get_drawing_preview_3d(
+    drawing_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    drawing = db.query(models.Drawing).filter(
+        models.Drawing.Drawing_ID == drawing_id, models.Drawing.del_flag == False
+    ).first()
+    if not drawing:
+        raise HTTPException(404, "图纸不存在")
+
+    try:
+        path = Path(drawing.Drawingfile or "").resolve()
+        # 兼容早期仓库 Drawing/ 图纸，拒绝经符号链接指向两处图纸目录外的文件。
+        roots = (Path(UPLOAD_DIR), Path(settings.PROJECT_ROOT) / "Drawing")
+        if not any(path.is_relative_to(root.resolve()) for root in roots) or not path.is_file():
+            raise HTTPException(404, "图纸文件不存在")
+        with path.open(encoding="utf-8-sig") as file:
+            payload = json.load(file)
+    except (ValueError, RecursionError) as exc:
+        raise HTTPException(422, "图纸 JSON 格式不正确") from exc
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(404, "图纸文件不存在或无法读取") from exc
+
+    try:
+        preview = build_drawing_preview(payload, settings)
+    except DrawingPreviewError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {
+        "code": 200,
+        "message": "获取图纸 3D 预览成功",
+        "data": {
+            "drawing_id": drawing.Drawing_ID,
+            "drawing_name": drawing.Drawingname or "",
+            "is_simulated_preview": True,
+            **preview,
+        },
     }
 
 

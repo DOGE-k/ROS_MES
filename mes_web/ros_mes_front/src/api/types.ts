@@ -86,6 +86,50 @@ export interface DrawingItem {
 	notes: string;
 }
 
+export type PreviewPoint = [number, number, number];
+
+export interface DrawingPreviewModuleItem {
+	module_id: number;
+	grid_x: number;
+	grid_y: number;
+	origin_cm: [number, number];
+	point_count: number;
+}
+
+export interface DrawingPreviewArmItem {
+	module_id: number;
+	arm_index: number;
+	unit_id: number;
+	base_cm: PreviewPoint;
+	target_cm: PreviewPoint | null;
+	strategy: 'normal' | 'no_material' | 'unreachable';
+	is_reachable: boolean;
+	j1_deg: number | null;
+	j2_deg: number | null;
+	j3_mm: number | null;
+	unreachable_reason: string;
+}
+
+export interface DrawingPreview3D {
+	drawing_id: number;
+	drawing_name: string;
+	is_simulated_preview: true;
+	point_count_total: number;
+	point_count_rendered: number;
+	points: PreviewPoint[];
+	bbox: { min: PreviewPoint; max: PreviewPoint };
+	module_spec: {
+		size_x_cm: number;
+		size_y_cm: number;
+		arm_tip_zero_cm: number;
+		swing_max_deg: number;
+		telescopic_min_mm: number;
+		telescopic_max_mm: number;
+	};
+	modules: DrawingPreviewModuleItem[];
+	arms: DrawingPreviewArmItem[];
+}
+
 export interface DrawingVersionItem {
 	versionId: number;
 	drawingId: number;

@@ -21,7 +21,7 @@
 | 微调、反馈、回执、ROS 适配 | [后端与 ROS 接口对接状态清单](docs/后端与ROS接口对接状态清单.md)，再按需读[共享三轴契约](../docs/ROS_MES_前后端ROS接口清单_三轴版_V2.1.md) | 后端 `app/ros/`、`app/api/endpoints/control.py`、`module.py`；前端 `FineTuningPage.vue` |
 | 最近改动、遗留事项、验证边界 | [前后端改动记录](docs/ROS_MES_前后端改动记录.md)的近期条目和遗留清单 | 先以当前工作树和代码复核，旧日志不是当前功能清单 |
 | 新代码命名 | [前后端命名规范](docs/ROS_MES_前后端命名规范.md) | 沿用现有兼容接口，不借小任务批量重命名 |
-| 图纸管理 3D 预览 | [离线预演设计稿](docs/图纸管理3D预览功能设计方案.md)（仅设计，实施前另核字段审核与授权） | 现有 `DrawingManage.vue`，不把方案当成已上线接口 |
+| 图纸管理 3D 预览 | [现行接口 §9.2.1](docs/ROS_MES_前后端接口字段文档.md#921-图纸管理-3d-离线预览)和[设计及校准记录](docs/图纸管理3D预览功能设计方案.md) | `Drawing3DPreviewDialog.vue`、`app/services/drawing_preview.py`。只读离线计算，不调用 ROS 或微调，已做本地软件验收 |
 | 部署 | [共享部署指南](../deploy/README_DEPLOY.md) | 区分前后端设置与 ROS 硬件设置 |
 
 无需每次读完全部历史或归档。`docs/archive/` 是历史资料，不能直接当现行实现或待办执行。
