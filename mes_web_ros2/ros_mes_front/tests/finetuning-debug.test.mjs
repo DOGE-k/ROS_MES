@@ -34,7 +34,7 @@ const bindings = `Object.assign(module.exports, {
   armList, armProfiles, armIdList, selectedArmRowId, imuFeedback, pointCloudViews,
   confirmInitConfig, handleArmSwitch, handleSaveConfig, confirmAdjustments, calibrateMode,
   batchState, pollBatch, interruptBatch, acknowledgeBatch, openConfiguration, connectionChanged, resetControlState,
-  applyFeedback, deviceFaults, openDrawingDialog, togglePointCloudViews,
+  applyFeedback, deviceFaults, openDrawingDialog, togglePointCloudViews, switchToBoundArm, stepProgressInfo,
   confirmedSeg, feedbackMarks, feedbackClock, feedbackConnected, fieldStatus, displayFeedback, ackEvents, deviceEvents,
   relativeAxisValue, displayAxisFeedback, axisFeedbackLabel, finetuningPreflightEnabled,
   displayAxisInitial, displayAxisTarget, displayAxisCurrent, axisInitialVisible, axisCurrentLabel, axisBaselineLocked,
@@ -88,7 +88,12 @@ function setup(t, options = {}) {
   let timeoutSequence = 0;
   const units = options.units || [{ id: 1, Unit_ID: 32 }, { id: 2, Unit_ID: 64 }];
   const api = {
-    async getUnitsByDeviceApi(seg) { calls.unitsFor = seg; return { data: units }; },
+    async getUnitsByDeviceApi(seg) {
+      calls.unitsFor = seg;
+      calls.unitsHistory = calls.unitsHistory || [];
+      calls.unitsHistory.push(seg);
+      return { data: typeof options.unitsBySeg === 'function' ? options.unitsBySeg(seg) : units };
+    },
     async getDrawingListApi() {
       calls.drawings++;
       if (options.failDrawings) throw new Error('drawing service unavailable');
@@ -159,9 +164,14 @@ function setup(t, options = {}) {
     { localStorage: localStore, sessionStorage: snapshotStore });
   const scope = vue.effectScope();
   t.after(() => { unmounted.forEach(callback => callback()); scope.stop(); });
+  const routeQuery = { ...(options.query || { module_id: 0, device_id: 0, x: 1, y: 1 }) };
+  let workbenchResume = null;
   const page = scope.run(() => evaluate(descriptor.scriptSetup.content, {
     vue: { ...vue, onMounted(callback) { mounted.push(callback); }, onBeforeUnmount(callback) { unmounted.push(callback); } },
-    'vue-router': { useRoute: () => ({ query: options.query || { module_id: 0, device_id: 0, x: 1, y: 1 } }), useRouter: () => ({ push: target => navigations.push(target) }) },
+    'vue-router': {
+      useRoute: () => ({ query: routeQuery }),
+      useRouter: () => ({ push: target => navigations.push(target), replace: target => navigations.push(target) }),
+    },
     'element-plus': { ElMessageBox: { confirm: async () => { if (options.cancelAcknowledge) throw new Error('cancel'); } }, ElMessage: { success: text => messages.push(['success', text]), info: text => messages.push(['info', text]), warning: text => warnings.push(text), error: text => errors.push(text) } },
     '@element-plus/icons-vue': { ArrowLeft: {} },
     '@/api/rosApi': { ...api, async getFineTuningDrawingOptions() {
@@ -181,7 +191,9 @@ function setup(t, options = {}) {
       },
       async resumeControlSession(id) {
         calls.resumes++;
-        return { data: options.resume ? options.resume(id) : { valid: false, reason: 'missing', session: null } };
+        if (options.resume) return { data: options.resume(id) };
+        if (workbenchResume) return { data: workbenchResume(id) };
+        return { data: { valid: false, reason: 'missing', session: null } };
       },
       async closeControlSession(id) { calls.closes++; return { data: { id } }; },
     },
@@ -226,6 +238,7 @@ function setup(t, options = {}) {
     WebSocket: FeedbackSocket, console: { warn() {}, error() {}, log() {} },
   }, bindings));
   return { page, calls, settings, warnings, errors, messages, navigations, timers, storages: { local: localStore, session: snapshotStore },
+    options, routeQuery, setWorkbenchSession: (fn) => { workbenchResume = fn; },
     sessionSettings: () => sessionModule.useFineTuningSessionStore(container),
     advance(milliseconds) { now += milliseconds; timers.forEach(callback => callback()); },
     elapseWithoutTimers(milliseconds) { now += milliseconds; },
@@ -241,9 +254,44 @@ function setup(t, options = {}) {
 }
 
 async function enter(harness, arms = [1]) {
+  const customUnits = harness.options.units;
+  const unitIds = arms.map(rowId => {
+    const matched = Array.isArray(customUnits)
+      ? customUnits.find(u => Number(u.Unit_id ?? u.id) === Number(rowId))
+      : null;
+    if (matched) return Number(matched.Arm_id ?? matched.Unit_ID);
+    return rowId * 32;
+  });
+  const seg = harness.options.seg ?? 0;
+  const rawModule = harness.routeQuery.module_id;
+  const parsedModule = encoding.parseSeg(rawModule);
+  const modId = parsedModule !== null ? parsedModule : 0;
+  const devId = harness.routeQuery.device_id !== undefined ? Number(harness.routeQuery.device_id) : modId;
+  const session = {
+    id: 'session-1',
+    module_id: modId,
+    device_id: devId,
+    x: 1,
+    y: 1,
+    seg,
+    unit_ids: unitIds,
+    bindings: [{ module_id: modId, device_id: devId, x: 1, y: 1, seg, unit_ids: unitIds }],
+    connection_revision: harness.options.connectionRevision ?? null,
+    creator_id: 1,
+    created_at: '2026-12-01T00:00:00Z',
+    last_active_at: '2026-12-01T00:00:00Z',
+    expires_at: null,
+    invalidated_at: null,
+    invalid_reason: null,
+  };
+  harness.setWorkbenchSession(() => ({ valid: true, reason: null, session }));
+  harness.routeQuery.session = 'session-1';
+  harness.routeQuery.from_workbench = '1';
   await harness.mount();
-  harness.page.draftInitConfig.unitRowIds = arms;
-  await harness.page.confirmInitConfig();
+  if (!harness.page.isDebugMode) {
+    harness.page.openDrawingDialog();
+    await harness.page.confirmInitConfig();
+  }
 }
 
 function relativeBatch(payload, starts) {
@@ -540,7 +588,7 @@ test('drawing redispatch starts a new observation generation for the confirmed a
   assert.notEqual(h.page.drawingBaselines['32'].generation, previous);
   assert.equal(h.page.drawingBaselines['32'].values, null);
   assert.equal(h.page.drawingBaselines['64'].values, null);
-  assert.equal(h.calls.coordinates.length, 3);
+  assert.equal(h.calls.coordinates.length, 2);
 });
 
 test('failed drawing requests cannot freeze the positions observed during the request', async t => {
@@ -588,16 +636,17 @@ for (const visited of [false, true]) {
   });
 }
 
-test('a late module confirmation cannot recreate binding or baseline after connection changes', async t => {
-  const started = deferred(), confirmation = deferred();
-  const h = setup(t, { confirm: async () => { started.resolve(); return confirmation.promise; } });
-  const entering = enter(h);
+test('a late session resume cannot recreate binding or baseline after connection changes', async t => {
+  const started = deferred(), resumed = deferred();
+  const h = setup(t, {
+    query: { module_id: 0, device_id: 0, x: 1, y: 1, session: 'late-session', from_workbench: '1' },
+    resume: async () => { started.resolve(); return resumed.promise; },
+  });
+  const mounting = h.mount();
   await started.promise;
   h.page.connectionChanged({ detail: { finetuning_preflight_enabled: false } });
-  confirmation.resolve({ code: 200, data: { seg: 0,
-    confirmations: [{ unit_id: 32, confirmed: true }], session: { id: 'late-session' },
-  } });
-  await entering;
+  resumed.resolve({ valid: true, reason: null, session: heldSession({ id: 'late-session' }) });
+  await mounting;
   assert.equal(h.page.confirmedSeg.value, null);
   assert.equal(h.page.confirmedUnitIds.value.length, 0);
   assert.equal(h.page.activeSession.value, null);
@@ -610,9 +659,7 @@ test('old socket callbacks cannot interrupt a new drawing observation', async t 
   await enter(h);
   const oldSocket = h.calls.sockets[0];
   h.page.connectionChanged({ detail: { finetuning_preflight_enabled: false } });
-  await h.page.openConfiguration();
-  h.page.draftInitConfig.unitRowIds = [1];
-  await h.page.confirmInitConfig();
+  await enter(h);
   const socket = h.calls.sockets.at(-1);
   const receive = positions => positions.forEach((position, index) => socket.receive({
     module_id: 0, device_id: index + 1,
@@ -978,16 +1025,15 @@ test('out-of-tolerance arrival warns the operator but keeps dispatch available',
   assert.ok(h.warnings.some(text => String(text).includes('偏差超出容差')));
 });
 
-test('a restored completed batch can load drawings and begin a new configuration session', async t => {
+test('a restored completed batch redirects back to workbench when starting a new configuration', async t => {
   const h = setup(t, { debug: false, active: (_, unitId) => unitId === 32 ? batch() : null,
     poll: async () => batch({ status: 'completed', target_locked: false }) });
   await h.mount();
   assert.equal(h.calls.drawings, 0);
   await h.page.pollBatch();
   await h.page.openConfiguration();
-  assert.equal(h.calls.drawings, 1);
-  assert.equal(h.page.initDialogVisible.value, true);
-  assert.equal(h.page.draftInitConfig.drawingId, 7);
+  assert.equal(h.page.initDialogVisible.value, false);
+  assert.ok(h.navigations.includes('/ModuleManagement'));
   assert.equal(h.calls.adjusts.length, 0);
 });
 
@@ -1028,19 +1074,26 @@ test('settings are shared across pages, default off after reload, and reset on l
   assert.equal([...storage.keys()].some(key => /debug/i.test(key)), false);
 });
 
-test('debug initialization works with no drawings and does not request the drawing service', async t => {
+test('debug workbench entry works with no drawings and unauthenticated direct entry redirects to workbench', async t => {
+  const unbound = setup(t, { debug: true, noDrawings: true, failDrawings: true });
+  await unbound.mount();
+  assert.equal(unbound.calls.drawings, 0);
+  assert.equal(unbound.page.initDialogVisible.value, false);
+  assert.equal(unbound.page.isReady.value, false);
+  assert.ok(unbound.navigations.includes('/ModuleManagement'));
+
   const h = setup(t, { debug: true, noDrawings: true, failDrawings: true });
-  await h.mount();
+  await enter(h);
   assert.equal(h.calls.drawings, 0);
-  assert.equal(h.page.initDialogVisible.value, true);
-  assert.equal(h.page.isReady.value, false);
+  assert.equal(h.page.initDialogVisible.value, false);
+  assert.equal(h.page.isReady.value, true);
   assert.equal(h.navigations.length, 0);
 });
 
-test('debug entry still confirms selected arms but never sends drawings or opens pointcloud views', async t => {
+test('debug entry binds workbench arms and never sends drawings or opens pointcloud views', async t => {
   const h = setup(t, { debug: true });
   await enter(h, [1, 2]);
-  assert.deepEqual(Array.from(h.calls.confirms[0].unit_ids), [32, 64]);
+  assert.deepEqual(Array.from(h.page.confirmedUnitIds.value), [32, 64]);
   assert.equal(h.calls.coordinates.length, 0);
   assert.equal(h.page.isReady.value, true);
   assert.equal(h.page.initConfig.drawingId, 0);
@@ -1051,47 +1104,53 @@ test('debug entry still confirms selected arms but never sends drawings or opens
   assert.equal(h.calls.sockets.length, 1);
 });
 
-test('confirmation failure leaves the dialog open and prevents movement and saving', async t => {
-  const h = setup(t, { debug: true, confirm: async () => {
-    throw { response: { data: { detail: { reason: 'ROS handshake timed out' } } } };
-  } });
-  await enter(h);
+test('session resume transport failure surfaces warning and redirects back to workbench without opening legacy dialog', async t => {
+  const h = setup(t, {
+    debug: true,
+    query: { module_id: 0, device_id: 0, x: 1, y: 1, session: 'broken-session', from_workbench: '1' },
+    resume: () => { throw { response: { data: { detail: 'backend session store error' } } }; },
+  });
+  await h.mount();
   assert.equal(h.page.isReady.value, false);
-  assert.equal(h.page.initDialogVisible.value, true);
+  assert.equal(h.page.initDialogVisible.value, false);
+  assert.ok(h.navigations.includes('/ModuleManagement'));
+  assert.ok(h.warnings.some(text => String(text).includes('backend session store error')));
   await h.page.confirmAdjustments();
   await h.page.handleSaveConfig();
   assert.equal(h.calls.adjusts.length, 0);
   assert.equal(h.calls.saves.length, 0);
-  assert.equal(h.errors[0], 'ROS handshake timed out');
 });
 
-test('an unconfirmed arm in a successful HTTP response cannot enable controls', async t => {
-  const h = setup(t, { debug: true, confirm: async () => ({ code: 200, data: { confirmations: [{ unit_id: 32, confirmed: false }] } }) });
-  await enter(h);
-  assert.equal(h.page.isReady.value, false);
-  assert.equal(Object.keys(h.page.armProfiles).length, 0);
-});
-
-test('normal mode still requires available drawings and a selected drawing', async t => {
-  const missing = setup(t, { noDrawings: true });
-  await missing.mount();
-  assert.equal(missing.page.isDebugMode, false);
-  assert.equal(missing.page.isReady.value, false);
-  assert.ok(missing.navigations.some(path => /drawingmanage/i.test(path)));
-
-  const h = setup(t);
+test('a rejected session resume cannot enable controls or open legacy dialog', async t => {
+  const h = setup(t, {
+    debug: true,
+    query: { module_id: 0, device_id: 0, x: 1, y: 1, session: 'stale-session', from_workbench: '1' },
+    resume: () => ({ valid: false, reason: 'connection_changed', session: null }),
+  });
   await h.mount();
-  h.page.draftInitConfig.unitRowIds = [1];
+  assert.equal(h.page.isReady.value, false);
+  assert.equal(h.page.initDialogVisible.value, false);
+  assert.equal(Object.keys(h.page.armProfiles).length, 0);
+  assert.ok(h.navigations.includes('/ModuleManagement'));
+  assert.ok(h.warnings.some(text => String(text).includes('连接设置已变更')));
+});
+
+test('normal mode requires a selected drawing when redrawing', async t => {
+  const h = setup(t);
+  await enter(h);
+  const beforeCalls = h.calls.coordinates.length;
+  h.page.openDrawingDialog();
   h.page.draftInitConfig.drawingId = 0;
   await h.page.confirmInitConfig();
-  assert.equal(h.calls.confirms.length, 0);
-  assert.equal(h.page.isReady.value, false);
+  assert.equal(h.calls.coordinates.length, beforeCalls);
+  assert.ok(h.warnings.some(text => String(text).includes('必须选择一张图纸')));
 });
 
-test('normal mode confirms arms before dispatching drawings and saves the drawing association', async t => {
+test('normal mode dispatches drawings for the bound session and saves the drawing association', async t => {
   const h = setup(t);
   await enter(h, [1, 2]);
-  assert.deepEqual(h.calls.events, ['confirm', 'drawing', 'drawing']);
+  assert.equal(h.calls.coordinates.length, 1);
+  assert.equal(h.calls.coordinates[0].session_id, 'session-1');
   assert.equal(h.page.isReady.value, true);
   await h.page.handleSaveConfig();
   assert.equal(h.calls.saves[0].is_debug, false);
@@ -1209,11 +1268,17 @@ test('existing no-ROS simulation remains independent and can simulate saving wit
   assert.equal(h.calls.saves[0].drawing_id, null);
 });
 
-test('real entry requires the confirmed SEG instead of guessing it from the business module', async t => {
-  const h = setup(t, { debug: true, confirm: async () => ({ code: 200, data: { confirmations: [{ unit_id: 32, confirmed: true }] } }) });
-  await enter(h);
+test('real entry requires a valid confirmed SEG instead of guessing it from the business module', async t => {
+  const h = setup(t, {
+    debug: true,
+    query: { module_id: 0, device_id: 0, x: 1, y: 1, session: 'bad-seg', from_workbench: '1' },
+    resume: () => ({ valid: true, reason: null, session: { ...heldSession({ id: 'bad-seg' }), seg: null, bindings: [{ module_id: 0, device_id: 0, x: 1, y: 1, seg: null, unit_ids: [32] }] } }),
+  });
+  await h.mount();
   assert.equal(h.page.isReady.value, false);
+  assert.equal(h.page.initDialogVisible.value, false);
   assert.ok(h.errors.some(text => text.includes('SEG')));
+  assert.ok(h.navigations.includes('/ModuleManagement'));
 });
 
 test('foreign modules, wrong arm/type and missing module cannot update actual values', async t => {
@@ -1375,7 +1440,7 @@ test('ACK events show acceptance/rejection without changing measurements or retr
   assert.match(h.page.ackEvents.value[0].text, /收到接受回执/);
   assert.match(h.page.ackEvents.value[0].text, /不表示运动完成/);
   assert.equal(h.page.fieldStatus('rotation'), 'waiting');
-  h.page.applyFeedback({ ...ack, module_id: 17, result: 3, detail: 1 });
+  h.page.applyFeedback({ ...ack, module_id: 0, result: 3, detail: 1 });
   assert.match(h.page.ackEvents.value[0].text, /拒绝：参数越界/);
   h.page.applyFeedback({ ...ack, ack_msg: 4, result: 3 });
   assert.match(h.page.ackEvents.value[0].text, /MSG=4/);
@@ -1415,10 +1480,10 @@ test('foreign ACKs are isolated while ambiguous or legacy ACKs stay explicitly u
   const h = setup(t, { debug: true });
   await enter(h);
   const ack = { data_type: 'cmd_ack', module_id: 1, device_id: 1, ack_msg: 1, result: 0, detail: 0 };
-  h.page.applyFeedback({ ...ack, module_resolution: 'resolved', business_module_id: 18 });
+  h.page.applyFeedback({ ...ack, module_resolution: 'resolved', business_module_id: 14 });
   h.page.applyFeedback({ ...ack, device_id: 4, module_resolution: 'resolved', business_module_id: 0 });
   assert.equal(h.page.ackEvents.value.length, 0);
-  h.page.applyFeedback({ ...ack, module_resolution: 'ambiguous', module_candidates: [1, 0], business_module_id: null });
+  h.page.applyFeedback({ ...ack, module_resolution: 'ambiguous', module_candidates: [1, 17], business_module_id: null });
   assert.match(h.page.ackEvents.value[0].text, /归属待确认/);
   assert.match(h.page.ackEvents.value[0].raw, /module_candidates/);
   for (let index = 0; index < 25; index++) h.page.applyFeedback(ack);
@@ -1546,22 +1611,17 @@ test('a new initial configuration clears prior arm profiles and shares its newly
   await h.page.handleArmSwitch(1);
 
   session = 2;
-  await h.page.openConfiguration();
-  h.page.draftInitConfig.unitRowIds = [1, 2];
+  h.page.openDrawingDialog();
   h.page.draftInitConfig.drawingId = 9;
   await h.page.confirmInitConfig();
   assert.equal(h.page.isReady.value, true);
   assert.equal(h.page.initConfig.drawingId, 9);
-  assert.equal(h.page.batchState.value, null);
-  assert.equal(h.calls.coordinates.length, 4);
+  assert.equal(h.calls.coordinates.length, 2);
   await h.page.handleArmSwitch(2);
   assert.equal(h.page.initConfig.unitId, 64);
   assert.equal(h.page.initConfig.drawingId, 9);
   assert.equal(h.page.armProfiles['2'].drawingId, 9);
-  assert.equal(h.page.batchState.value, null);
   assert.match(h.page.pointCloudViews.value[0].url, /session-2\/drawing-9\/front/);
-  assert.equal(h.page.armList.device[0].current, 0);
-  assert.equal(h.page.armList.device[0].adjust, 0);
   assert.equal(h.calls.adjusts.length, 1);
 });
 
@@ -1893,16 +1953,18 @@ test('resume is refused when the requested module differs from the held session'
 
   await h.mount();
 
-  // 记录仍会滑动有效期，但绝不套用到另一个模块上
-  assert.equal(h.page.initDialogVisible.value, true);
+  // 不套用到另一个模块，且不再弹旧版 0/5 弹窗，直接拦回工作台
+  assert.equal(h.page.initDialogVisible.value, false);
   assert.equal(h.page.resumedFromSession.value, false);
   assert.equal(h.page.activeSession.value, null);
+  assert.ok(h.navigations.includes('/ModuleManagement'));
+  assert.ok(h.warnings.some(text => String(text).includes('未绑定目标模块')));
 });
 
-test('explicit session link with expired record warns and falls back to handshake', async t => {
+test('explicit session link with expired record warns and redirects to workbench', async t => {
   const h = setup(t, {
     debug: true,
-    query: { module_id: 0, device_id: 0, x: 1, y: 1, session: 'session-1' },
+    query: { module_id: 0, device_id: 0, x: 1, y: 1, session: 'session-1', from_workbench: '1' },
     localStorage: memoryStorage(SESSION_SETTINGS),
     sessionState: () => ({ session: null, latest: heldSession(), reason: 'expired' }),
     resume: () => ({ valid: false, reason: 'expired', session: null }),
@@ -1911,18 +1973,20 @@ test('explicit session link with expired record warns and falls back to handshak
   await h.mount();
 
   assert.equal(h.calls.confirms.length, 0);
-  assert.equal(h.page.initDialogVisible.value, true);
+  assert.equal(h.page.initDialogVisible.value, false);
+  assert.ok(h.navigations.includes('/ModuleManagement'));
   assert.ok(h.warnings.some(text => String(text).includes('已超过保持时长')));
 });
 
-test('session API is untouched when session hold is off', async t => {
+test('session API is untouched when session hold is off and unbound entry redirects to workbench', async t => {
   const h = setup(t, { debug: true });
 
   await h.mount();
 
   assert.equal(h.calls.sessions, 0);
   assert.equal(h.calls.resumes, 0);
-  assert.equal(h.page.initDialogVisible.value, true);
+  assert.equal(h.page.initDialogVisible.value, false);
+  assert.ok(h.navigations.includes('/ModuleManagement'));
 });
 
 test('handshake registers session and persists a local snapshot for the next visit', async t => {
@@ -1972,37 +2036,123 @@ test('ending the session closes the record and drops the local snapshot', async 
   assert.equal(snapshotStore.getItem('mes.finetuning.session.snapshot.session-1'), null);
 });
 
-// ========== 局部停（分级急停） ==========
-test('registered grid address 17 routes to SEG 0, missing or ambiguous address never selects a target', async () => {
-  const { descriptor } = parse(read('../src/components/Main/ModulePage/ModuleManagement.vue'));
+// ========== ROS2 V2 SEG 0、臂号 21~25 与失压 31~35 回归（PR #52） ==========
+test('registered grid address 17 routes to SEG 0, missing or ambiguous address never selects a target', async t => {
+  const workbench = parse(read('../src/components/Main/ModulePage/ModuleManagement.vue'));
+  const container = pinia.createPinia();
+  pinia.setActivePinia(container);
   const routes = [];
-  const page = evaluate(descriptor.scriptSetup.content, {
-    vue: { ...vue, onMounted() {} },
-    'element-plus': { ElMessage: { warning() {} } },
-    'vue-router': { useRouter: () => ({ push: route => routes.push(route) }) },
-    '@/api/rosApi': {}, '@/api/session': {}, '@/api/deviceEncoding': encoding,
-    '@/stores/debugSettings': { useDebugSettingsStore: () => ({}) },
-    '@/stores/fineTuningSession': { useFineTuningSessionStore: () => ({}) },
-  }, {}, 'Object.assign(module.exports, { deviceList, handleLockAndJump })');
-  await page.handleLockAndJump();
+  const confirms = [];
+  const sessionStoreMod = evaluate(read('../src/stores/fineTuningSession.ts'), { vue, pinia }, {
+    localStorage: memoryStorage(),
+    sessionStorage: memoryStorage(),
+  });
+  const scope = vue.effectScope();
+  t.after(() => scope.stop());
+  const page = scope.run(() => evaluate(workbench.descriptor.scriptSetup.content, {
+    vue: { ...vue, onMounted() {}, onBeforeUnmount() {} },
+    'element-plus': { ElMessage: { success() {}, warning() {}, error() {} }, ElMessageBox: { confirm: async () => {} } },
+    'vue-router': { useRoute: () => ({ query: {} }), useRouter: () => ({ push: target => routes.push(target) }) },
+    '@/api/rosApi': {
+      getDeviceListApi: async () => [],
+      getUnitsByDeviceApi: async seg => ({ data: seg === 0 ? [{ Unit_id: 10, Module_id: 0, Arm_id: 21, Unit_descript: '1号臂' }] : [] }),
+      createModule: async payload => {
+        confirms.push(payload);
+        return {
+          code: 200,
+          data: {
+            seg: payload.module_id,
+            session_id: 'sess-seg0',
+            session: {
+              id: 'sess-seg0', module_id: 0, device_id: 100, x: 1, y: 1, seg: 0, unit_ids: [21],
+              bindings: [{ module_id: 0, module_row_id: 100, device_id: 100, x: 1, y: 1, seg: 0, arm_ids: [21], unit_ids: [21] }],
+            },
+          },
+        };
+      },
+      getFineTuningDrawingOptions: async () => ({ data: [] }),
+      sendCoordination: async () => ({ code: 200, views: {} }),
+    },
+    '@/api/connectionSettings': { getConnectionSettings: async () => ({ data: { revision: 1, drawing_mode: 'skip' } }) },
+    '@/api/deviceEncoding': encoding,
+    '@/api/drawingBaseline': drawingBaseline,
+    '@/api/session': {
+      SESSION_REASON_LABELS: {},
+      closeControlSession: async () => ({}),
+      getControlSession: async () => ({ data: { session: null } }),
+      resumeControlSession: async () => ({ data: { valid: false, reason: 'missing', session: null } }),
+    },
+    '@/stores/debugSettings': debugModule,
+    '@/stores/fineTuningSession': sessionStoreMod,
+  }, {
+    window: { location: { protocol: 'http:', host: 'localhost:5174' }, addEventListener() {}, removeEventListener() {} },
+    performance: { now: () => 1000 },
+    setInterval: () => 1, clearInterval() {},
+    console: { warn() {}, error() {}, log() {} },
+  }, 'Object.assign(module.exports, { deviceList, currentModuleId, currentModuleSeg, loadUnitsForCurrentModule, handleBindSingleArm, boundCountForCell, enterFineTuningForArm });'));
+
+  // 未登记时不可匹配目标
+  assert.equal(page.currentModuleId.value, null);
+  assert.equal(page.currentModuleSeg.value, null);
+
+  // 坐标 (1,1)=17 唯一登记到 SEG 0
   page.deviceList.value = [{ DeviceAddress: 17, Device_ID: 0 }];
-  await page.handleLockAndJump();
-  page.deviceList.value.push({ DeviceAddress: 1, ModuleAddress: '0x11', Device_ID: 1 });
-  await page.handleLockAndJump();
+  assert.equal(page.currentModuleId.value, 0);
+  assert.equal(page.currentModuleSeg.value, 0);
+  await page.loadUnitsForCurrentModule();
+  await page.handleBindSingleArm();
+  assert.equal(confirms.length, 1);
+  assert.equal(confirms[0].module_id, 0);
+  assert.deepEqual(Array.from(confirms[0].unit_ids), [21]);
+  assert.equal(page.boundCountForCell(1, 1), 1);
+  page.enterFineTuningForArm(0, 21);
   assert.equal(routes.length, 1);
   assert.equal(routes[0].query.module_id, 0);
-  assert.equal(routes[0].query.device_id, 0);
+  assert.equal(routes[0].query.unit_id, 21);
+
+  // 同坐标登记冲突（歧义地址）时不再猜目标
+  page.deviceList.value.push({ DeviceAddress: 17, ModuleAddress: '17', Device_ID: 1 });
+  assert.equal(page.currentModuleId.value, null);
+  assert.equal(page.currentModuleSeg.value, null);
 });
 
 test('V2 zero route and fifth arm stop target the registered SEG and axis, not row IDs', async t => {
-  const h = setup(t, { debug: true, query: { module_id: '0', device_id: '100' },
-    units: [{ Unit_id: 200, Module_id: 0, Arm_id: 25 }] });
+  const h = setup(t, {
+    debug: true,
+    query: { module_id: '0', device_id: '100' },
+    units: [{ Unit_id: 200, Module_id: 0, Arm_id: 25 }],
+  });
   await enter(h, [200]);
   assert.equal(h.calls.unitsFor, 0);
-  assert.equal(h.calls.confirms[0].module_id, 0);
-  assert.equal(h.calls.confirms[0].unit_ids[0], 25);
+  assert.equal(h.page.initConfig.unitId, 25);
+  assert.equal(h.page.initConfig.unitRowId, 200);
   await h.page.stopAxis(2);
+  assert.equal(h.calls.stops.length, 1);
   assert.equal(h.calls.stops[0].module_id, 0);
+  assert.equal(h.calls.stops[0].device_id, 15);
+});
+
+test('cross-module switch queries target SEG instead of Module_row_id and normalizes V2 ORM units', async t => {
+  const h = setup(t, {
+    debug: true,
+    query: { module_id: '0', device_id: '100' },
+    units: [{ Unit_id: 200, Module_id: 0, Arm_id: 21 }],
+    unitsBySeg: seg => seg === 0
+      ? [{ Unit_id: 200, Module_id: 0, Arm_id: 21, Unit_descript: '0号模块臂1' }]
+      : seg === 3
+        ? [{ Unit_id: 305, Module_id: 3, Arm_id: 25, Unit_descript: '3号模块臂5' }]
+        : [],
+  });
+  await enter(h, [200]);
+  assert.equal(h.calls.unitsFor, 0);
+  await h.page.switchToBoundArm({
+    module_id: 3, module_row_id: 999, device_id: 999, x: 1, y: 2, seg: 3, arm_ids: [25], unit_ids: [25],
+  }, 25);
+  assert.equal(h.calls.unitsFor, 3);
+  assert.equal(h.page.initConfig.unitRowId, 305);
+  assert.equal(h.page.initConfig.unitId, 25);
+  await h.page.stopAxis(2);
+  assert.equal(h.calls.stops[0].module_id, 3);
   assert.equal(h.calls.stops[0].device_id, 15);
 });
 
@@ -2035,6 +2185,7 @@ test('local stop request wrapper preserves zero in both JSON and query params', 
   assert.equal(api.clearLocalStopHolds(0).params.module_id, 0);
 });
 
+// ========== 局部停（分级急停） ==========
 test('local stop state stays visible on the fine-tuning page', () => {
   // 模块停已统一到侧栏底部急停区，本页只保留与轴上下文相关的单轴停和状态提示
   assert.match(descriptor.template.content, /@click="stopAxis\(item\.index\)"/);

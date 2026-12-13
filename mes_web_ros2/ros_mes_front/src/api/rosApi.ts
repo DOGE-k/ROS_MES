@@ -172,6 +172,10 @@ export interface FineTuningBatch {
 		parameter_name: string; position: number; device_id: number; status: string;
 		start_position?: number | null; observed_delta?: number | null;
 		expected_position?: number | null; observed_angle?: number; deviation?: number | null; position_error?: number;
+		// 自适应进展看门狗透出的实时阶段与位置
+		phase?: "waiting_start" | "moving" | "completed" | "uncertain" | string;
+		started_at?: number | string | null;
+		last_position?: number | null;
 		// 到位误差超出容差时的提示：只记录，不阻止下发
 		warning?: string;
 		// 运动结论：moved 已动（默认）/ no_motion 人工标记未动 / unknown 无法判定
