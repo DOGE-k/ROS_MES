@@ -530,7 +530,7 @@ ROS 模拟时，串口/硬件检查和大屏底层工具不拉起 ROS/串口脚�
 | `position_valid`、`valid_fields` | 有效位置标志及有效字段名列表，IMU 分量独立校验 |
 | `data_type`、`feedback_type` | 本侧分类与中文标签 |
 | `simulated`、`connection_revision` | 反馈来源是否为后端模拟，以及产生该反馈的服务连接配置版本；模拟数据不作实测证明 |
-| `module_id_space` | 已知普通遥测为 `seg`，压力均值为 `business`，混合回执为 `mixed`，未知来源为 `unknown` |
+| `module_id_space` | 已知普通遥测为 `seg`，压力均值为 `business`，混合回执为 `mixed`，CAN 总线事件为 `system`，未知来源为 `unknown` |
 
 前端实际值只由归属明确且有效的样本更新；HTTP 请求回显及占位压力不能覆盖实测值。普通轴、瞬时压力和 IMU 按本次模块确认返回的 `seg`、当前机械臂轴号/臂级编号核验，不按轴号单独匹配，也不把所有话题一律当作 SEG。
 
@@ -541,8 +541,8 @@ ROS 模拟时，串口/硬件检查和大屏底层工具不拉起 ROS/串口脚�
 | `imu_pose` | `swing_angle/rotation_angle/x/y/z`，每个分量独立更新 |
 | `cmd_ack` | 回执事件提示，见下文 |
 | `axis_status`、`arrive_notification` | 后端批次消费者核验运行/目标到位/空闲；前端通过批次查询显示执行状态，另将到位事件 `angle`（0.01°/0.01mm）换算后补全该轴实测值，并在「到位 / 停止事件」卡片显示原始字段。事件不替代位置帧，也不单独改变批次判定 |
-| `stop_notification`、`axis_fault`、`limit_event`、`vacuum_loss_event` | 后端批次消费者遇到所属臂异常时停止后续下发；`stop_reason=1` 的正常停止可与其他证据组合判定完成。前端通过批次结果显示，停止事件另在「到位 / 停止事件」卡片显示原因；`axis_fault`/`limit_event`/`vacuum_loss_event` 另在「设备告警事件」卡片显示原始字段，**不依赖当前确认臂**（其他臂的故障同样可见），带 2~5 秒去重窗口，不参与批次判定 |
-| `can_fault` | CAN 总线级故障，`std_msgs/String` 的 `data` 内嵌 JSON：`state`(`ok`/`error`)、`message`、`detail`、`channel`、`timestamp`。前端在页面顶部显示常驻横幅，`state=ok` 时自动消失；字段缺失按 `error` 处理，解析失败不猜字段。`module_id_space=system`，不属于 SEG 或业务号 |
+| `stop_notification`、`axis_fault`、`limit_event`、`vacuum_loss_event` | 后端批次消费者遇到所属臂异常时停止后续下发；`stop_reason=1` 的正常停止可与其他证据组合判定完成。前端通过批次结果显示，停止事件另在「到位 / 停止事件」卡片显示原因；`axis_fault`/`limit_event`/`vacuum_loss_event` 另在「设备告警事件」卡片显示原始字段，**不依赖当前确认臂**（其他臂的故障同样可见），轴故障按轴号和故障位、限位按轴号和限位类型各去重 2 秒，失压按设备号去重 5 秒。卡片仅展示最近 20 条，不参与批次判定 |
+| `can_fault` | 总线级事件，`module_id_space=system`。`std_msgs/String` 的 `data` 为 JSON，包含 `state`、`message`、`detail`、`channel`、`timestamp`。缺失或无法解析的字段保留空值。全站顶栏和故障弹窗由 §3.3 的状态快照驱动，微调页不再渲染 CAN 横幅 |
 | `pressure_average` | 已转发，前端未展示；ROS 均值采样归属仍待核实 |
 | `error` | 连接异常信息；不能继续将旧数值显示为实时 |
 
@@ -563,6 +563,19 @@ ROS 模拟时，串口/硬件检查和大屏底层工具不拉起 ROS/串口脚�
 ### 3.2 大屏 `/api/ws/ws/robot_status`
 
 当前路由前缀与端点路径叠加，地址有双层 `/ws`。通过 Query `token` 校验 JWT，缺失/无效关闭 1008；接受后转发 `app/ros/base.py` 的 `stream_robot_data()` 文本流。底层数据源为 `web_data_node.py`，可用性与历史限制登记在状态清单；连接建立不证明有实时数据，本次不恢复 ROS 数据源。
+
+### 3.3 全站 CAN 连接状态
+
+[控制路由](../ros_mes_hou/app/api/endpoints/control.py)通过 `GET /api/control/can_status` 返回当前快照（响应的 `data`），`WS /api/control/can_status/ws` 建连后先发快照，随后在内容变化时推送。[全站顶栏](../ros_mes_front/src/components/Main/MainPage.vue)可点击查看状态详情。微调页的「设备告警事件」卡片仍展示轴故障、限位和失压。
+
+| 快照 `status` | 顶栏与弹窗 |
+|---|---|
+| `failed` | 进入故障时弹一次。持续故障只刷新内容，手动关闭不清除故障，重复上报不再次弹出 |
+| `connected` | ROS 已连通且当前无已知 CAN 故障。若 `confirmed_by_event=false`，只是默认显示正常，尚无设备事件确认 |
+| `ros_disconnected` | ROS 未连通，无法据此判断 CAN 已恢复 |
+| `mock` | 显示模拟模式，不能证明真实设备连接状态 |
+
+[状态管理](../ros_mes_front/src/stores/canStatus.ts)收到非 `failed` 快照就结束本轮故障并关闭故障弹窗。只有从 `failed` 直接转为 `connected` 才提示恢复。原始事件与快照的转换及现场待验项见[对接清单第 3 节](后端与ROS接口对接状态清单.md)。
 
 ## 4. 编号边界及外部契约
 

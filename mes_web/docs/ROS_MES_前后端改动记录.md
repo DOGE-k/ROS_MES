@@ -11,6 +11,27 @@
 
 ---
 
+## 2026-12-13（ROS1 文档维护 V1.1 第 0、1 阶段，已完成）
+
+- [本线入口](../AGENTS.md)补充修改前快照、现行文档与设计稿核对、全量登记和交付简报。两线清点和后续试运行条件见[实施方案](../../docs/ROS_MES_AI文档自动维护实施方案.md)。
+- 手工核对现行章节、相对链接及移植登记。未启用脚本、CI 或 Git hook。
+
+---
+
+## 2026-12-13（图纸管理 3D 预览，设计稿入库，功能未做）
+
+- 保留[原设计稿](图纸管理3D预览功能设计方案.md)，移除参考包路径中的个人目录。核对原稿章节及引用，未实现页面、接口或离线计算，未运行方案中的验收步骤。实际开发前仍须按仓库规则确认范围和字段审核。
+
+---
+
+## 2026-12-13（归档 ROS1 设备告警事件前端可见化设计，已完成）
+
+- [原设计稿](archive/设备告警事件前端可见化设计.md)已移入历史目录。见 2026-11-23 的四类告警实现记录及 2026-11-30 的全局 CAN 状态改造记录。轴故障、限位和失压仍在微调页查看，CAN 状态由全站顶栏和弹窗展示。
+- 同步修订[接口字段文档](ROS_MES_前后端接口字段文档.md)第 3 节与[对接状态清单](后端与ROS接口对接状态清单.md)第 3 节。对照 `hardware_node.py`、`rosbridge.py`、`MainPage.vue`、`canStatus.ts` 和 `FineTuningPage.vue` 核对重报、恢复和卡片去重。仅核源码和文档引用，未改业务代码。
+- ??? 部署版本、故障位、动作码、限位枚举、失压单位及真机表现仍待现场核验，见对接清单。
+
+---
+
 ## 2026-12-09（ROS1 联调与微调页面离页自动恢复原步骤，已完成）
 
 - **背景**：在「02 下发图纸」（下发前、下发中、下发成功后且从未进 03）或「03 姿态微调」操作期间，切侧边栏到其他页面再返回「机械臂联调与微调」（或浏览器后退），工作台会退回「01 逐台绑定」并丢失已绑清单、图纸下发状态与微调累计。本次为纯前端改动，不新增数据库表/字段、不改动后端接口、不给 `MainPage.vue` 套 `<keep-alive>`，且保持「微调会话保持」默认关闭及 F5 整页刷新原有语义。
@@ -321,7 +342,7 @@
 
 ## 2026-11-23（设备告警事件前端可见化 + can_fault 通道接通，已完成）
 
-- 设计依据见[设备告警事件前端可见化设计](设备告警事件前端可见化设计.md)。
+- 设计依据见[设备告警事件前端可见化设计（已归档）](archive/设备告警事件前端可见化设计.md)。
 - 核查结论：`axis_fault`/`limit_event`/`vacuum_loss_event` 后端早已归一化并订阅，前端无分支；`can_fault` 三端全缺（全仓 0 命中）。三类事件不是"没写分支所以忽略"，而是在 `applyFeedback` 的 `module_id_space !== 'seg'` 与 `module_id !== confirmedSeg` 过滤处被提前 return，`vacuum_loss_event` 走臂级编号（21~25）必然被丢弃。
 - 后端新增 `can_fault`（3 处）：[profile.py](../ros_mes_hou/app/ros/profile.py) 加 `feedback_can_fault` 话题（可用 `ROS_TOPIC_FEEDBACK_CAN_FAULT` 覆盖）；[rosbridge.py](../ros_mes_hou/app/ros/rosbridge.py) 加入 `feedback_topics` 订阅列表；[normalizer.py](../ros_mes_hou/app/ros/normalizer.py) 加独立分支——`std_msgs/String` 的 `data` 内嵌 JSON，与数值事件不同构，不能套 `event_fields`；解析 `state`/`message`/`detail`/`channel`/`timestamp`，解析失败或缺失保留 None 不猜字段，并显式清空 `position`/`position_valid` 防止异常帧污染实测值。`module_id_space=system`（不复用 `mixed`，避免与 `cmd_ack` 归属语义混淆）。
 - 前端调整过滤顺序（关键）：[FineTuningPage.vue](../ros_mes_front/src/components/Main/ModulePage/FineTuningPage.vue) 把告警判断提到 `cmd_ack` 同层、seg 与 unitId 过滤之前。副作用是**其他臂的故障也能看到**，这是有意为之——别的臂出故障操作员同样需要知道。
