@@ -31,9 +31,19 @@ export function getCanStatusApi() {
   });
 }
 
-export function getCanStatusWsUrl(): string {
+export function getCanStatusToken(): string {
+  try {
+    return typeof localStorage !== 'undefined' ? (localStorage.getItem('token') || '').trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+export function getCanStatusWsUrl(token = getCanStatusToken()): string | null {
+  const trimmed = token.trim();
+  if (!trimmed) return null;
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${protocol}//${window.location.host}/api/control/can_status/ws`;
+  return `${protocol}//${window.location.host}/api/control/can_status/ws?token=${encodeURIComponent(trimmed)}`;
 }
 
 export function formatCanStatusMeta(snapshot: CanStatusSnapshot | null): CanStatusDisplayMeta {

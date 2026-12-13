@@ -101,11 +101,13 @@
             <el-input-number v-model="inputY" :min="1" :max="8" size="small" controls-position="right" @change="syncCoordFromInputs" />
           </div>
           <div class="coord-summary">
-            <span class="coord-id">模块 {{ currentModuleId }}</span>
+            <span class="coord-id">{{ currentModuleId !== null ? `模块 ${currentModuleId}` : '未匹配模块' }}</span>
             <el-tag v-if="currentModuleSeg !== null" size="small" type="primary" effect="light">
               SEG {{ currentModuleSeg }}
             </el-tag>
-            <el-tag v-else size="small" type="info" effect="plain">未配 SEG</el-tag>
+            <el-tag v-else size="small" type="info" effect="plain">
+              {{ currentCellAmbiguous ? '登记冲突' : '未配 SEG' }}
+            </el-tag>
           </div>
         </div>
 
@@ -149,17 +151,17 @@
             <div>
               <span class="step-kicker">STEP 01 · ONE-BY-ONE BINDING</span>
               <h3>
-                模块 {{ currentModuleId }} ({{ selectedCell.x }},{{ selectedCell.y }})
+                {{ currentModuleId !== null ? `模块 ${currentModuleId}` : '未匹配模块' }} ({{ selectedCell.x }},{{ selectedCell.y }})
                 <span v-if="currentModuleSeg !== null" class="title-seg">SEG {{ currentModuleSeg }}</span>
               </h3>
             </div>
-            <el-tag :type="currentDeviceId ? 'success' : 'warning'" effect="light">
-              {{ currentDeviceId ? '模块已登记' : '模块未登记' }}
+            <el-tag :type="currentModuleId !== null ? 'success' : 'warning'" effect="light">
+              {{ currentModuleId !== null ? '模块已登记' : currentCellAmbiguous ? '坐标登记冲突' : '模块未登记' }}
             </el-tag>
           </div>
         </template>
 
-        <div v-if="!currentDeviceId" class="empty-guide">
+        <div v-if="!currentDeviceRegistered" class="empty-guide">
           <el-empty description="该坐标模块尚未在设备信息管理中登记" :image-size="68">
             <el-button type="primary" plain size="small" @click="router.push('/HardWorkPage')">
               前往设备信息管理新增
@@ -172,8 +174,8 @@
             type="warning"
             :closable="false"
             show-icon
-            :title="`模块 ${currentModuleId} 尚未配置 SEG 映射`"
-            description="请在后端 ROS_MODULE_SEG_MAP 中为该模块配置 0~14 组号，或在左侧选择已配置 SEG 的模块。"
+            :title="currentCellAmbiguous ? `坐标 (${selectedCell.x},${selectedCell.y}) 存在多个登记模块` : '该模块未配置合法的 ROS2 SEG 编号'"
+            :description="currentCellAmbiguous ? '请先在设备信息管理中清理同坐标的重复模块登记后再绑定。' : 'ROS2 下模块编号直接作为 CAN SEG（允许范围 0~14），请在设备信息管理中核对模块编号。'"
           />
         </div>
 
@@ -200,7 +202,7 @@
               @click="selectArmForBind(Number(unit.Unit_ID))"
             >
               <div class="arm-slot-top">
-                <span class="arm-slot-title">机械臂 {{ armNumber(unit.Unit_ID) }}</span>
+                <span class="arm-slot-title">机械臂 {{ formatArmLabel(unit.Unit_ID) }}</span>
                 <el-tag
                   size="small"
                   :type="
@@ -224,9 +226,9 @@
               <div class="arm-slot-meta">
                 <span>业务编号 {{ unit.Unit_ID }}</span>
                 <span>·</span>
-                <span>轴 {{ (armNumber(unit.Unit_ID) - 1) * 3 + 1 }}~{{ armNumber(unit.Unit_ID) * 3 }}</span>
+                <span>轴 {{ formatArmAxes(unit.Unit_ID) }}</span>
               </div>
-              <div v-if="unit.UnitDescript" class="arm-slot-desc">{{ unit.UnitDescript }}</div>
+              <div v-if="unit.Unit_descript || unit.UnitDescript" class="arm-slot-desc">{{ unit.Unit_descript || unit.UnitDescript }}</div>
             </button>
           </div>
 
@@ -244,7 +246,7 @@
               <template v-if="selectedUnitObj">
                 <span>当前目标：</span>
                 <strong>
-                  模块 {{ currentModuleId }} ({{ selectedCell.x }},{{ selectedCell.y }}) · SEG {{ currentModuleSeg }} · 机械臂 {{ armNumber(selectedUnitObj.Unit_ID) }}
+                  模块 {{ currentModuleId }} ({{ selectedCell.x }},{{ selectedCell.y }}) · SEG {{ currentModuleSeg }} · 机械臂 {{ formatArmLabel(selectedUnitObj.Unit_ID) }}
                 </strong>
                 <span v-if="isUnitBound(currentModuleId, selectedUnitObj.Unit_ID)" class="rebind-hint">
                   （已绑定，如该臂曾断电可点右侧重新绑定）
@@ -304,13 +306,13 @@
             v-for="binding in sessionBindings"
             :key="binding.module_id"
             class="roster-module-card"
-            :class="{ active: Number(binding.module_id) === Number(currentModuleId) }"
+            :class="{ active: currentModuleId !== null && Number(binding.module_id) === currentModuleId }"
             @click="focusBoundModule(binding)"
           >
             <div class="roster-module-top">
               <strong>
                 模块 {{ binding.module_id }}
-                <span v-if="binding.x && binding.y">({{ binding.x }},{{ binding.y }})</span>
+                <span v-if="binding.x !== null && binding.y !== null">({{ binding.x }},{{ binding.y }})</span>
               </strong>
               <span class="roster-seg">SEG {{ binding.seg }}</span>
             </div>
@@ -322,7 +324,7 @@
                 type="success"
                 effect="light"
               >
-                臂 {{ armNumber(uid) }}
+                臂 {{ formatArmLabel(uid) }}
               </el-tag>
             </div>
           </div>
@@ -375,7 +377,7 @@
           <div class="strip-chips">
             <span v-for="binding in sessionBindings" :key="binding.module_id" class="strip-module-pill">
               <strong>模块 {{ binding.module_id }} (SEG {{ binding.seg }})</strong>：
-              {{ binding.unit_ids.map((uid) => `臂${armNumber(uid)}`).join('、') }}
+              {{ binding.unit_ids.map((uid) => `臂${formatArmLabel(uid)}`).join('、') }}
             </span>
           </div>
         </div>
@@ -500,14 +502,13 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { useRouter, useRoute } from "vue-router";
 import {
   getDeviceListApi,
-  getModuleSegMap,
   getUnitsByDeviceApi,
   createModule,
   getFineTuningDrawingOptions,
   sendCoordination,
 } from "@/api/rosApi";
 import { getConnectionSettings, type ConnectionSettings } from "@/api/connectionSettings";
-import { armIndexFromUnitId } from "@/api/deviceEncoding";
+import { armIndexFromUnitId, controlUnits, parseSeg } from "@/api/deviceEncoding";
 import {
   createDrawingBaseline,
   observeDrawingPosition,
@@ -551,26 +552,31 @@ const inputX = ref(1);
 const inputY = ref(1);
 const selectedCell = ref({ x: 1, y: 1 });
 const deviceList = ref<any[]>([]);
-const segMap = ref<Record<string, number>>({});
 
-const xyToModuleId = (x: number, y: number): number => Number(x) * 16 + Number(y);
-const currentModuleId = computed(() => xyToModuleId(selectedCell.value.x, selectedCell.value.y));
-const currentDeviceObj = computed(() =>
-  deviceList.value.find((item: any) => Number(item.DeviceAddress) === Number(currentModuleId.value)) || null,
-);
-const currentDeviceId = computed(() => Number(currentDeviceObj.value?.Device_ID || 0));
-const currentModuleSeg = computed<number | null>(() => {
-  const val = segMap.value[String(currentModuleId.value)];
-  return typeof val === 'number' && Number.isFinite(val) ? val : null;
-});
-
-const isCellRegistered = (x: number, y: number) =>
-  deviceList.value.some((item: any) => Number(item.DeviceAddress) === xyToModuleId(x, y));
-
-const segForCell = (x: number, y: number): number | null => {
-  const val = segMap.value[String(xyToModuleId(x, y))];
-  return typeof val === 'number' && Number.isFinite(val) ? val : null;
+// 坐标编码仅用于查登记地址，不能直接作为 SEG 下发；冲突或未登记时不猜目标。
+const xyToAddress = (x: number, y: number): number => Number(x) * 16 + Number(y);
+const cellMatches = (x: number, y: number) => {
+  const addr = xyToAddress(x, y);
+  return deviceList.value.filter(
+    (item: any) => !item?.del_flag && !item?.Del_flag && Number(item?.ModuleAddress ?? item?.DeviceAddress) === addr,
+  );
 };
+const moduleSegForCell = (x: number, y: number): number | null => {
+  const matches = cellMatches(x, y);
+  if (matches.length !== 1) return null;
+  return parseSeg(matches[0].Module_ID ?? matches[0].Module_id ?? matches[0].Device_ID);
+};
+
+const currentCellMatches = computed(() => cellMatches(selectedCell.value.x, selectedCell.value.y));
+const currentDeviceRegistered = computed(() => currentCellMatches.value.length > 0);
+const currentCellAmbiguous = computed(() => currentCellMatches.value.length > 1);
+const currentModuleId = computed<number | null>(() =>
+  moduleSegForCell(selectedCell.value.x, selectedCell.value.y),
+);
+const currentModuleSeg = computed<number | null>(() => currentModuleId.value);
+
+const isCellRegistered = (x: number, y: number) => cellMatches(x, y).length > 0;
+const segForCell = (x: number, y: number): number | null => moduleSegForCell(x, y);
 
 // ---------- 当前作业会话与跨模块已绑清单 ----------
 const heldSession = ref<ControlSession | null>(null);
@@ -583,27 +589,33 @@ const totalBoundArms = computed(() =>
   sessionBindings.value.reduce((sum, item) => sum + item.unit_ids.length, 0),
 );
 
-const armNumber = (unitId: number) => {
-  const idx = armIndexFromUnitId(unitId);
-  return idx ?? unitId;
+const armNumber = (unitId: number): number => armIndexFromUnitId(Number(unitId));
+const formatArmLabel = (unitId: number): string => {
+  const idx = armNumber(unitId);
+  return idx > 0 ? String(idx) : String(unitId);
+};
+const formatArmAxes = (unitId: number): string => {
+  const idx = armNumber(unitId);
+  return idx > 0 ? `${(idx - 1) * 3 + 1}~${idx * 3}` : '—';
 };
 
 const boundCountForCell = (x: number, y: number) => {
-  const mid = xyToModuleId(x, y);
-  const found = sessionBindings.value.find((b) => Number(b.module_id) === mid);
+  const seg = moduleSegForCell(x, y);
+  if (seg === null) return 0;
+  const found = sessionBindings.value.find((b) => Number(b.module_id) === seg);
   return found ? found.unit_ids.length : 0;
 };
 
 const cellTooltip = (x: number, y: number) => {
-  const mid = xyToModuleId(x, y);
   const seg = segForCell(x, y);
   const reg = isCellRegistered(x, y) ? '已登记' : '未登记';
   const bound = boundCountForCell(x, y);
-  return `模块 ${mid} (${x},${y}) · ${reg}${seg !== null ? ` · SEG ${seg}` : ''}${bound ? ` · 已绑 ${bound} 臂` : ''}`;
+  return `坐标 (${x},${y}) · ${seg !== null ? `模块 ${seg} · SEG ${seg}` : reg}${bound ? ` · 已绑 ${bound} 臂` : ''}`;
 };
 
-const isUnitBound = (modId: number, unitId: number) => {
-  const found = sessionBindings.value.find((b) => Number(b.module_id) === Number(modId));
+const isUnitBound = (modId: number | null, unitId: number) => {
+  if (modId === null) return false;
+  const found = sessionBindings.value.find((b) => Number(b.module_id) === modId);
   return Boolean(found?.unit_ids.some((id) => Number(id) === Number(unitId)));
 };
 
@@ -619,7 +631,7 @@ const heldBindingsSummary = computed(() => {
   if (!s) return '—';
   const list = s.bindings?.length ? s.bindings : [{ module_id: s.module_id, seg: s.seg, unit_ids: s.unit_ids }];
   return list
-    .map((b) => `模块${b.module_id}(SEG ${b.seg}): 臂${b.unit_ids.map(armNumber).join('/')}`)
+    .map((b) => `模块${b.module_id}(SEG ${b.seg}): 臂${b.unit_ids.map(formatArmLabel).join('/')}`)
     .join(' · ');
 });
 
@@ -654,18 +666,22 @@ const unwrapList = (response: any): any[] => {
 const loadUnitsForCurrentModule = async () => {
   selectedUnitId.value = null;
   lastBindError.value = '';
-  if (!currentDeviceId.value) {
+  const targetSeg = currentModuleId.value;
+  if (targetSeg === null) {
     currentModuleUnits.value = [];
     return;
   }
   unitsLoading.value = true;
   try {
-    const res = await getUnitsByDeviceApi(currentDeviceId.value);
-    const list = unwrapList(res).filter((u: any) => Number.isFinite(Number(u.Unit_ID)));
+    const res = await getUnitsByDeviceApi(targetSeg);
+    const list = controlUnits(unwrapList(res), targetSeg)
+      .filter((u: any) => Number.isInteger(u.id) && u.id > 0);
+    if (currentModuleId.value !== targetSeg) return;
     currentModuleUnits.value = list;
     // 默认选中第一台尚未绑定的机械臂，方便连续上电绑定
-    const firstUnbound = list.find((u: any) => !isUnitBound(currentModuleId.value, Number(u.Unit_ID)));
-    selectedUnitId.value = Number((firstUnbound || list[0])?.Unit_ID ?? null) || null;
+    const firstUnbound = list.find((u: any) => !isUnitBound(targetSeg, Number(u.Unit_ID)));
+    const preferred = firstUnbound || list[0];
+    selectedUnitId.value = preferred ? Number(preferred.Unit_ID) : null;
   } catch {
     currentModuleUnits.value = [];
   } finally {
@@ -708,7 +724,9 @@ const clearBindingTimer = () => {
 };
 
 const handleBindSingleArm = async () => {
-  if (!selectedUnitObj.value || !currentDeviceId.value || currentModuleSeg.value === null || bindingBusy.value) return;
+  const targetModuleId = currentModuleId.value;
+  const targetSeg = currentModuleSeg.value;
+  if (!selectedUnitObj.value || targetModuleId === null || targetSeg === null || bindingBusy.value) return;
   const targetUnitId = Number(selectedUnitObj.value.Unit_ID);
   bindingBusy.value = true;
   bindingUnitId.value = targetUnitId;
@@ -720,8 +738,8 @@ const handleBindSingleArm = async () => {
     const payload: Record<string, any> = {
       x: selectedCell.value.x,
       y: selectedCell.value.y,
-      module_id: currentModuleId.value,
-      device_id: currentDeviceId.value,
+      module_id: targetModuleId,
+      device_id: targetModuleId,
       unit_ids: [targetUnitId],
       ...(connectionRevision.value !== null ? { connection_revision: connectionRevision.value } : {}),
       ...(activeSessionId.value ? { session_id: activeSessionId.value } : {}),
@@ -742,24 +760,24 @@ const handleBindSingleArm = async () => {
       sessionBindings.value = data.session.bindings;
       heldSession.value = data.session;
     } else {
-      const existing = sessionBindings.value.find((b) => Number(b.module_id) === Number(currentModuleId.value));
+      const existing = sessionBindings.value.find((b) => Number(b.module_id) === targetModuleId);
       if (existing) {
         if (!existing.unit_ids.includes(targetUnitId)) existing.unit_ids.push(targetUnitId);
       } else {
         sessionBindings.value.push({
-          module_id: currentModuleId.value,
-          device_id: currentDeviceId.value,
+          module_id: targetModuleId,
+          device_id: targetModuleId,
           x: selectedCell.value.x,
           y: selectedCell.value.y,
-          seg: Number(data.seg ?? currentModuleSeg.value),
+          seg: Number(data.seg ?? targetSeg),
           unit_ids: [targetUnitId],
         });
       }
     }
-    ElMessage.success(`模块 ${currentModuleId.value} · 机械臂 ${armNumber(targetUnitId)} 绑定成功（SEG ${data.seg ?? currentModuleSeg.value}）`);
+    ElMessage.success(`模块 ${targetModuleId} · 机械臂 ${formatArmLabel(targetUnitId)} 绑定成功（SEG ${data.seg ?? targetSeg}）`);
     // 自动高亮本模块下一台未绑定的机械臂，丝滑衔接逐台上电
     const nextUnbound = currentModuleUnits.value.find(
-      (u: any) => !isUnitBound(currentModuleId.value, Number(u.Unit_ID)),
+      (u: any) => !isUnitBound(targetModuleId, Number(u.Unit_ID)),
     );
     if (nextUnbound) {
       selectedUnitId.value = Number(nextUnbound.Unit_ID);
@@ -939,6 +957,10 @@ const goStep2 = async () => {
 
 const handleDispatchDrawing = async () => {
   if (!selectedDrawingObj.value || drawingBusy.value) return;
+  if (!activeSessionId.value) {
+    ElMessage.warning('当前缺少有效绑定会话，请先在步骤 1 完成机械臂绑定');
+    return;
+  }
   drawingBusy.value = true;
   const item = selectedDrawingObj.value;
   const gen = `wb-${Date.now()}`;
@@ -961,7 +983,7 @@ const handleDispatchDrawing = async () => {
   }
   try {
     const payload: Record<string, any> = {
-      ...(activeSessionId.value ? { session_id: activeSessionId.value } : { bindings: sessionBindings.value }),
+      session_id: activeSessionId.value,
       drawing_id: item.drawingSource === 'builtin_mock' ? null : item.drawingId,
       drawing_source: item.drawingSource || 'database',
       ...(connectionRevision.value !== null ? { connection_revision: connectionRevision.value } : {}),
@@ -997,7 +1019,7 @@ const enterFineTuningForArm = (targetModuleId?: number, targetUnitId?: number) =
     ElMessage.warning('请先完成机械臂绑定后再进入微调');
     return;
   }
-  const primary = (targetModuleId
+  const primary = (targetModuleId !== undefined && targetModuleId !== null
     ? sessionBindings.value.find((b) => Number(b.module_id) === Number(targetModuleId))
     : null) || sessionBindings.value[0];
   if (!primary) return;
@@ -1037,7 +1059,7 @@ const enterFineTuningForArm = (targetModuleId?: number, targetUnitId?: number) =
     ...(primary.x !== null ? { x: primary.x } : {}),
     ...(primary.y !== null ? { y: primary.y } : {}),
     ...(activeSessionId.value ? { session: activeSessionId.value } : {}),
-    ...(targetUnitId ? { unit_id: targetUnitId } : {}),
+    ...(targetUnitId !== undefined && targetUnitId !== null ? { unit_id: targetUnitId } : {}),
     from_workbench: '1',
   };
   if (drawingDispatched.value && selectedDrawingObj.value) {
@@ -1181,24 +1203,22 @@ const loadInitialData = async () => {
   try {
     const hasExplicitSession = typeof route.query.session === 'string' && route.query.session.trim().length > 0;
     const shouldQueryHeldSession = sessionStore.enabled || hasExplicitSession;
-    const [devRes, segRes, connRes, sessRes] = await Promise.all([
+    const [devRes, connRes, sessRes] = await Promise.all([
       getDeviceListApi().catch(() => []),
-      getModuleSegMap().catch(() => ({ data: { mapping: {} } })),
       getConnectionSettings().catch(() => ({ data: { revision: 0, drawing_mode: 'real' } })),
       shouldQueryHeldSession
         ? getControlSession(sessionStore.ttlSeconds).catch(() => ({ data: { session: null } }))
         : Promise.resolve({ data: { session: null } }),
     ]);
     deviceList.value = unwrapList(devRes);
-    segMap.value = segRes?.data?.mapping || {};
     connectionRevision.value = connRes?.data?.revision ?? null;
     drawingMode.value = (connRes?.data?.drawing_mode as any) || 'real';
     heldSession.value = shouldQueryHeldSession ? (sessRes?.data?.session ?? null) : null;
 
-    // 默认聚焦到第一个已登记模块
-    const firstDev = deviceList.value[0];
-    if (firstDev && Number(firstDev.DeviceAddress) > 0) {
-      const addr = Number(firstDev.DeviceAddress);
+    // 默认聚焦到第一个已登记且坐标合法的模块
+    const firstDev = deviceList.value.find((item: any) => !item?.del_flag && !item?.Del_flag && Number(item?.ModuleAddress ?? item?.DeviceAddress) > 0);
+    if (firstDev) {
+      const addr = Number(firstDev.ModuleAddress ?? firstDev.DeviceAddress);
       const fx = Math.floor(addr / 16);
       const fy = addr % 16;
       if (fx >= 1 && fx <= 8 && fy >= 1 && fy <= 8) {

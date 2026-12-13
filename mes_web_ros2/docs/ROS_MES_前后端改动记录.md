@@ -13,6 +13,23 @@
 
 ---
 
+## 2026-12-14（ROS2 前端全站样式、三步工作台与 CAN 监控移植及 V2 适配加固，软件已完成）
+
+- **来源与保留范围**：基于 PR #57（提交 `2c0422fd`）保留 ROS1 全站 UI 精修（`style.css`、`DashboardPage.vue` 3×2 卡片与 ECharts、`HardWorkPage.vue` 设备树徽章、`TaskManage.vue`、`WorkflowManage.vue`、`UserManagement.vue`、`Profile.vue`）、顶栏 CAN 状态胶囊与断线弹窗（`MainPage.vue`、`canStatus.ts`、`stores/canStatus.ts`）、超位 `ElMessageBox.alert` 与 7 位故障/6 种停止字典、跨模块三步联调工作台（`ModuleManagement.vue`、`FineTuningPage.vue`）、微调实时进度条、路由准入收紧（`router/index.ts`）以及 `utils/request.ts` 超时/断联区分与 3s 同类去重。未修改后端、数据库模型与建库脚本，未新增数据库表/字段或后端持久化 JSON 字段。
+- **ROS2 V2 兼容性与安全回归修复**：
+  1. 移除 ROS2 后端不存在的 `GET /module/seg_map` 调用（`rosApi.ts`、`request.ts`、`ModuleManagement.vue`），改为按登记模块的 V2 `Module_id`（`parseSeg()`，0~14）直接解析 CAN SEG；冲突或未登记坐标不猜目标。
+  2. 恢复并加固 PR #52 的 SEG 0 与 V2 编号语义：`ModuleManagement.vue` 消除 `x*16+y` 作为 `module_id` 下发以及 `Device_ID === 0` / `targetModuleId === 0` 假值判断，修复矩阵已绑计数与跳回模块 0 路由；`ModuleManagement.vue` 与 `FineTuningPage.vue` 统一经 `controlUnits()` 归一化 `/unit/by_device` 返回的 V2 列名（`Unit_id`/`Arm_id`/`Module_id`/`Unit_descript`）且始终传 `Module_id`（SEG）而非行主键 `Module_row_id`。
+  3. 恢复 `FineTuningPage.vue` 的 SEG 0 单轴停与空/非法路由保护（`moduleId` 保持 `number | null`）、V2 臂号展示（`armIndexFromUnitId`，21~25→1~5）与失压告警归属（压力 `31~35`→臂 1~5，按 `SEG:device_id` 独立去重）。
+  4. 修复 `/api/control/can_status/ws` 鉴权对接（`canStatus.ts` 从 `localStorage` 附带 `?token=`，缺令牌时跳过建连；`stores/canStatus.ts` 收到 `1008` 鉴权拒绝时停止无限重连）。
+  5. 修复 `FineTuningPage.vue` `stepProgressInfo()` 对 ROS2 后端 ISO 8601 `started_at` 字符串的解析以正确显示已耗时；补齐 `session.ts` 的 `corrupted_bindings` 与 `module_row_id`/`arm_ids` 类型、移除 `ModuleManagement.vue` 无 `session_id` 时向 `/coordination/send` 发送 `{ bindings }` 的 422 兜底；`router/index.ts` 守卫在拦截无会话直达的同时保留登录页、SEG 0 会话与显式 SEG 活动批次恢复入口。
+- **离线验证结果**（均使用模拟消息与隔离测试替身，未连接真实 ROS2 / `rosbridge` / 真机设备）：
+  - `npm run test:finetuning`：186/186 通过（7 个文件，其中 `finetuning-debug.test.mjs` 117/117 恢复全部 5 条 PR #52 用例并新增跨模块 V2 切换用例；`can-and-overlimit.test.mjs` 6/6 全量切换 ROS2 V2 夹具并覆盖 WS 鉴权/1008/ISO `started_at`/SEG 0 绑定与路由守卫）。
+  - `npm run test:drawing`：12/12 通过（全仓前端 8 份测试共 198/198 通过）。
+  - `npx vue-tsc --noEmit -p tsconfig.app.json`：8 条既有错误（较主线 10 条减少 2 条旧串口测试错误，新增 0 条）；`-p tsconfig.node.json` 0 错误；`npx vite build` 通过（2353 modules）。
+- **??? 待验与未移植边界**：未接入真实 ROS2 节点、`rosbridge` 与物理设备，顶栏 CAN 鉴权推送、三步工作台跨模块绑定/图纸下发与真机微调进度仍待现场联调；ROS1 PR #41（`4c427411`）、#42（`1f559e21` 同轴实时位置同步）、#43（`e527e606` 既有 8 条 TS 错误修复）、#44（`d82fe4e4` 同标签页离页自动恢复）与 #54（`a7f230af` 图纸 3D 离线预览）继续留在[移植清单](ROS2_移植清单.md)待移植。
+
+---
+
 ## 2026-12-13（ROS2 文档检查入口复核，已完成）
 
 - [本线入口](../AGENTS.md)补齐回到仓库根执行检查和人工核对的步骤。[清单](ROS2_移植清单.md)同步提交标记规则，前端待办与硬件验证状态保持不变。

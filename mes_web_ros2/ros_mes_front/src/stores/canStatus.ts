@@ -89,7 +89,13 @@ export const useCanStatusStore = defineStore('canStatus', () => {
       socket = null;
       old.close();
     }
-    const ws = new WebSocket(getCanStatusWsUrl());
+    const wsUrl = getCanStatusWsUrl();
+    if (!wsUrl) {
+      wsConnected.value = false;
+      clearReconnect();
+      return;
+    }
+    const ws = new WebSocket(wsUrl);
     socket = ws;
     ws.onopen = () => {
       if (socket !== ws) return;
@@ -104,10 +110,16 @@ export const useCanStatusStore = defineStore('canStatus', () => {
         /* 忽略异常帧 */
       }
     };
-    ws.onclose = () => {
+    ws.onclose = (event?: CloseEvent) => {
       if (socket !== ws) return;
       wsConnected.value = false;
       socket = null;
+      if (event?.code === 1008) {
+        clearReconnect();
+        active = false;
+        lastError.value = 'CAN 实时状态鉴权失败，请重新登录后重试';
+        return;
+      }
       scheduleReconnect();
     };
     ws.onerror = () => {

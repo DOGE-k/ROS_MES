@@ -7,14 +7,17 @@ export type ControlSessionReason =
   | 'connection_changed'
   | 'expired'
   | 'missing'
+  | 'corrupted_bindings'
   | null;
 
 export interface ControlSessionBinding {
   module_id: number;
+  module_row_id?: number | null;
   device_id: number | null;
   x: number | null;
   y: number | null;
   seg: number;
+  arm_ids?: number[];
   unit_ids: number[];
 }
 
@@ -56,6 +59,7 @@ export const SESSION_REASON_LABELS: Record<string, string> = {
   connection_changed: '连接设置已变更',
   expired: '已超过保持时长',
   missing: '没有可续接的记录',
+  corrupted_bindings: '绑定记录已损坏',
 };
 
 const ttlParams = (ttlSeconds: number | null) =>

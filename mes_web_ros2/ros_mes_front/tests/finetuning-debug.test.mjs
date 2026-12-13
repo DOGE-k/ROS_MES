@@ -34,7 +34,7 @@ const bindings = `Object.assign(module.exports, {
   armList, armProfiles, armIdList, selectedArmRowId, imuFeedback, pointCloudViews,
   confirmInitConfig, handleArmSwitch, handleSaveConfig, confirmAdjustments, calibrateMode,
   batchState, pollBatch, interruptBatch, acknowledgeBatch, openConfiguration, connectionChanged, resetControlState,
-  applyFeedback, openDrawingDialog, togglePointCloudViews,
+  applyFeedback, deviceFaults, openDrawingDialog, togglePointCloudViews, switchToBoundArm, stepProgressInfo,
   confirmedSeg, feedbackMarks, feedbackClock, feedbackConnected, fieldStatus, displayFeedback, ackEvents, deviceEvents,
   relativeAxisValue, displayAxisFeedback, axisFeedbackLabel, finetuningPreflightEnabled,
   displayAxisInitial, displayAxisTarget, displayAxisCurrent, axisInitialVisible, axisCurrentLabel, axisBaselineLocked,
@@ -67,7 +67,7 @@ function memoryStorage(seed = {}) {
 }
 
 function batch(overrides = {}) {
-  return { id: 'batch-test', request_id: 'request-test', module_id: 17, unit_id: 32, seg: 0,
+  return { id: 'batch-test', request_id: 'request-test', module_id: 0, unit_id: 32, seg: 0,
     status: 'executing', target_locked: true, message: 'waiting', steps: [
       { parameter_name: 'rotation', device_id: 1, position: 2, status: 'sent_unconfirmed' },
       { parameter_name: 'swing', device_id: 2, position: 1, status: 'pending' },
@@ -86,9 +86,14 @@ function setup(t, options = {}) {
   const timers = new Map();
   const timeouts = new Map(), windowEvents = new Map();
   let timeoutSequence = 0;
-  const units = [{ id: 1, Unit_ID: 32 }, { id: 2, Unit_ID: 64 }];
+  const units = options.units || [{ id: 1, Unit_ID: 32 }, { id: 2, Unit_ID: 64 }];
   const api = {
-    async getUnitsByDeviceApi() { return { data: units }; },
+    async getUnitsByDeviceApi(seg) {
+      calls.unitsFor = seg;
+      calls.unitsHistory = calls.unitsHistory || [];
+      calls.unitsHistory.push(seg);
+      return { data: typeof options.unitsBySeg === 'function' ? options.unitsBySeg(seg) : units };
+    },
     async getDrawingListApi() {
       calls.drawings++;
       if (options.failDrawings) throw new Error('drawing service unavailable');
@@ -159,7 +164,7 @@ function setup(t, options = {}) {
     { localStorage: localStore, sessionStorage: snapshotStore });
   const scope = vue.effectScope();
   t.after(() => { unmounted.forEach(callback => callback()); scope.stop(); });
-  const routeQuery = { ...(options.query || { module_id: 17, device_id: 17, x: 1, y: 1 }) };
+  const routeQuery = { ...(options.query || { module_id: 0, device_id: 0, x: 1, y: 1 }) };
   let workbenchResume = null;
   const page = scope.run(() => evaluate(descriptor.scriptSetup.content, {
     vue: { ...vue, onMounted(callback) { mounted.push(callback); }, onBeforeUnmount(callback) { unmounted.push(callback); } },
@@ -249,17 +254,28 @@ function setup(t, options = {}) {
 }
 
 async function enter(harness, arms = [1]) {
-  const unitIds = arms.map(rowId => rowId * 32);
+  const customUnits = harness.options.units;
+  const unitIds = arms.map(rowId => {
+    const matched = Array.isArray(customUnits)
+      ? customUnits.find(u => Number(u.Unit_id ?? u.id) === Number(rowId))
+      : null;
+    if (matched) return Number(matched.Arm_id ?? matched.Unit_ID);
+    return rowId * 32;
+  });
   const seg = harness.options.seg ?? 0;
+  const rawModule = harness.routeQuery.module_id;
+  const parsedModule = encoding.parseSeg(rawModule);
+  const modId = parsedModule !== null ? parsedModule : 0;
+  const devId = harness.routeQuery.device_id !== undefined ? Number(harness.routeQuery.device_id) : modId;
   const session = {
     id: 'session-1',
-    module_id: 17,
-    device_id: 17,
+    module_id: modId,
+    device_id: devId,
     x: 1,
     y: 1,
     seg,
     unit_ids: unitIds,
-    bindings: [{ module_id: 17, device_id: 17, x: 1, y: 1, seg, unit_ids: unitIds }],
+    bindings: [{ module_id: modId, device_id: devId, x: 1, y: 1, seg, unit_ids: unitIds }],
     connection_revision: harness.options.connectionRevision ?? null,
     creator_id: 1,
     created_at: '2026-12-01T00:00:00Z',
@@ -623,7 +639,7 @@ for (const visited of [false, true]) {
 test('a late session resume cannot recreate binding or baseline after connection changes', async t => {
   const started = deferred(), resumed = deferred();
   const h = setup(t, {
-    query: { module_id: 17, device_id: 17, x: 1, y: 1, session: 'late-session', from_workbench: '1' },
+    query: { module_id: 0, device_id: 0, x: 1, y: 1, session: 'late-session', from_workbench: '1' },
     resume: async () => { started.resolve(); return resumed.promise; },
   });
   const mounting = h.mount();
@@ -917,7 +933,7 @@ test('three inputs are drafts and one confirmation submits only changed axes in 
   await h.page.confirmAdjustments();
   assert.equal(h.calls.adjusts.length, 1);
   const request = h.calls.adjusts[0];
-  assert.equal(request.module_id, 17);
+  assert.equal(request.module_id, 0);
   assert.equal(request.unit_id, 32);
   assert.equal(request.adjustments.length, 2);
   assert.equal(request.adjustments[0].parameter_name, 'rotation');
@@ -994,7 +1010,7 @@ test('out-of-tolerance arrival warns the operator but keeps dispatch available',
   assert.match(descriptor.template.content, /step\.warning/);
   const warning = '初始 3.15° → 微调 +2.00° → 应到 5.15° → 到位实测 5.60° → 偏差 +0.45°（仅提示，不阻止后续轴；固件自报误差 +0.45°，容差 ±0.2°）';
   const h = setup(t, { debug: true, adjust: async payload => ({ code: 200, data: {
-    id: 'test-batch', request_id: payload.request_id, module_id: 17, unit_id: 32, seg: 0,
+    id: 'test-batch', request_id: payload.request_id, module_id: 0, unit_id: 32, seg: 0,
     status: 'completed', target_locked: false,
     message: '本批次各轴已到位；1 个轴偏差超出容差',
     steps: payload.adjustments.map(item => ({ ...item, device_id: 1, status: 'completed', deviation: 0.45, warning })),
@@ -1091,7 +1107,7 @@ test('debug entry binds workbench arms and never sends drawings or opens pointcl
 test('session resume transport failure surfaces warning and redirects back to workbench without opening legacy dialog', async t => {
   const h = setup(t, {
     debug: true,
-    query: { module_id: 17, device_id: 17, x: 1, y: 1, session: 'broken-session', from_workbench: '1' },
+    query: { module_id: 0, device_id: 0, x: 1, y: 1, session: 'broken-session', from_workbench: '1' },
     resume: () => { throw { response: { data: { detail: 'backend session store error' } } }; },
   });
   await h.mount();
@@ -1108,7 +1124,7 @@ test('session resume transport failure surfaces warning and redirects back to wo
 test('a rejected session resume cannot enable controls or open legacy dialog', async t => {
   const h = setup(t, {
     debug: true,
-    query: { module_id: 17, device_id: 17, x: 1, y: 1, session: 'stale-session', from_workbench: '1' },
+    query: { module_id: 0, device_id: 0, x: 1, y: 1, session: 'stale-session', from_workbench: '1' },
     resume: () => ({ valid: false, reason: 'connection_changed', session: null }),
   });
   await h.mount();
@@ -1207,7 +1223,7 @@ test('command echoes cannot overwrite actual feedback and motion requests preven
   await h.page.handleArmSwitch(2);
   assert.equal(h.calls.adjusts.length, 1);
   assert.equal(h.page.initConfig.unitId, 32);
-  pending.resolve({ code: 200, data: { id: 'test-batch', request_id: h.calls.adjusts[0].request_id, module_id: 17, unit_id: 32,
+  pending.resolve({ code: 200, data: { id: 'test-batch', request_id: h.calls.adjusts[0].request_id, module_id: 0, unit_id: 32,
     seg: 0, status: 'completed', target_locked: false, steps: [{ device_id: 1, parameter_name: 'rotation', position: 2, status: 'completed' }] } });
   await first;
   assert.equal(h.page.armList.device[0].current, 12);
@@ -1255,8 +1271,8 @@ test('existing no-ROS simulation remains independent and can simulate saving wit
 test('real entry requires a valid confirmed SEG instead of guessing it from the business module', async t => {
   const h = setup(t, {
     debug: true,
-    query: { module_id: 17, device_id: 17, x: 1, y: 1, session: 'bad-seg', from_workbench: '1' },
-    resume: () => ({ valid: true, reason: null, session: { ...heldSession({ id: 'bad-seg' }), seg: null, bindings: [{ module_id: 17, device_id: 17, x: 1, y: 1, seg: null, unit_ids: [32] }] } }),
+    query: { module_id: 0, device_id: 0, x: 1, y: 1, session: 'bad-seg', from_workbench: '1' },
+    resume: () => ({ valid: true, reason: null, session: { ...heldSession({ id: 'bad-seg' }), seg: null, bindings: [{ module_id: 0, device_id: 0, x: 1, y: 1, seg: null, unit_ids: [32] }] } }),
   });
   await h.mount();
   assert.equal(h.page.isReady.value, false);
@@ -1419,12 +1435,12 @@ test('ACK events show acceptance/rejection without changing measurements or retr
   const h = setup(t, { debug: true });
   await enter(h);
   const ack = { data_type: 'cmd_ack', module_id: 0, device_id: 1, ack_msg: 1, result: 0, detail: 0,
-    module_resolution: 'resolved', business_module_id: 17, module_candidates: [17], raw: { module_id: 0 } };
+    module_resolution: 'resolved', business_module_id: 0, module_candidates: [0], raw: { module_id: 0 } };
   h.page.applyFeedback(ack);
   assert.match(h.page.ackEvents.value[0].text, /收到接受回执/);
   assert.match(h.page.ackEvents.value[0].text, /不表示运动完成/);
   assert.equal(h.page.fieldStatus('rotation'), 'waiting');
-  h.page.applyFeedback({ ...ack, module_id: 17, result: 3, detail: 1 });
+  h.page.applyFeedback({ ...ack, module_id: 0, result: 3, detail: 1 });
   assert.match(h.page.ackEvents.value[0].text, /拒绝：参数越界/);
   h.page.applyFeedback({ ...ack, ack_msg: 4, result: 3 });
   assert.match(h.page.ackEvents.value[0].text, /MSG=4/);
@@ -1436,7 +1452,7 @@ test('ACK events show acceptance/rejection without changing measurements or retr
 test('ACK history belongs to its arm and a new initial configuration clears all previous arm ACKs', async t => {
   const h = setup(t, { debug: true }); await enter(h, [1, 2]);
   const ack = { data_type: 'cmd_ack', module_id: 0, device_id: 1, ack_msg: 1, result: 0, detail: 0,
-    module_resolution: 'resolved', business_module_id: 17 };
+    module_resolution: 'resolved', business_module_id: 0 };
   h.page.applyFeedback(ack);
   const firstArmText = h.page.ackEvents.value[0].text;
   await h.page.handleArmSwitch(2);
@@ -1464,8 +1480,8 @@ test('foreign ACKs are isolated while ambiguous or legacy ACKs stay explicitly u
   const h = setup(t, { debug: true });
   await enter(h);
   const ack = { data_type: 'cmd_ack', module_id: 1, device_id: 1, ack_msg: 1, result: 0, detail: 0 };
-  h.page.applyFeedback({ ...ack, module_resolution: 'resolved', business_module_id: 18 });
-  h.page.applyFeedback({ ...ack, device_id: 4, module_resolution: 'resolved', business_module_id: 17 });
+  h.page.applyFeedback({ ...ack, module_resolution: 'resolved', business_module_id: 14 });
+  h.page.applyFeedback({ ...ack, device_id: 4, module_resolution: 'resolved', business_module_id: 0 });
   assert.equal(h.page.ackEvents.value.length, 0);
   h.page.applyFeedback({ ...ack, module_resolution: 'ambiguous', module_candidates: [1, 17], business_module_id: null });
   assert.match(h.page.ackEvents.value[0].text, /归属待确认/);
@@ -1707,7 +1723,7 @@ test('0.01-degree angular increments reach batch submission without truncation',
 // ========== 会话保持与续接 ==========
 const SESSION_SETTINGS = { 'mes.finetuning.session.settings': JSON.stringify({ enabled: true, ttlMinutes: 30 }) };
 const heldSession = overrides => ({
-  id: 'session-1', module_id: 17, device_id: 17, x: 1, y: 1, seg: 3,
+  id: 'session-1', module_id: 0, device_id: 0, x: 1, y: 1, seg: 3,
   unit_ids: [32, 64], connection_revision: 0, ...overrides,
 });
 const snapshotOf = (rowId = 1) => ({
@@ -1927,7 +1943,7 @@ test('completed legacy snapshots refresh relative results without clearing new d
 });
 
 test('resume is refused when the requested module differs from the held session', async t => {
-  const session = heldSession({ module_id: 18 });
+  const session = heldSession({ module_id: 14 });
   const h = setup(t, {
     debug: true,
     localStorage: memoryStorage(SESSION_SETTINGS),
@@ -1948,7 +1964,7 @@ test('resume is refused when the requested module differs from the held session'
 test('explicit session link with expired record warns and redirects to workbench', async t => {
   const h = setup(t, {
     debug: true,
-    query: { module_id: 17, device_id: 17, x: 1, y: 1, session: 'session-1', from_workbench: '1' },
+    query: { module_id: 0, device_id: 0, x: 1, y: 1, session: 'session-1', from_workbench: '1' },
     localStorage: memoryStorage(SESSION_SETTINGS),
     sessionState: () => ({ session: null, latest: heldSession(), reason: 'expired' }),
     resume: () => ({ valid: false, reason: 'expired', session: null }),
@@ -2020,6 +2036,155 @@ test('ending the session closes the record and drops the local snapshot', async 
   assert.equal(snapshotStore.getItem('mes.finetuning.session.snapshot.session-1'), null);
 });
 
+// ========== ROS2 V2 SEG 0、臂号 21~25 与失压 31~35 回归（PR #52） ==========
+test('registered grid address 17 routes to SEG 0, missing or ambiguous address never selects a target', async t => {
+  const workbench = parse(read('../src/components/Main/ModulePage/ModuleManagement.vue'));
+  const container = pinia.createPinia();
+  pinia.setActivePinia(container);
+  const routes = [];
+  const confirms = [];
+  const sessionStoreMod = evaluate(read('../src/stores/fineTuningSession.ts'), { vue, pinia }, {
+    localStorage: memoryStorage(),
+    sessionStorage: memoryStorage(),
+  });
+  const scope = vue.effectScope();
+  t.after(() => scope.stop());
+  const page = scope.run(() => evaluate(workbench.descriptor.scriptSetup.content, {
+    vue: { ...vue, onMounted() {}, onBeforeUnmount() {} },
+    'element-plus': { ElMessage: { success() {}, warning() {}, error() {} }, ElMessageBox: { confirm: async () => {} } },
+    'vue-router': { useRoute: () => ({ query: {} }), useRouter: () => ({ push: target => routes.push(target) }) },
+    '@/api/rosApi': {
+      getDeviceListApi: async () => [],
+      getUnitsByDeviceApi: async seg => ({ data: seg === 0 ? [{ Unit_id: 10, Module_id: 0, Arm_id: 21, Unit_descript: '1号臂' }] : [] }),
+      createModule: async payload => {
+        confirms.push(payload);
+        return {
+          code: 200,
+          data: {
+            seg: payload.module_id,
+            session_id: 'sess-seg0',
+            session: {
+              id: 'sess-seg0', module_id: 0, device_id: 100, x: 1, y: 1, seg: 0, unit_ids: [21],
+              bindings: [{ module_id: 0, module_row_id: 100, device_id: 100, x: 1, y: 1, seg: 0, arm_ids: [21], unit_ids: [21] }],
+            },
+          },
+        };
+      },
+      getFineTuningDrawingOptions: async () => ({ data: [] }),
+      sendCoordination: async () => ({ code: 200, views: {} }),
+    },
+    '@/api/connectionSettings': { getConnectionSettings: async () => ({ data: { revision: 1, drawing_mode: 'skip' } }) },
+    '@/api/deviceEncoding': encoding,
+    '@/api/drawingBaseline': drawingBaseline,
+    '@/api/session': {
+      SESSION_REASON_LABELS: {},
+      closeControlSession: async () => ({}),
+      getControlSession: async () => ({ data: { session: null } }),
+      resumeControlSession: async () => ({ data: { valid: false, reason: 'missing', session: null } }),
+    },
+    '@/stores/debugSettings': debugModule,
+    '@/stores/fineTuningSession': sessionStoreMod,
+  }, {
+    window: { location: { protocol: 'http:', host: 'localhost:5174' }, addEventListener() {}, removeEventListener() {} },
+    performance: { now: () => 1000 },
+    setInterval: () => 1, clearInterval() {},
+    console: { warn() {}, error() {}, log() {} },
+  }, 'Object.assign(module.exports, { deviceList, currentModuleId, currentModuleSeg, loadUnitsForCurrentModule, handleBindSingleArm, boundCountForCell, enterFineTuningForArm });'));
+
+  // 未登记时不可匹配目标
+  assert.equal(page.currentModuleId.value, null);
+  assert.equal(page.currentModuleSeg.value, null);
+
+  // 坐标 (1,1)=17 唯一登记到 SEG 0
+  page.deviceList.value = [{ DeviceAddress: 17, Device_ID: 0 }];
+  assert.equal(page.currentModuleId.value, 0);
+  assert.equal(page.currentModuleSeg.value, 0);
+  await page.loadUnitsForCurrentModule();
+  await page.handleBindSingleArm();
+  assert.equal(confirms.length, 1);
+  assert.equal(confirms[0].module_id, 0);
+  assert.deepEqual(Array.from(confirms[0].unit_ids), [21]);
+  assert.equal(page.boundCountForCell(1, 1), 1);
+  page.enterFineTuningForArm(0, 21);
+  assert.equal(routes.length, 1);
+  assert.equal(routes[0].query.module_id, 0);
+  assert.equal(routes[0].query.unit_id, 21);
+
+  // 同坐标登记冲突（歧义地址）时不再猜目标
+  page.deviceList.value.push({ DeviceAddress: 17, ModuleAddress: '17', Device_ID: 1 });
+  assert.equal(page.currentModuleId.value, null);
+  assert.equal(page.currentModuleSeg.value, null);
+});
+
+test('V2 zero route and fifth arm stop target the registered SEG and axis, not row IDs', async t => {
+  const h = setup(t, {
+    debug: true,
+    query: { module_id: '0', device_id: '100' },
+    units: [{ Unit_id: 200, Module_id: 0, Arm_id: 25 }],
+  });
+  await enter(h, [200]);
+  assert.equal(h.calls.unitsFor, 0);
+  assert.equal(h.page.initConfig.unitId, 25);
+  assert.equal(h.page.initConfig.unitRowId, 200);
+  await h.page.stopAxis(2);
+  assert.equal(h.calls.stops.length, 1);
+  assert.equal(h.calls.stops[0].module_id, 0);
+  assert.equal(h.calls.stops[0].device_id, 15);
+});
+
+test('cross-module switch queries target SEG instead of Module_row_id and normalizes V2 ORM units', async t => {
+  const h = setup(t, {
+    debug: true,
+    query: { module_id: '0', device_id: '100' },
+    units: [{ Unit_id: 200, Module_id: 0, Arm_id: 21 }],
+    unitsBySeg: seg => seg === 0
+      ? [{ Unit_id: 200, Module_id: 0, Arm_id: 21, Unit_descript: '0号模块臂1' }]
+      : seg === 3
+        ? [{ Unit_id: 305, Module_id: 3, Arm_id: 25, Unit_descript: '3号模块臂5' }]
+        : [],
+  });
+  await enter(h, [200]);
+  assert.equal(h.calls.unitsFor, 0);
+  await h.page.switchToBoundArm({
+    module_id: 3, module_row_id: 999, device_id: 999, x: 1, y: 2, seg: 3, arm_ids: [25], unit_ids: [25],
+  }, 25);
+  assert.equal(h.calls.unitsFor, 3);
+  assert.equal(h.page.initConfig.unitRowId, 305);
+  assert.equal(h.page.initConfig.unitId, 25);
+  await h.page.stopAxis(2);
+  assert.equal(h.calls.stops[0].module_id, 3);
+  assert.equal(h.calls.stops[0].device_id, 15);
+});
+
+test('an absent or invalid route never exposes, clears or sends a stop for SEG 0', async t => {
+  for (const module_id of [undefined, null, '', '0abc', false, -1, 15, 17]) {
+    const h = setup(t, { debug: true, query: { module_id }, holds: () => [{ module_id: 0 }] });
+    await h.mount();
+    await h.page.loadStopHolds();
+    assert.equal(h.page.hasLocalStop.value, false);
+    await h.page.clearLocalStops();
+    await h.page.stopAxis(0);
+    assert.equal(h.calls.holdClears.length, 0);
+    assert.equal(h.calls.stops.length, 0);
+  }
+});
+
+test('V2 pressure alarms show the correct arm and deduplicate independently by SEG', t => {
+  const h = setup(t);
+  for (const module_id of [0, 0, 14]) {
+    h.page.applyFeedback({ data_type: 'vacuum_loss_event', module_id, device_id: 33, pressure_raw: 0, loss_threshold: 1 });
+  }
+  assert.equal(h.page.deviceFaults.value.length, 2);
+  assert.match(h.page.deviceFaults.value[0].text, /模块 14 · 臂 3 吸盘失压/);
+  assert.match(h.page.deviceFaults.value[1].text, /模块 0 · 臂 3 吸盘失压/);
+});
+
+test('local stop request wrapper preserves zero in both JSON and query params', async () => {
+  const api = evaluate(read('../src/api/localStop.ts'), { '@/utils/request': { default: config => config } });
+  assert.equal(api.requestLocalStop({ scope: 'module', module_id: 0 }).data.module_id, 0);
+  assert.equal(api.clearLocalStopHolds(0).params.module_id, 0);
+});
+
 // ========== 局部停（分级急停） ==========
 test('local stop state stays visible on the fine-tuning page', () => {
   // 模块停已统一到侧栏底部急停区，本页只保留与轴上下文相关的单轴停和状态提示
@@ -2037,11 +2202,11 @@ test('axis stop posts the axis number derived from unit and parameter', async t 
   assert.equal(h.calls.stops.length, 1);
   assert.equal(h.calls.stops[0].scope, 'axis');
   assert.equal(h.calls.stops[0].device_id, 2);
-  assert.equal(h.calls.stops[0].module_id, 17);
+  assert.equal(h.calls.stops[0].module_id, 0);
 });
 
 test('held module blocks submissions until the record is cleared', async t => {
-  const held = { id: 7, mode: 'real', scope: 'module', module_id: 17, device_id: null, state: 'sent',
+  const held = { id: 7, mode: 'real', scope: 'module', module_id: 0, device_id: null, state: 'sent',
     message: null, created_at: null, cleared_at: null, cleared_reason: null, active: true };
   const h = setup(t, { debug: true, holds: () => [held] });
   await enter(h);
@@ -2056,7 +2221,7 @@ test('held module blocks submissions until the record is cleared', async t => {
 });
 
 test('clearing local stop records unlocks the module', async t => {
-  const held = { id: 8, mode: 'real', scope: 'axis', module_id: 17, device_id: 2, state: 'sent',
+  const held = { id: 8, mode: 'real', scope: 'axis', module_id: 0, device_id: 2, state: 'sent',
     message: null, created_at: null, cleared_at: null, cleared_reason: null, active: true };
   let holds = [held];
   const h = setup(t, { debug: true, holds: () => holds });
@@ -2068,7 +2233,7 @@ test('clearing local stop records unlocks the module', async t => {
   await h.page.clearLocalStops();
   await h.page.loadStopHolds();
 
-  assert.deepEqual(h.calls.holdClears, [17]);
+  assert.deepEqual(h.calls.holdClears, [0]);
   assert.equal(h.page.hasLocalStop.value, false);
   h.page.armList.device[0].adjust = 1;
   await h.page.confirmAdjustments();
@@ -2076,7 +2241,7 @@ test('clearing local stop records unlocks the module', async t => {
 });
 
 test('holds of another module never block the current one', async t => {
-  const other = { id: 9, mode: 'real', scope: 'module', module_id: 18, device_id: null, state: 'sent',
+  const other = { id: 9, mode: 'real', scope: 'module', module_id: 14, device_id: null, state: 'sent',
     message: null, created_at: null, cleared_at: null, cleared_reason: null, active: true };
   const h = setup(t, { debug: true, holds: () => [other] });
   await enter(h);
