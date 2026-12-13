@@ -41,8 +41,9 @@ test('all batch submission, recovery and operator actions carry the login token'
     ['get', '/control/finetuning/batches/batch-id'],
     ['post', '/control/finetuning/batches/batch-id/interrupt'],
     ['post', '/control/finetuning/batches/batch-id/acknowledge'],
+    ['get', '/module/seg_map'],
   ]) await h.service({ method, url });
-  assert.equal(h.sent.length, 6);
+  assert.equal(h.sent.length, 7);
   assert.ok(h.sent.every(config => config.headers.Authorization === 'Bearer isolated-test-token'));
 });
 

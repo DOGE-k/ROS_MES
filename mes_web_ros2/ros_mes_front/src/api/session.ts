@@ -9,6 +9,15 @@ export type ControlSessionReason =
   | 'missing'
   | null;
 
+export interface ControlSessionBinding {
+  module_id: number;
+  device_id: number | null;
+  x: number | null;
+  y: number | null;
+  seg: number;
+  unit_ids: number[];
+}
+
 export interface ControlSession {
   id: string;
   module_id: number;
@@ -17,6 +26,7 @@ export interface ControlSession {
   y: number | null;
   seg: number;
   unit_ids: number[];
+  bindings?: ControlSessionBinding[];
   connection_revision: number | null;
   creator_id: number;
   created_at: string | null;
