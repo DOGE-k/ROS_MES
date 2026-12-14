@@ -11,9 +11,9 @@
        去掉对 robot_control_runtime 的依赖，话题/限位只读 rob_arm.env，
        超位发 CmdAck、支持 /control/axis_zero 校零、归档写 V2 表 Sensor_logs，
        因此**已纳入 launch**（共 13 个节点）。
-    3. 以下 2 个节点仍依赖仓库中尚不存在的 robot_control_runtime 包
-       （params / telemetry），启动会 ImportError，暂以注释列出：
-         module_confirme_node / softstop_node
+    3. module_confirme_node / softstop_node 的 robot_control_runtime 依赖已就地内联
+       （load_env_config + env_str_param/env_float_param，env 值作参数默认值，
+       仍可用 -p 覆盖），**已纳入 launch**（合计 15 个节点）。
     4. 各节点均从 rob_arm.env 读取话题名与参数。
 """
 
@@ -61,9 +61,9 @@ def generate_launch_description():
             _node("swing_node", "swing_simple_node"),
             _node("telescopic_node", "telescope_simple_node"),
 
-            # ---- 以下节点仍缺 robot_control_runtime 依赖，补齐后再启用 ----
-            # _node("module_confirme_node", "module_confirme_node"),
-            # _node("softstop_node", "softstop_node"),
+            # ---- 模块确认 / 急停（runtime 依赖已内联，无外部包依赖）----
+            _node("module_confirme_node", "module_confirme_node"),
+            _node("softstop_node", "softstop_node"),
 
             # rosbridge_gateway.py 是后端网关脚本，由后端/独立进程启动，不作为 ROS 节点拉起。
         ]
