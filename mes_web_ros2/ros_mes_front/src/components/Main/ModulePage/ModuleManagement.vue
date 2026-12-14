@@ -19,7 +19,7 @@
           class="wb-step"
           :class="{ 'is-active': activeStep === 1, 'is-done': activeStep > 1 && totalBoundArms > 0 }"
           :disabled="bindingBusy || drawingBusy"
-          @click="activeStep = 1"
+          @click="goStep1"
         >
           <span class="wb-step-num">01</span>
           <span class="wb-step-label">逐台绑定</span>
@@ -34,7 +34,7 @@
             'is-done': drawingDispatched && activeStep !== 2,
             'is-muted': skipDrawingMode,
           }"
-          :disabled="skipDrawingMode || totalBoundArms === 0 || bindingBusy"
+          :disabled="skipDrawingMode || totalBoundArms === 0 || bindingBusy || Boolean(sessionVerifyError)"
           @click="goStep2"
         >
           <span class="wb-step-num">02</span>
@@ -44,7 +44,7 @@
         <button
           type="button"
           class="wb-step"
-          :disabled="totalBoundArms === 0 || !activeSessionId || bindingBusy || drawingBusy || (!skipDrawingMode && !drawingDispatched)"
+          :disabled="totalBoundArms === 0 || !activeSessionId || bindingBusy || drawingBusy || Boolean(sessionVerifyError) || (!skipDrawingMode && !drawingDispatched)"
           @click="enterFineTuningStep"
         >
           <span class="wb-step-num">03</span>
@@ -52,6 +52,23 @@
         </button>
       </div>
     </div>
+
+    <!-- 会话核对网络/服务异常提示（保留当前现场，核对通过前暂禁下发与进入微调） -->
+    <el-alert
+      v-if="sessionVerifyError"
+      type="error"
+      :closable="false"
+      show-icon
+      class="session-verify-alert"
+      :title="sessionVerifyError"
+      description="已保留当前页面进度，不会自动重发图纸或运动指令；核对通过前暂禁再次下发图纸与进入微调。"
+    >
+      <div class="session-verify-actions">
+        <el-button type="primary" size="small" :loading="sessionVerifyBusy" @click="retrySessionVerification">
+          重试核对
+        </el-button>
+      </div>
+    </el-alert>
 
     <!-- 已有可续接会话提示条（仅开启「微调会话保持」时显示） -->
     <el-card v-if="sessionStore.enabled && heldSession && !sessionAdopted" shadow="never" class="session-banner">
@@ -119,7 +136,7 @@
               type="button"
               class="matrix-cell"
               :class="{
-                selected: selectedCell.x === cell.x && selectedCell.y === cell.y,
+                selected: selectedStandaloneModuleId === null && selectedCell.x === cell.x && selectedCell.y === cell.y,
                 registered: isCellRegistered(cell.x, cell.y),
                 hasBound: boundCountForCell(cell.x, cell.y) > 0,
               }"
@@ -142,6 +159,33 @@
           <span><i class="legend-dot is-bound"></i>已绑机械臂</span>
           <span><i class="legend-dot is-registered"></i>已登记模块</span>
         </div>
+
+        <div v-if="ungriddedDevices.length" class="standalone-modules-box">
+          <div class="standalone-modules-header">
+            <span>无网格坐标 / 矩阵外模块</span>
+            <el-tag size="small" type="info" effect="plain">{{ ungriddedDevices.length }} 个</el-tag>
+          </div>
+          <div class="standalone-modules-list">
+            <button
+              v-for="mod in ungriddedDevices"
+              :key="mod.seg"
+              type="button"
+              class="standalone-module-chip"
+              :class="{
+                selected: selectedStandaloneModuleId === mod.seg,
+                hasBound: boundCountForModule(mod.seg) > 0,
+              }"
+              :disabled="bindingBusy"
+              :title="mod.desc || `${mod.label} · SEG ${mod.seg}`"
+              @click="selectStandaloneModule(mod.seg)"
+            >
+              <span class="standalone-chip-title">{{ mod.label }}</span>
+              <span class="standalone-chip-seg">SEG {{ mod.seg }}</span>
+              <span class="standalone-chip-coord">{{ mod.coords ? `(${mod.coords.x},${mod.coords.y})` : '无网格坐标' }}</span>
+              <span v-if="boundCountForModule(mod.seg) > 0" class="standalone-chip-bound">{{ boundCountForModule(mod.seg) }}</span>
+            </button>
+          </div>
+        </div>
       </el-card>
 
       <!-- 中栏：当前模块的 5 台机械臂逐个上电绑定 -->
@@ -151,7 +195,7 @@
             <div>
               <span class="step-kicker">STEP 01 · ONE-BY-ONE BINDING</span>
               <h3>
-                {{ currentModuleId !== null ? `模块 ${currentModuleId}` : '未匹配模块' }} ({{ selectedCell.x }},{{ selectedCell.y }})
+                {{ currentModuleId !== null ? `模块 ${currentModuleId}` : '未匹配模块' }} {{ currentCoordText }}
                 <span v-if="currentModuleSeg !== null" class="title-seg">SEG {{ currentModuleSeg }}</span>
               </h3>
             </div>
@@ -246,7 +290,7 @@
               <template v-if="selectedUnitObj">
                 <span>当前目标：</span>
                 <strong>
-                  模块 {{ currentModuleId }} ({{ selectedCell.x }},{{ selectedCell.y }}) · SEG {{ currentModuleSeg }} · 机械臂 {{ formatArmLabel(selectedUnitObj.Unit_ID) }}
+                  模块 {{ currentModuleId }} {{ currentCoordText }} · SEG {{ currentModuleSeg }} · 机械臂 {{ formatArmLabel(selectedUnitObj.Unit_ID) }}
                 </strong>
                 <span v-if="isUnitBound(currentModuleId, selectedUnitObj.Unit_ID)" class="rebind-hint">
                   （已绑定，如该臂曾断电可点右侧重新绑定）
@@ -258,7 +302,7 @@
               type="primary"
               size="large"
               :loading="bindingBusy"
-              :disabled="!selectedUnitObj || bindingBusy"
+              :disabled="!selectedUnitObj || bindingBusy || Boolean(sessionVerifyError)"
               @click="handleBindSingleArm"
             >
               {{
@@ -312,7 +356,7 @@
             <div class="roster-module-top">
               <strong>
                 模块 {{ binding.module_id }}
-                <span v-if="binding.x !== null && binding.y !== null">({{ binding.x }},{{ binding.y }})</span>
+                <span v-if="binding.x !== null && binding.y !== null && (binding.x > 0 || binding.y > 0)">({{ binding.x }},{{ binding.y }})</span>
               </strong>
               <span class="roster-seg">SEG {{ binding.seg }}</span>
             </div>
@@ -338,7 +382,7 @@
             type="primary"
             size="large"
             class="next-step-btn"
-            :disabled="totalBoundArms === 0 || bindingBusy"
+            :disabled="totalBoundArms === 0 || bindingBusy || Boolean(sessionVerifyError)"
             @click="skipDrawingMode ? enterFineTuningStep() : goStep2()"
           >
             {{ skipDrawingMode ? '绑定完成，直接进入微调 →' : '绑定完成，下一步：下发图纸 →' }}
@@ -366,7 +410,7 @@
               <span class="step-kicker">STEP 02 · TARGET DRAWING DISPATCH</span>
               <h3>选择并统一下发目标图纸</h3>
             </div>
-            <el-button plain size="small" :disabled="drawingBusy" @click="activeStep = 1">
+            <el-button plain size="small" :disabled="drawingBusy" @click="goStep1">
               ← 返回补充绑定机械臂
             </el-button>
           </div>
@@ -388,7 +432,7 @@
             placeholder="请选择要下发的目标图纸"
             size="large"
             class="drawing-select"
-            :disabled="drawingBusy"
+            :disabled="drawingBusy || drawingDispatchStatus === 'dispatching' || Boolean(sessionVerifyError)"
           >
             <el-option
               v-for="item in drawingOptions"
@@ -400,21 +444,45 @@
           <el-button
             type="primary"
             size="large"
-            :loading="drawingBusy"
-            :disabled="!selectedDrawingKey || drawingBusy"
+            :loading="drawingBusy || drawingDispatchStatus === 'dispatching'"
+            :disabled="!selectedDrawingKey || drawingBusy || drawingDispatchStatus === 'dispatching' || Boolean(sessionVerifyError)"
             @click="handleDispatchDrawing"
           >
-            {{ drawingDispatched ? '重新下发图纸' : '确认下发图纸' }}
+            {{
+              drawingDispatchStatus === 'dispatching'
+                ? '图纸下发中（待确认）...'
+                : drawingDispatched
+                  ? '重新下发图纸'
+                  : '确认下发图纸'
+            }}
           </el-button>
           <el-button
             type="success"
             size="large"
-            :disabled="!drawingDispatched || drawingBusy"
+            :disabled="!drawingDispatched || drawingBusy || Boolean(sessionVerifyError)"
             @click="enterFineTuningStep"
           >
             图纸已下发，进入跨模块微调 →
           </el-button>
         </div>
+
+        <el-alert
+          v-if="drawingDispatchStatus === 'dispatching'"
+          type="warning"
+          :closable="false"
+          show-icon
+          title="目标图纸下发进行中，结果待确认"
+          description="请等待本次下发完成，当前已阻止重复下发图纸与进入微调。"
+          style="margin-top: 12px"
+        />
+        <el-alert
+          v-else-if="drawingDispatchStatus === 'failed' && drawingDispatchError"
+          type="error"
+          :closable="false"
+          show-icon
+          :title="`目标图纸下发失败：${drawingDispatchError}`"
+          style="margin-top: 12px"
+        />
 
         <el-alert
           v-if="!drawingOptions.length"
@@ -485,7 +553,7 @@
           </el-table-column>
           <el-table-column label="操作" width="130" align="center">
             <template #default="{ row }">
-              <el-button link type="primary" size="small" @click="enterFineTuningForArm(row.module_id, row.unit_id)">
+              <el-button link type="primary" size="small" :disabled="drawingBusy || Boolean(sessionVerifyError)" @click="enterFineTuningForArm(row.module_id, row.unit_id)">
                 微调此臂 →
               </el-button>
             </template>
@@ -510,12 +578,14 @@ import {
 } from "@/api/rosApi";
 import { getConnectionSettings, type ConnectionSettings } from "@/api/connectionSettings";
 import { armIndexFromUnitId, controlUnits, parseSeg } from "@/api/deviceEncoding";
+import { legacyTuningTotals, resetDrawingTuningTotals, tuningTotalsKey } from "@/api/tuningTotals";
 import {
   createDrawingBaseline,
   observeDrawingPosition,
   observeDrawingRunning,
   confirmDrawingBaseline,
   tickDrawingBaseline,
+  restoreDrawingBaseline,
   DRAWING_BASELINE_STABLE_MS,
   type DrawingBaselineState,
 } from "@/api/drawingBaseline";
@@ -528,7 +598,12 @@ import {
   type ControlSessionBinding,
 } from "@/api/session";
 import { useDebugSettingsStore } from "@/stores/debugSettings";
-import { useFineTuningSessionStore } from "@/stores/fineTuningSession";
+import {
+  useFineTuningSessionStore,
+  type TabDrawingDispatchStatus,
+  type TabFineTuningRouteQuery,
+  type TabWorkflowState,
+} from "@/stores/fineTuningSession";
 
 const router = useRouter();
 const route = useRoute();
@@ -552,29 +627,69 @@ for (let y = 1; y <= matrixSize; y++) {
 const inputX = ref(1);
 const inputY = ref(1);
 const selectedCell = ref({ x: 1, y: 1 });
+const selectedStandaloneModuleId = ref<number | null>(null);
 const deviceList = ref<any[]>([]);
 
 // 坐标编码仅用于查登记地址，不能直接作为 SEG 下发；冲突或未登记时不猜目标。
-const xyToAddress = (x: number, y: number): number => Number(x) * 16 + Number(y);
-const cellMatches = (x: number, y: number) => {
-  const addr = xyToAddress(x, y);
-  return deviceList.value.filter(
-    (item: any) => !item?.del_flag && !item?.Del_flag && Number(item?.ModuleAddress ?? item?.DeviceAddress) === addr,
-  );
+const matrixCoordsForDevice = (item: any) => {
+  const coords = gridCoords(item?.ModuleAddress ?? item?.DeviceAddress);
+  return coords && coords.x >= 1 && coords.x <= matrixSize && coords.y >= 1 && coords.y <= matrixSize ? coords : null;
 };
+const cellMatches = (x: number, y: number) =>
+  deviceList.value.filter((item: any) => {
+    if (item?.del_flag || item?.Del_flag) return false;
+    const coords = matrixCoordsForDevice(item);
+    return coords !== null && coords.x === x && coords.y === y;
+  });
 const moduleSegForCell = (x: number, y: number): number | null => {
   const matches = cellMatches(x, y);
   if (matches.length !== 1) return null;
   return parseSeg(matches[0].Module_ID ?? matches[0].Module_id ?? matches[0].Device_ID);
 };
 
+// 无网格坐标（如建库种子 Module_address='0'）或坐标超出 8x8 矩阵（9~15）的已登记模块入口。
+const ungriddedDevices = computed(() =>
+  deviceList.value
+    .filter((item: any) => !item?.del_flag && !item?.Del_flag && !matrixCoordsForDevice(item))
+    .map((item: any) => {
+      const seg = parseSeg(item?.Module_ID ?? item?.Module_id ?? item?.Device_ID);
+      const coords = gridCoords(item?.ModuleAddress ?? item?.DeviceAddress);
+      return {
+        raw: item,
+        seg,
+        coords,
+        label: seg !== null ? `模块 ${seg}` : '未配 SEG',
+        desc: String(item?.Moduledescript ?? item?.Devicedescript ?? '').trim(),
+      };
+    })
+    .filter((entry): entry is { raw: any; seg: number; coords: { x: number; y: number } | null; label: string; desc: string } => entry.seg !== null),
+);
+const selectedStandaloneDevice = computed(() =>
+  selectedStandaloneModuleId.value === null
+    ? null
+    : (ungriddedDevices.value.find((item) => item.seg === selectedStandaloneModuleId.value) ?? null),
+);
+
 const currentCellMatches = computed(() => cellMatches(selectedCell.value.x, selectedCell.value.y));
-const currentDeviceRegistered = computed(() => currentCellMatches.value.length > 0);
-const currentCellAmbiguous = computed(() => currentCellMatches.value.length > 1);
+const currentDeviceRegistered = computed(() =>
+  selectedStandaloneDevice.value !== null || currentCellMatches.value.length > 0,
+);
+const currentCellAmbiguous = computed(() =>
+  selectedStandaloneDevice.value === null && currentCellMatches.value.length > 1,
+);
 const currentModuleId = computed<number | null>(() =>
-  moduleSegForCell(selectedCell.value.x, selectedCell.value.y),
+  selectedStandaloneDevice.value !== null
+    ? selectedStandaloneDevice.value.seg
+    : moduleSegForCell(selectedCell.value.x, selectedCell.value.y),
 );
 const currentModuleSeg = computed<number | null>(() => currentModuleId.value);
+const currentCoordText = computed(() => {
+  if (selectedStandaloneDevice.value) {
+    const coords = selectedStandaloneDevice.value.coords;
+    return coords ? `(${coords.x},${coords.y})` : '(无网格坐标)';
+  }
+  return `(${selectedCell.value.x},${selectedCell.value.y})`;
+});
 
 const isCellRegistered = (x: number, y: number) => cellMatches(x, y).length > 0;
 const segForCell = (x: number, y: number): number | null => moduleSegForCell(x, y);
@@ -600,12 +715,13 @@ const formatArmAxes = (unitId: number): string => {
   return idx > 0 ? `${(idx - 1) * 3 + 1}~${idx * 3}` : '—';
 };
 
-const boundCountForCell = (x: number, y: number) => {
-  const seg = moduleSegForCell(x, y);
+const boundCountForModule = (seg: number | null) => {
   if (seg === null) return 0;
   const found = sessionBindings.value.find((b) => Number(b.module_id) === seg);
   return found ? found.unit_ids.length : 0;
 };
+
+const boundCountForCell = (x: number, y: number) => boundCountForModule(moduleSegForCell(x, y));
 
 const cellTooltip = (x: number, y: number) => {
   const seg = segForCell(x, y);
@@ -692,23 +808,49 @@ const loadUnitsForCurrentModule = async () => {
 
 const handleCellClick = (cell: { x: number; y: number }) => {
   if (bindingBusy.value) return;
+  selectedStandaloneModuleId.value = null;
   selectedCell.value = { x: cell.x, y: cell.y };
   inputX.value = cell.x;
   inputY.value = cell.y;
 };
 
+const selectStandaloneModule = (seg: number) => {
+  if (bindingBusy.value) return;
+  selectedStandaloneModuleId.value = seg;
+  lastBindError.value = '';
+};
+
 const syncCoordFromInputs = () => {
   if (inputX.value >= 1 && inputX.value <= 8 && inputY.value >= 1 && inputY.value <= 8) {
+    selectedStandaloneModuleId.value = null;
     selectedCell.value = { x: Number(inputX.value), y: Number(inputY.value) };
   }
 };
 
 const focusBoundModule = (binding: ControlSessionBinding) => {
   if (bindingBusy.value) return;
-  if (binding.x && binding.y) {
+  if (binding.x && binding.y && binding.x >= 1 && binding.x <= matrixSize && binding.y >= 1 && binding.y <= matrixSize) {
+    selectedStandaloneModuleId.value = null;
     selectedCell.value = { x: binding.x, y: binding.y };
     inputX.value = binding.x;
     inputY.value = binding.y;
+    return;
+  }
+  const seg = parseSeg(binding.module_id);
+  if (seg === null) return;
+  const gridded = deviceList.value.find((item: any) =>
+    !item?.del_flag && !item?.Del_flag &&
+    parseSeg(item?.Module_ID ?? item?.Module_id ?? item?.Device_ID) === seg &&
+    matrixCoordsForDevice(item) !== null,
+  );
+  if (gridded) {
+    const coords = matrixCoordsForDevice(gridded)!;
+    selectedStandaloneModuleId.value = null;
+    selectedCell.value = { x: coords.x, y: coords.y };
+    inputX.value = coords.x;
+    inputY.value = coords.y;
+  } else if (ungriddedDevices.value.some((item) => item.seg === seg)) {
+    selectedStandaloneModuleId.value = seg;
   }
 };
 
@@ -736,9 +878,21 @@ const handleBindSingleArm = async () => {
   bindingTimer = setInterval(() => { bindingElapsed.value += 1; }, 1000);
 
   try {
+    const priorSessionIds = Array.from(
+      new Set(
+        [
+          activeSessionId.value,
+          heldSession.value?.id ?? null,
+          sessionStore.tabWorkflow?.sessionId ?? null,
+        ].filter((id): id is string => Boolean(id)),
+      ),
+    );
+    const standalone = selectedStandaloneDevice.value;
+    const bindX = standalone ? (standalone.coords?.x ?? 0) : selectedCell.value.x;
+    const bindY = standalone ? (standalone.coords?.y ?? 0) : selectedCell.value.y;
     const payload: Record<string, any> = {
-      x: selectedCell.value.x,
-      y: selectedCell.value.y,
+      x: bindX,
+      y: bindY,
       module_id: targetModuleId,
       device_id: targetModuleId,
       unit_ids: [targetUnitId],
@@ -755,8 +909,26 @@ const handleBindSingleArm = async () => {
       ElMessage.error(errMsg);
       return;
     }
-    activeSessionId.value = data.session_id;
+    const newSessionId = String(data.session_id);
+    const supersededIds = priorSessionIds.filter((id) => id !== newSessionId);
+    if (supersededIds.length > 0) {
+      supersededIds.forEach((oldId) => {
+        sessionStore.clearSnapshot(oldId);
+        sessionStore.clearTabWorkflow(oldId);
+      });
+      resetStep2LocalState();
+      if (sessionStore.enabled) {
+        ElMessage.info('已建立新绑定会话（原会话已被新握手取代），微调累计已开始新周期');
+      }
+    }
+    activeSessionId.value = newSessionId;
     sessionAdopted.value = true;
+    sessionVerifyError.value = '';
+    sessionVerifyTargetId.value = null;
+    sessionVerifyPendingStep.value = null;
+    if (typeof data.connection_revision === 'number' && Number.isFinite(data.connection_revision)) {
+      connectionRevision.value = data.connection_revision;
+    }
     if (data.session?.bindings?.length) {
       sessionBindings.value = data.session.bindings;
       heldSession.value = data.session;
@@ -768,13 +940,15 @@ const handleBindSingleArm = async () => {
         sessionBindings.value.push({
           module_id: targetModuleId,
           device_id: targetModuleId,
-          x: selectedCell.value.x,
-          y: selectedCell.value.y,
+          x: standalone ? (standalone.coords?.x ?? null) : selectedCell.value.x,
+          y: standalone ? (standalone.coords?.y ?? null) : selectedCell.value.y,
           seg: Number(data.seg ?? targetSeg),
           unit_ids: [targetUnitId],
         });
       }
     }
+    syncTabWorkflow(1);
+    syncWorkbenchRouteQuery();
     ElMessage.success(`模块 ${targetModuleId} · 机械臂 ${formatArmLabel(targetUnitId)} 绑定成功（SEG ${data.seg ?? targetSeg}）`);
     // 自动高亮本模块下一台未绑定的机械臂，丝滑衔接逐台上电
     const nextUnbound = currentModuleUnits.value.find(
@@ -801,7 +975,10 @@ const handleBindSingleArm = async () => {
 const drawingOptions = ref<Array<{ drawingId: number | null; drawingName: string; drawingSource: 'database' | 'builtin_mock' }>>([]);
 const selectedDrawingKey = ref('');
 const drawingBusy = ref(false);
-const drawingDispatched = ref(false);
+const drawingDispatchStatus = ref<TabDrawingDispatchStatus>('idle');
+const drawingDispatchError = ref('');
+const activeDispatchGeneration = ref<string | null>(null);
+const drawingDispatched = computed(() => drawingDispatchStatus.value === 'dispatched');
 const drawingSimulated = ref(false);
 const pointCloudViews = ref<Array<{ name: string; label: string; url: string }>>([]);
 const step2WsConnected = ref(false);
@@ -810,6 +987,165 @@ const step2Baselines = reactive<Record<string, DrawingBaselineState>>({});
 const step2Clock = ref(performance.now());
 let step2Socket: WebSocket | null = null;
 let step2TickTimer: ReturnType<typeof setInterval> | undefined;
+
+// ---------- 同标签页恢复校验与防误清空状态 ----------
+const sessionVerifyError = ref('');
+const sessionVerifyBusy = ref(false);
+const sessionVerifyTargetId = ref<string | null>(null);
+const sessionVerifyPendingStep = ref<1 | 2 | 3 | null>(null);
+let isComponentUnmounted = false;
+let leavingToFineTuning = false;
+
+const normalizeSessionBindings = (session: ControlSession): ControlSessionBinding[] =>
+  session.bindings?.length
+    ? session.bindings.map((b) => ({
+        ...b,
+        unit_ids: [...(b.unit_ids ?? b.arm_ids ?? [])],
+      }))
+    : [{
+        module_id: session.module_id,
+        device_id: session.device_id,
+        x: session.x,
+        y: session.y,
+        seg: session.seg,
+        unit_ids: [...session.unit_ids],
+      }];
+
+const serializeStep2Baselines = (): Record<string, unknown> => {
+  const out: Record<string, unknown> = {};
+  for (const [key, baseline] of Object.entries(step2Baselines)) {
+    out[key] = JSON.parse(JSON.stringify(baseline));
+  }
+  return out;
+};
+
+const resetStep2LocalState = () => {
+  drawingBusy.value = false;
+  drawingDispatchStatus.value = 'idle';
+  drawingDispatchError.value = '';
+  activeDispatchGeneration.value = null;
+  drawingSimulated.value = false;
+  pointCloudViews.value = [];
+  for (const key of Object.keys(step2Baselines)) delete step2Baselines[key];
+};
+
+const clearLocalSessionToStep1 = () => {
+  activeSessionId.value = null;
+  sessionBindings.value = [];
+  heldSession.value = null;
+  sessionAdopted.value = false;
+  resetStep2LocalState();
+  activeStep.value = 1;
+};
+
+const syncWorkbenchRouteQuery = () => {
+  if (typeof router.replace !== 'function') return;
+  if (!activeSessionId.value) {
+    if (route.query.session || route.query.step) {
+      void router.replace({ path: '/ModuleManagement', query: {} });
+    }
+    return;
+  }
+  const nextStep = String(activeStep.value);
+  const nextSession = activeSessionId.value;
+  if (route.query.step === nextStep && route.query.session === nextSession) return;
+  void router.replace({
+    path: '/ModuleManagement',
+    query: { step: nextStep, session: nextSession },
+  });
+};
+
+const parseDrawingKeyMeta = (key: string): { drawingSource: 'database' | 'builtin_mock'; drawingId: number | null } => {
+  if (!key) return { drawingSource: 'database', drawingId: null };
+  const [sourceRaw, idRaw] = key.split(':');
+  const drawingSource: 'database' | 'builtin_mock' = sourceRaw === 'builtin_mock' ? 'builtin_mock' : 'database';
+  if (drawingSource === 'builtin_mock') return { drawingSource, drawingId: null };
+  const parsed = Number(idRaw);
+  return { drawingSource, drawingId: Number.isInteger(parsed) && parsed > 0 ? parsed : null };
+};
+
+const syncTabWorkflow = (overrideStep?: 1 | 2 | 3, fineTuningQuery?: TabFineTuningRouteQuery | null) => {
+  if (!activeSessionId.value) return;
+  const existing = sessionStore.tabWorkflow?.sessionId === activeSessionId.value
+    ? sessionStore.tabWorkflow
+    : null;
+  const chosen = selectedDrawingObj.value;
+  const parsedMeta = parseDrawingKeyMeta(selectedDrawingKey.value);
+  const drawingSource = chosen?.drawingSource
+    ?? (selectedDrawingKey.value ? parsedMeta.drawingSource : (existing?.step2.drawingSource ?? 'database'));
+  const drawingId = chosen
+    ? (chosen.drawingSource === 'builtin_mock' ? null : chosen.drawingId)
+    : (selectedDrawingKey.value ? parsedMeta.drawingId : (existing?.step2.drawingId ?? null));
+  sessionStore.upsertTabWorkflow({
+    sessionId: activeSessionId.value,
+    connectionRevision: connectionRevision.value,
+    bindings: sessionBindings.value,
+    step: overrideStep ?? activeStep.value,
+    selectedCell: selectedStandaloneModuleId.value !== null ? null : { ...selectedCell.value },
+    selectedModuleId: selectedStandaloneModuleId.value,
+    ...(fineTuningQuery !== undefined ? { fineTuningQuery } : {}),
+    step2: {
+      selectedDrawingKey: selectedDrawingKey.value,
+      drawingId,
+      drawingSource,
+      drawingSimulated: drawingSimulated.value,
+      dispatchStatus: drawingDispatchStatus.value,
+      dispatchError: drawingDispatchError.value,
+      dispatchGeneration: activeDispatchGeneration.value,
+      pointCloudViews: pointCloudViews.value.map((v) => ({ ...v })),
+      step2Baselines: serializeStep2Baselines(),
+    },
+  });
+};
+
+const restoreStep2FromTabWorkflow = (wf: TabWorkflowState) => {
+  selectedDrawingKey.value = wf.step2.selectedDrawingKey || '';
+  drawingDispatchStatus.value = wf.step2.dispatchStatus;
+  drawingBusy.value = wf.step2.dispatchStatus === 'dispatching';
+  drawingDispatchError.value = wf.step2.dispatchError || '';
+  activeDispatchGeneration.value = wf.step2.dispatchGeneration ?? null;
+  drawingSimulated.value = Boolean(wf.step2.drawingSimulated);
+  pointCloudViews.value = (wf.step2.pointCloudViews || []).map((v) => ({ ...v }));
+  for (const key of Object.keys(step2Baselines)) delete step2Baselines[key];
+  for (const [key, raw] of Object.entries(wf.step2.step2Baselines || {})) {
+    // restoreDrawingBaseline 会对未锁定的基准自动清空 samples 与 stableSince，
+    // 确保离页无反馈间隔绝不计入 10 秒静止锁定时长；已锁定的基准则保留固定值。
+    const restored = restoreDrawingBaseline(raw);
+    if (restored) {
+      step2Baselines[key] = restored;
+    }
+  }
+};
+
+const buildRestoredFineTuningQuery = (
+  wf: TabWorkflowState | null,
+  session: ControlSession,
+): TabFineTuningRouteQuery => {
+  const bindings = normalizeSessionBindings(session);
+  const saved = wf?.fineTuningQuery;
+  const matchedBinding = saved?.module_id !== undefined && saved?.module_id !== null
+    ? bindings.find((b) => Number(b.module_id) === Number(saved.module_id))
+    : null;
+  const primary = matchedBinding || bindings[0];
+  const savedUnitId = saved?.unit_id !== undefined && saved?.unit_id !== null ? Number(saved.unit_id) : null;
+  const validUnitId = savedUnitId !== null && primary?.unit_ids.some((id) => Number(id) === savedUnitId)
+    ? savedUnitId
+    : primary?.unit_ids[0];
+  const query: TabFineTuningRouteQuery = {
+    module_id: primary ? primary.module_id : session.module_id,
+    device_id: primary ? (primary.device_id ?? primary.module_id) : (session.device_id ?? session.module_id),
+    ...(primary?.x !== null && primary?.x !== undefined ? { x: primary.x } : (session.x !== null ? { x: session.x } : {})),
+    ...(primary?.y !== null && primary?.y !== undefined ? { y: primary.y } : (session.y !== null ? { y: session.y } : {})),
+    ...(validUnitId !== undefined ? { unit_id: validUnitId } : {}),
+    session: session.id,
+    from_workbench: '1',
+  };
+  if (saved?.drawing_source) query.drawing_source = saved.drawing_source;
+  if (saved?.drawing_id !== undefined) query.drawing_id = saved.drawing_id;
+  if (saved?.drawing_simulated) query.drawing_simulated = saved.drawing_simulated;
+  if (saved?.views_ready) query.views_ready = saved.views_ready;
+  return query;
+};
 
 const drawingOptionKey = (item: { drawingId: number | null; drawingSource?: string }) =>
   `${item.drawingSource || 'database'}:${item.drawingId ?? 'builtin'}`;
@@ -946,25 +1282,50 @@ const loadDrawingOptions = async () => {
   }
 };
 
+const goStep1 = () => {
+  if (bindingBusy.value || drawingBusy.value) return;
+  activeStep.value = 1;
+  syncTabWorkflow(1);
+  syncWorkbenchRouteQuery();
+};
+
 const goStep2 = async () => {
+  if (sessionVerifyError.value) {
+    ElMessage.warning('当前会话核对尚未通过，请先点击重试核对');
+    return;
+  }
+  if (skipDrawingMode.value) {
+    ElMessage.warning('当前处于跳过图纸模式，无需执行步骤 02，请直接进入姿态微调');
+    return;
+  }
   if (totalBoundArms.value === 0) {
     ElMessage.warning('请先绑定至少 1 台机械臂');
     return;
   }
   activeStep.value = 2;
+  syncTabWorkflow(2);
+  syncWorkbenchRouteQuery();
   openStep2Socket();
   await loadDrawingOptions();
 };
 
 const handleDispatchDrawing = async () => {
-  if (!selectedDrawingObj.value || drawingBusy.value) return;
+  if (sessionVerifyError.value) {
+    ElMessage.warning('当前会话核对尚未通过，请先重试核对后再下发图纸');
+    return;
+  }
+  if (!selectedDrawingObj.value || drawingBusy.value || drawingDispatchStatus.value === 'dispatching') return;
   if (!activeSessionId.value) {
     ElMessage.warning('当前缺少有效绑定会话，请先在步骤 1 完成机械臂绑定');
     return;
   }
   drawingBusy.value = true;
+  drawingDispatchStatus.value = 'dispatching';
+  drawingDispatchError.value = '';
   const item = selectedDrawingObj.value;
-  const gen = `wb-${Date.now()}`;
+  const gen = `wb-${globalThis.crypto?.randomUUID?.() || `${Date.now()}_${Math.random().toString(36).slice(2)}`}`;
+  activeDispatchGeneration.value = gen;
+  const dispatchSessionId = activeSessionId.value;
   openStep2Socket();
   // 在调用后端前即创建基准观测状态，完整捕获图纸下发引发的运动脉冲
   for (const key of Object.keys(step2Baselines)) delete step2Baselines[key];
@@ -982,39 +1343,96 @@ const handleDispatchDrawing = async () => {
       }, seeds);
     }
   }
+  if (dispatchSessionId) {
+    syncTabWorkflow(2);
+  }
   try {
     const payload: Record<string, any> = {
-      session_id: activeSessionId.value,
+      session_id: dispatchSessionId,
       drawing_id: item.drawingSource === 'builtin_mock' ? null : item.drawingId,
       drawing_source: item.drawingSource || 'database',
       ...(connectionRevision.value !== null ? { connection_revision: connectionRevision.value } : {}),
     };
     const res: any = await sendCoordination(payload);
-    drawingDispatched.value = true;
-    drawingSimulated.value = Boolean(res?.simulated);
-    const now = performance.now();
-    Object.values(step2Baselines).forEach((baseline) => confirmDrawingBaseline(baseline, now));
     const views = res?.views || {};
     const stamp = Date.now();
     const labels: Record<string, string> = { top: '俯视图', front: '正视图', side: '侧视图' };
-    pointCloudViews.value = ['top', 'front', 'side']
+    const builtViews = ['top', 'front', 'side']
       .filter((k) => Boolean(views[k]))
       .map((k) => ({
         name: k,
         label: labels[k],
         url: `${views[k]}${views[k].includes('?') ? '&' : '?'}t=${stamp}`,
       }));
-    ElMessage.success(res?.simulated ? '目标图纸模拟下发成功，已开始模拟运动与基准锁定' : '目标图纸已下发，已绑机械臂开始运动');
-  } catch {
-    Object.values(step2Baselines).forEach((baseline) => { baseline.status = 'failed'; });
+
+    if (!isComponentUnmounted && activeDispatchGeneration.value === gen && activeSessionId.value === dispatchSessionId) {
+      drawingDispatchStatus.value = 'dispatched';
+      drawingDispatchError.value = '';
+      drawingSimulated.value = Boolean(res?.simulated);
+      const now = performance.now();
+      Object.values(step2Baselines).forEach((baseline) => confirmDrawingBaseline(baseline, now));
+      pointCloudViews.value = builtViews;
+      if (dispatchSessionId) {
+        sessionStore.finishTabStep2Dispatch(dispatchSessionId, gen, {
+          ok: true,
+          simulated: Boolean(res?.simulated),
+          views: builtViews,
+          baselines: serializeStep2Baselines(),
+        });
+      }
+      ElMessage.success(res?.simulated ? '目标图纸模拟下发成功，已开始模拟运动与基准锁定' : '目标图纸已下发，已绑机械臂开始运动');
+    } else if (dispatchSessionId) {
+      // 原页面已卸载（用户在下发进行中离页）：直接把真实结果回写到同标签页内存状态
+      sessionStore.finishTabStep2Dispatch(dispatchSessionId, gen, {
+        ok: true,
+        simulated: Boolean(res?.simulated),
+        views: builtViews,
+      });
+    }
+  } catch (err: any) {
+    const detail = err?.response?.data?.detail;
+    const errMsg = typeof detail === 'string'
+      ? detail
+      : detail?.reason || detail?.message || err?.message || '目标图纸下发失败';
+    if (!isComponentUnmounted && activeDispatchGeneration.value === gen && activeSessionId.value === dispatchSessionId) {
+      drawingDispatchStatus.value = 'failed';
+      drawingDispatchError.value = errMsg;
+      Object.values(step2Baselines).forEach((baseline) => {
+        baseline.status = 'failed';
+        baseline.values = null;
+        baseline.stableSince = null;
+      });
+      if (dispatchSessionId) {
+        sessionStore.finishTabStep2Dispatch(dispatchSessionId, gen, {
+          ok: false,
+          error: errMsg,
+          baselines: serializeStep2Baselines(),
+        });
+      }
+    } else if (dispatchSessionId) {
+      sessionStore.finishTabStep2Dispatch(dispatchSessionId, gen, {
+        ok: false,
+        error: errMsg,
+      });
+    }
     /* 拦截器已提示 */
   } finally {
-    drawingBusy.value = false;
+    if (activeDispatchGeneration.value === gen) {
+      drawingBusy.value = false;
+    }
   }
 };
 
 // ---------- 进入 Step 3（跨模块姿态微调） ----------
 const enterFineTuningForArm = (targetModuleId?: number, targetUnitId?: number) => {
+  if (sessionVerifyError.value) {
+    ElMessage.warning('当前会话核对尚未通过，请先点击重试核对');
+    return;
+  }
+  if (drawingBusy.value || drawingDispatchStatus.value === 'dispatching') {
+    ElMessage.warning('目标图纸下发进行中，请等待完成后再进入微调');
+    return;
+  }
   closeStep2Socket();
   if (!activeSessionId.value || !sessionBindings.value.length) {
     ElMessage.warning('请先完成机械臂绑定后再进入微调');
@@ -1025,41 +1443,71 @@ const enterFineTuningForArm = (targetModuleId?: number, targetUnitId?: number) =
     : null) || sessionBindings.value[0];
   if (!primary) return;
 
+  let handoffSnapshot: Record<string, unknown> | null = null;
   // 将步骤 2 已观测/锁定的基准状态与图纸上下文同步写入会话快照，避免进入步骤 3 后丢失运动记录
   if (activeSessionId.value && drawingDispatched.value && selectedDrawingObj.value) {
-    const existing = sessionStore.loadSnapshot<any>(activeSessionId.value) || {};
+    const existing = (sessionStore.enabled
+      ? sessionStore.loadSnapshot<any>(activeSessionId.value)
+      : sessionStore.loadTabFineTuningSnapshot<any>(activeSessionId.value))
+      ?? sessionStore.loadTabFineTuningSnapshot<any>(activeSessionId.value)
+      ?? sessionStore.loadSnapshot<any>(activeSessionId.value)
+      ?? {};
     const primaryBaselines: Record<string, DrawingBaselineState> = {};
     const allModuleBaselines: Record<string, Record<string, DrawingBaselineState>> = {};
+    const totals = { ...existing.tuningTotals };
+    const singleModule = sessionBindings.value.length === 1;
     for (const b of sessionBindings.value) {
       const mKey = String(b.module_id);
       allModuleBaselines[mKey] = {};
       for (const uid of b.unit_ids) {
         const baseline = step2Baselines[`${b.module_id}:${uid}`];
         if (!baseline) continue;
-        const copy = JSON.parse(JSON.stringify(baseline));
+        const key = tuningTotalsKey(Number(b.module_id), Number(b.seg), Number(uid));
+        const legacy = legacyTuningTotals(existing, b, uid, singleModule);
+        const priorBaseline = existing.crossModuleDrawingBaselines?.[mKey]?.[uid] ??
+          (legacy || singleModule ? existing.drawingBaselines?.[uid] : undefined);
+        const sameGeneration = priorBaseline?.generation === baseline.generation && priorBaseline.seg === baseline.seg &&
+          priorBaseline.unitId === baseline.unitId && priorBaseline.connectionRevision === baseline.connectionRevision;
+        const copy = JSON.parse(JSON.stringify(sameGeneration && priorBaseline.status === 'locked' ? priorBaseline : baseline));
         allModuleBaselines[mKey][String(uid)] = copy;
         if (Number(b.module_id) === Number(primary.module_id)) {
           primaryBaselines[String(uid)] = copy;
         }
+        if (!baseline.confirmed || baseline.status === 'failed' || baseline.seg !== Number(b.seg) ||
+            baseline.unitId !== Number(uid) || baseline.connectionRevision !== connectionRevision.value) continue;
+        const prior = totals[key] ?? legacy;
+        // 同周期的旧账本可能缺失或已有未知历史，保留其原始状态。
+        if (sameGeneration) {
+          if (prior) totals[key] = prior;
+          continue;
+        }
+        const oldBatches = Object.values(existing.armProfiles ?? {}).flatMap((profile: any) => {
+          const batch = profile?.batch;
+          return Number(profile?.unitId) === Number(uid) && batch?.id && batch.seg === baseline.seg &&
+            (batch.module_id == null ? singleModule : Number(batch.module_id) === Number(b.module_id)) ? [batch.id] : [];
+        });
+        totals[key] = resetDrawingTuningTotals(baseline.generation, prior, oldBatches);
       }
     }
-    sessionStore.saveSnapshot(activeSessionId.value, {
+    handoffSnapshot = {
       ...existing,
       drawingBaselines: Object.keys(primaryBaselines).length ? primaryBaselines : existing.drawingBaselines,
       crossModuleDrawingBaselines: allModuleBaselines,
+      tuningTotals: totals,
       drawingSimulated: drawingSimulated.value,
       sharedDrawingId: selectedDrawingObj.value.drawingSource === 'builtin_mock' ? 0 : Number(selectedDrawingObj.value.drawingId || 0),
       sharedDrawingSource: selectedDrawingObj.value.drawingSource || 'database',
       sharedDrawingViews: pointCloudViews.value.map((v) => ({ ...v })),
-    });
+    };
+    sessionStore.saveSnapshot(activeSessionId.value, handoffSnapshot);
   }
 
-  const query: Record<string, any> = {
+  const query: TabFineTuningRouteQuery = {
     module_id: primary.module_id,
     device_id: primary.device_id ?? primary.module_id,
     ...(primary.x !== null ? { x: primary.x } : {}),
     ...(primary.y !== null ? { y: primary.y } : {}),
-    ...(activeSessionId.value ? { session: activeSessionId.value } : {}),
+    session: activeSessionId.value,
     ...(targetUnitId !== undefined && targetUnitId !== null ? { unit_id: targetUnitId } : {}),
     from_workbench: '1',
   };
@@ -1069,39 +1517,178 @@ const enterFineTuningForArm = (targetModuleId?: number, targetUnitId?: number) =
     if (drawingSimulated.value) query.drawing_simulated = '1';
     if (pointCloudViews.value.length) query.views_ready = '1';
   }
+  syncTabWorkflow(3, query);
+  if (handoffSnapshot) {
+    sessionStore.saveTabFineTuningSnapshot(activeSessionId.value, handoffSnapshot);
+  }
+  leavingToFineTuning = true;
   router.push({ name: 'FineTuningPage', query });
 };
 
 const enterFineTuningStep = () => enterFineTuningForArm();
 
-// ---------- 已有会话续接与关闭 ----------
+// ---------- 已有会话续接、同标签页返回校验与关闭 ----------
+const applyFocusFromRestore = (
+  wf: TabWorkflowState | null,
+  normalizedBindings: ControlSessionBinding[],
+): { x: number; y: number } | null => {
+  const wfCell = wf?.selectedCell;
+  if (wfCell && wfCell.x >= 1 && wfCell.x <= matrixSize && wfCell.y >= 1 && wfCell.y <= matrixSize) {
+    selectedStandaloneModuleId.value = null;
+    selectedCell.value = { ...wfCell };
+    inputX.value = wfCell.x;
+    inputY.value = wfCell.y;
+    return { ...wfCell };
+  }
+  if (wf?.selectedModuleId !== undefined && wf?.selectedModuleId !== null &&
+      ungriddedDevices.value.some((item) => item.seg === wf.selectedModuleId)) {
+    selectedStandaloneModuleId.value = wf.selectedModuleId;
+    return null;
+  }
+  const firstBinding = normalizedBindings[0];
+  if (firstBinding?.x && firstBinding?.y &&
+      firstBinding.x >= 1 && firstBinding.x <= matrixSize && firstBinding.y >= 1 && firstBinding.y <= matrixSize) {
+    selectedStandaloneModuleId.value = null;
+    selectedCell.value = { x: firstBinding.x, y: firstBinding.y };
+    inputX.value = firstBinding.x;
+    inputY.value = firstBinding.y;
+    return { x: firstBinding.x, y: firstBinding.y };
+  }
+  const firstSeg = parseSeg(firstBinding?.module_id);
+  if (firstSeg !== null && ungriddedDevices.value.some((item) => item.seg === firstSeg)) {
+    selectedStandaloneModuleId.value = firstSeg;
+    return null;
+  }
+  return null;
+};
+
+const verifyAndRestoreSession = async (targetSessionId: string, desiredStep: 1 | 2 | 3) => {
+  sessionVerifyBusy.value = true;
+  sessionVerifyTargetId.value = targetSessionId;
+  sessionVerifyPendingStep.value = desiredStep;
+  try {
+    const res = await resumeControlSession(targetSessionId, sessionStore.ttlSeconds);
+    if (!res?.data?.valid || !res.data.session) {
+      const reason = res?.data?.reason ?? null;
+      const reasonText = SESSION_REASON_LABELS[reason || ''] || '已失效';
+      sessionVerifyError.value = '';
+      sessionVerifyTargetId.value = null;
+      sessionVerifyPendingStep.value = null;
+      sessionStore.clearTabWorkflow(targetSessionId);
+      sessionStore.clearSnapshot(targetSessionId);
+      clearLocalSessionToStep1();
+      syncWorkbenchRouteQuery();
+      ElMessage.warning(`上次会话不可续接（${reasonText}），已返回步骤 01，请重新逐台绑定机械臂`);
+      return false;
+    }
+
+    sessionVerifyError.value = '';
+    sessionVerifyTargetId.value = null;
+    sessionVerifyPendingStep.value = null;
+
+    const s = res.data.session;
+    const normalizedBindings = normalizeSessionBindings(s);
+    activeSessionId.value = s.id;
+    sessionBindings.value = normalizedBindings;
+    heldSession.value = s;
+    sessionAdopted.value = true;
+    if (typeof s.connection_revision === 'number' && Number.isFinite(s.connection_revision)) {
+      connectionRevision.value = s.connection_revision;
+    }
+
+    const matchedWf = sessionStore.tabWorkflow?.sessionId === s.id ? sessionStore.tabWorkflow : null;
+    if (matchedWf) {
+      restoreStep2FromTabWorkflow(matchedWf);
+    }
+
+    const focusCell = applyFocusFromRestore(matchedWf, normalizedBindings);
+
+    if (desiredStep === 3) {
+      const query = buildRestoredFineTuningQuery(matchedWf, s);
+      sessionStore.upsertTabWorkflow({
+        sessionId: s.id,
+        connectionRevision: connectionRevision.value,
+        bindings: normalizedBindings,
+        step: 3,
+        selectedCell: focusCell,
+        selectedModuleId: selectedStandaloneModuleId.value,
+        fineTuningQuery: query,
+      });
+      leavingToFineTuning = true;
+      if (typeof router.replace === 'function') {
+        await router.replace({ name: 'FineTuningPage', query });
+      } else {
+        await router.push({ name: 'FineTuningPage', query });
+      }
+      return true;
+    }
+
+    if (desiredStep === 2) {
+      if (skipDrawingMode.value) {
+        activeStep.value = 1;
+        syncTabWorkflow(1);
+        syncWorkbenchRouteQuery();
+        await loadUnitsForCurrentModule();
+        ElMessage.warning('当前处于跳过图纸模式，步骤 02 不适用；已保留当前绑定会话，可直接进入姿态微调');
+        return true;
+      }
+      activeStep.value = 2;
+      syncTabWorkflow(2);
+      syncWorkbenchRouteQuery();
+      openStep2Socket();
+      await loadDrawingOptions();
+      return true;
+    }
+
+    activeStep.value = 1;
+    syncTabWorkflow(1);
+    syncWorkbenchRouteQuery();
+    await loadUnitsForCurrentModule();
+    return true;
+  } catch (err: any) {
+    const detail = err?.response?.data?.detail || err?.response?.data?.message || err?.message;
+    sessionVerifyError.value = typeof detail === 'string' && detail
+      ? `会话核对失败（${detail}），请检查网络或后端服务后重试核对`
+      : '会话核对失败，请检查网络或后端服务后重试核对';
+    ElMessage.error(sessionVerifyError.value);
+
+    const matchedWf = sessionStore.tabWorkflow?.sessionId === targetSessionId ? sessionStore.tabWorkflow : null;
+    if (matchedWf) {
+      activeSessionId.value = matchedWf.sessionId;
+      sessionBindings.value = matchedWf.bindings.map((b) => ({ ...b, unit_ids: [...b.unit_ids] }));
+      sessionAdopted.value = true;
+      restoreStep2FromTabWorkflow(matchedWf);
+      applyFocusFromRestore(matchedWf, sessionBindings.value);
+      if (desiredStep === 2 && !skipDrawingMode.value) {
+        activeStep.value = 2;
+        await loadDrawingOptions();
+      } else {
+        activeStep.value = 1;
+        await loadUnitsForCurrentModule();
+      }
+    }
+    return false;
+  } finally {
+    sessionVerifyBusy.value = false;
+  }
+};
+
+const retrySessionVerification = async () => {
+  if (sessionVerifyBusy.value) return;
+  const targetId = sessionVerifyTargetId.value || activeSessionId.value || sessionStore.tabWorkflow?.sessionId;
+  if (!targetId) {
+    sessionVerifyError.value = '';
+    return;
+  }
+  const desired = sessionVerifyPendingStep.value ?? sessionStore.tabWorkflow?.step ?? activeStep.value;
+  await verifyAndRestoreSession(targetId, desired);
+};
+
 const adoptHeldSession = async (targetStep: 1 | 2) => {
   if (!heldSession.value) return;
   sessionBusy.value = true;
   try {
-    const res = await resumeControlSession(heldSession.value.id, sessionStore.ttlSeconds);
-    if (!res?.data?.valid || !res.data.session) {
-      ElMessage.warning('上次会话已失效，请重新绑定机械臂');
-      heldSession.value = null;
-      return;
-    }
-    const s = res.data.session;
-    activeSessionId.value = s.id;
-    sessionBindings.value = s.bindings?.length
-      ? s.bindings
-      : [{ module_id: s.module_id, device_id: s.device_id, x: s.x, y: s.y, seg: s.seg, unit_ids: [...s.unit_ids] }];
-    sessionAdopted.value = true;
-    if (sessionBindings.value[0]?.x && sessionBindings.value[0]?.y) {
-      selectedCell.value = { x: sessionBindings.value[0].x, y: sessionBindings.value[0].y };
-      inputX.value = sessionBindings.value[0].x;
-      inputY.value = sessionBindings.value[0].y;
-    }
-    if (targetStep === 2 && !skipDrawingMode.value) {
-      await goStep2();
-    } else {
-      activeStep.value = 1;
-      await loadUnitsForCurrentModule();
-    }
+    await verifyAndRestoreSession(heldSession.value.id, targetStep);
   } finally {
     sessionBusy.value = false;
   }
@@ -1116,21 +1703,29 @@ const handleResumeSessionDirect = async () => {
     if (!res?.data?.valid || !res.data.session) {
       const reasonText = SESSION_REASON_LABELS[res?.data?.reason || ''] || '已失效';
       ElMessage.warning(`上次会话不可续接（${reasonText}），请重新逐台绑定机械臂`);
+      sessionStore.clearTabWorkflow(s.id);
+      sessionStore.clearSnapshot(s.id);
       heldSession.value = null;
       return;
     }
     const validSession = res.data.session;
-    router.push({
-      name: 'FineTuningPage',
-      query: {
-        module_id: validSession.module_id,
-        ...(validSession.device_id !== null ? { device_id: validSession.device_id } : {}),
-        ...(validSession.x !== null ? { x: validSession.x } : {}),
-        ...(validSession.y !== null ? { y: validSession.y } : {}),
-        session: validSession.id,
-        from_workbench: '1',
-      },
+    const query: TabFineTuningRouteQuery = {
+      module_id: validSession.module_id,
+      ...(validSession.device_id !== null ? { device_id: validSession.device_id } : {}),
+      ...(validSession.x !== null ? { x: validSession.x } : {}),
+      ...(validSession.y !== null ? { y: validSession.y } : {}),
+      session: validSession.id,
+      from_workbench: '1',
+    };
+    sessionStore.upsertTabWorkflow({
+      sessionId: validSession.id,
+      connectionRevision: validSession.connection_revision ?? connectionRevision.value,
+      bindings: normalizeSessionBindings(validSession),
+      step: 3,
+      fineTuningQuery: query,
     });
+    leavingToFineTuning = true;
+    router.push({ name: 'FineTuningPage', query });
   } catch {
     ElMessage.error('校验上次会话失败，请重新逐台绑定机械臂');
     heldSession.value = null;
@@ -1155,13 +1750,12 @@ const handleCloseSession = async () => {
   try {
     await closeControlSession(targetId);
     sessionStore.clearSnapshot(targetId);
-    activeSessionId.value = null;
-    sessionBindings.value = [];
-    heldSession.value = null;
-    sessionAdopted.value = false;
-    drawingDispatched.value = false;
-    pointCloudViews.value = [];
-    activeStep.value = 1;
+    sessionStore.clearTabWorkflow(targetId);
+    sessionVerifyError.value = '';
+    sessionVerifyTargetId.value = null;
+    sessionVerifyPendingStep.value = null;
+    clearLocalSessionToStep1();
+    syncWorkbenchRouteQuery();
     ElMessage.success('已清除本次会话记录');
   } finally {
     sessionBusy.value = false;
@@ -1176,10 +1770,64 @@ watch(activeStep, (step) => {
   if (step !== 2) closeStep2Socket();
 });
 
+watch(selectedDrawingKey, () => {
+  if (activeSessionId.value && !sessionVerifyError.value && drawingDispatchStatus.value !== 'dispatching') {
+    syncTabWorkflow();
+  }
+});
+
+// 监听同标签页在离页期间完成的图纸下发请求，避免重新挂载后的实例停留在 dispatching
+watch(
+  () => sessionStore.tabWorkflow?.step2.dispatchStatus,
+  (nextStatus, prevStatus) => {
+    const wf = sessionStore.tabWorkflow;
+    if (!wf || !activeSessionId.value || wf.sessionId !== activeSessionId.value) return;
+    if (prevStatus !== 'dispatching') return;
+    if (nextStatus === 'dispatched' && drawingDispatchStatus.value === 'dispatching') {
+      drawingDispatchStatus.value = 'dispatched';
+      drawingBusy.value = false;
+      drawingDispatchError.value = '';
+      drawingSimulated.value = Boolean(wf.step2.drawingSimulated);
+      pointCloudViews.value = wf.step2.pointCloudViews.map((v) => ({ ...v }));
+      const now = performance.now();
+      for (const [key, raw] of Object.entries(wf.step2.step2Baselines || {})) {
+        if (step2Baselines[key]) {
+          confirmDrawingBaseline(step2Baselines[key], now);
+        } else {
+          const restored = restoreDrawingBaseline(raw);
+          if (restored) step2Baselines[key] = restored;
+        }
+      }
+      ElMessage.success(
+        drawingSimulated.value
+          ? '目标图纸模拟下发成功，已开始模拟运动与基准锁定'
+          : '目标图纸已下发，已绑机械臂开始运动',
+      );
+    } else if (nextStatus === 'failed' && drawingDispatchStatus.value === 'dispatching') {
+      drawingDispatchStatus.value = 'failed';
+      drawingBusy.value = false;
+      drawingDispatchError.value = wf.step2.dispatchError || '目标图纸下发失败';
+      Object.values(step2Baselines).forEach((baseline) => {
+        baseline.status = 'failed';
+        baseline.values = null;
+        baseline.stableSince = null;
+      });
+    }
+  },
+);
+
 const handleConnectionChanged = (event?: Event) => {
   const detail = (event as CustomEvent<ConnectionSettings> | undefined)?.detail;
   if (detail) {
-    connectionRevision.value = detail.revision ?? null;
+    const incomingRev = typeof detail.revision === 'number' && Number.isFinite(detail.revision)
+      ? detail.revision
+      : null;
+    const currentRev = connectionRevision.value;
+    if (incomingRev !== null && currentRev !== null && incomingRev === currentRev) {
+      // 同 revision 重复事件：绝不误清空当前活跃工作流与步骤现场
+      return;
+    }
+    connectionRevision.value = incomingRev;
     drawingMode.value = (detail.drawing_mode as any) || 'real';
   } else {
     void getConnectionSettings()
@@ -1189,21 +1837,30 @@ const handleConnectionChanged = (event?: Event) => {
       })
       .catch(() => {});
   }
+  const hadActive = Boolean(activeSessionId.value || sessionStore.tabWorkflow);
   closeStep2Socket();
   sessionStore.clearSnapshot();
-  heldSession.value = null;
-  activeSessionId.value = null;
-  sessionAdopted.value = false;
-  sessionBindings.value = [];
-  drawingDispatched.value = false;
-  pointCloudViews.value = [];
-  activeStep.value = 1;
+  sessionStore.clearTabWorkflow();
+  sessionVerifyError.value = '';
+  sessionVerifyTargetId.value = null;
+  sessionVerifyPendingStep.value = null;
+  clearLocalSessionToStep1();
+  syncWorkbenchRouteQuery();
+  if (hadActive) {
+    ElMessage.warning('连接设置已变更，已清空当前联调会话并返回步骤 01，请重新逐台绑定机械臂');
+  }
 };
 
 const loadInitialData = async () => {
   try {
-    const hasExplicitSession = typeof route.query.session === 'string' && route.query.session.trim().length > 0;
-    const shouldQueryHeldSession = sessionStore.enabled || hasExplicitSession;
+    const qSession = typeof route.query.session === 'string' ? route.query.session.trim() : '';
+    const qStepRaw = typeof route.query.step === 'string' ? route.query.step.trim() : '';
+    const hasExplicitSession = qSession.length > 0;
+    const hasExplicitStep = qStepRaw === '1' || qStepRaw === '2';
+    const tabWf = sessionStore.tabWorkflow;
+    const hasTabWorkflow = Boolean(tabWf?.sessionId);
+    const shouldQueryHeldSession = !hasExplicitSession && !hasTabWorkflow && sessionStore.enabled;
+
     const [devRes, connRes, sessRes] = await Promise.all([
       getDeviceListApi().catch(() => []),
       getConnectionSettings().catch(() => ({ data: { revision: 0, drawing_mode: 'real' } })),
@@ -1211,30 +1868,33 @@ const loadInitialData = async () => {
         ? getControlSession(sessionStore.ttlSeconds).catch(() => ({ data: { session: null } }))
         : Promise.resolve({ data: { session: null } }),
     ]);
-    deviceList.value = unwrapList(devRes).filter((d: any) => gridCoords(d.ModuleAddress ?? d.DeviceAddress));
+    deviceList.value = unwrapList(devRes).filter((d: any) => !d?.del_flag && !d?.Del_flag);
     connectionRevision.value = connRes?.data?.revision ?? null;
     drawingMode.value = (connRes?.data?.drawing_mode as any) || 'real';
     heldSession.value = shouldQueryHeldSession ? (sessRes?.data?.session ?? null) : null;
 
-    // 默认聚焦到第一个已登记且坐标合法的模块
-    const firstDev = deviceList.value.find((item: any) => !item?.del_flag && !item?.Del_flag && Number(item?.ModuleAddress ?? item?.DeviceAddress) > 0);
-    if (firstDev) {
-      const addr = Number(firstDev.ModuleAddress ?? firstDev.DeviceAddress);
-      const fx = Math.floor(addr / 16);
-      const fy = addr % 16;
-      if (fx >= 1 && fx <= 8 && fy >= 1 && fy <= 8) {
-        selectedCell.value = { x: fx, y: fy };
-        inputX.value = fx;
-        inputY.value = fy;
-      }
+    // 默认聚焦到第一个已登记且位于 8x8 矩阵内的模块；若全为无网格坐标/矩阵外模块则自动选中首个可用模块
+    const firstGridded = deviceList.value.find((item: any) => matrixCoordsForDevice(item) !== null);
+    if (firstGridded) {
+      const coords = matrixCoordsForDevice(firstGridded)!;
+      selectedStandaloneModuleId.value = null;
+      selectedCell.value = { x: coords.x, y: coords.y };
+      inputX.value = coords.x;
+      inputY.value = coords.y;
+    } else if (ungriddedDevices.value.length > 0) {
+      selectedStandaloneModuleId.value = ungriddedDevices.value[0].seg;
     }
 
     await loadUnitsForCurrentModule();
 
-    // 若从微调页点步骤条返回（?step=1|2&session=...），自动载入该会话
-    const qStep = route.query.step === '2' ? 2 : 1;
-    if (hasExplicitSession && heldSession.value?.id === route.query.session) {
-      await adoptHeldSession(qStep);
+    // 显式携带 ?session=...（含从微调页点步骤条返回）或同标签页内存存在活跃联调进度：
+    // 统一先调用 POST /control/session/{id}/resume 校验后再恢复对应步骤。
+    if (hasExplicitSession || hasTabWorkflow) {
+      const targetSessionId = hasExplicitSession ? qSession : tabWf!.sessionId;
+      const desiredStep: 1 | 2 | 3 = hasExplicitStep
+        ? (qStepRaw === '2' ? 2 : 1)
+        : (tabWf && tabWf.sessionId === targetSessionId ? tabWf.step : 1);
+      await verifyAndRestoreSession(targetSessionId, desiredStep);
     }
   } catch {
     ElMessage.error('初始化联调工作台数据失败');
@@ -1242,11 +1902,18 @@ const loadInitialData = async () => {
 };
 
 onMounted(() => {
+  isComponentUnmounted = false;
+  leavingToFineTuning = false;
   window.addEventListener?.('ros-connection-changed', handleConnectionChanged);
   void loadInitialData();
 });
 
 onBeforeUnmount(() => {
+  isComponentUnmounted = true;
+  if (!leavingToFineTuning && activeSessionId.value && !sessionVerifyError.value && sessionStore.tabWorkflow?.sessionId === activeSessionId.value) {
+    // 离页前把最新步骤 2 基准状态同步到同标签页内存（不覆盖已设为 3 的目标步骤）
+    syncTabWorkflow(activeStep.value);
+  }
   window.removeEventListener?.('ros-connection-changed', handleConnectionChanged);
   clearBindingTimer();
   closeStep2Socket();
@@ -1328,6 +1995,14 @@ onBeforeUnmount(() => {
   height: 2px;
   border-radius: 2px;
   background: var(--mes-border);
+}
+
+.session-verify-alert {
+  margin-bottom: 16px;
+}
+
+.session-verify-actions {
+  margin-top: 8px;
 }
 
 .session-banner {
@@ -1541,6 +2216,80 @@ onBeforeUnmount(() => {
 .legend-dot.is-selected { background: var(--mes-primary); }
 .legend-dot.is-bound { background: #16a34a; }
 .legend-dot.is-registered { background: #bfdbfe; }
+
+.standalone-modules-box {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--mes-border);
+}
+
+.standalone-modules-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mes-text-sub);
+}
+
+.standalone-modules-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.standalone-module-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
+  color: var(--mes-primary-dark);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s ease;
+  font-family: inherit;
+}
+
+.standalone-module-chip:hover:not(:disabled) {
+  border-color: var(--mes-primary);
+}
+
+.standalone-module-chip.hasBound {
+  background: #ecfdf5;
+  border-color: #86efac;
+  color: #15803d;
+}
+
+.standalone-module-chip.selected {
+  background: linear-gradient(135deg, var(--mes-primary-light), var(--mes-primary-dark));
+  border-color: var(--mes-primary-dark);
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.28);
+}
+
+.standalone-chip-seg,
+.standalone-chip-coord {
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.standalone-chip-bound {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #16a34a;
+  color: #ffffff;
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+}
 
 /* 中栏逐台绑定 */
 .bind-body {

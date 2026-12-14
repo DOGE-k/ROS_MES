@@ -27,6 +27,21 @@
       </div>
     </div>
     <div class="arm-list">
+      <el-alert
+        v-if="sessionVerifyError"
+        type="error"
+        :closable="false"
+        show-icon
+        class="session-verify-alert"
+        :title="sessionVerifyError"
+        description="已保留当前页面进度，不会自动重发图纸或运动指令；核对通过前暂禁微调与重下图纸。"
+      >
+        <div class="session-verify-actions">
+          <el-button type="primary" size="small" :loading="sessionVerifyBusy" @click="retrySessionVerification">
+            重试核对
+          </el-button>
+        </div>
+      </el-alert>
       <div class="runtime-toolbar">
         <div class="runtime-context">
           <span class="context-kicker">运行状态</span>
@@ -43,7 +58,7 @@
           <el-select v-model="selectedArmRowId" class="arm-switcher" :disabled="busy || !isReady" placeholder="切换机械臂" @change="handleArmSwitch">
             <el-option v-for="item in armIdList" :key="item.id" :label="`机械臂 ${armNumber(item.Unit_ID)}`" :value="item.id" />
           </el-select>
-          <el-button type="primary" plain :disabled="busy || isDebugMode || !activeProfile?.configured" @click="openDrawingDialog">
+          <el-button type="primary" plain :disabled="busy || isDebugMode || !activeProfile?.configured || Boolean(sessionVerifyError)" @click="openDrawingDialog">
             {{ activeProfile?.drawingId || activeProfile?.drawingSource === 'builtin_mock' ? "重新下发图纸" : "下发图纸" }}
           </el-button>
           <el-button type="primary" plain :disabled="busy || isDebugMode || !pointCloudViews.length" @click="togglePointCloudViews">
@@ -66,7 +81,7 @@
               :key="`${binding.module_id}-${uid}`"
               type="button"
               class="cm-arm-pill"
-              :class="{ active: Number(binding.module_id) === Number(moduleId) && Number(uid) === Number(initConfig.unitId) }"
+              :class="{ active: moduleId !== null && Number(binding.module_id) === moduleId && Number(uid) === Number(initConfig.unitId) }"
               :disabled="busy"
               @click="switchToBoundArm(binding, uid)"
             >
@@ -166,7 +181,7 @@
                   <span v-if="axisInitialVisible" class="real-time-tag">初始值: {{ displayAxisInitial(0) }}</span>
                   <div class="axis-target-summary">
                     <span class="real-time-tag is-target">应到: {{ displayAxisTarget(0) }}</span>
-                    <span class="real-time-tag" title="同一基准以来已下发的带符号增量累计，不含未下发输入；不代表设备已运动">微调总量: {{ displayAxisTotal(0) }}</span>
+                    <span class="real-time-tag" :title="axisTotalTitle">微调总量: {{ displayAxisTotal(0) }}</span>
                     <span class="real-time-tag" :title="'ROS 实测位置减固定基准 · ' + fieldStatusLabel(adjustmentKeys[0])">实际微调总量: {{ displayAxisActualTotal(0) }}</span>
                   </div>
                 </div>
@@ -200,7 +215,7 @@
                   <span v-if="axisInitialVisible" class="real-time-tag">初始值: {{ displayAxisInitial(1) }}</span>
                   <div class="axis-target-summary">
                     <span class="real-time-tag is-target">应到: {{ displayAxisTarget(1) }}</span>
-                    <span class="real-time-tag" title="同一基准以来已下发的带符号增量累计，不含未下发输入；不代表设备已运动">微调总量: {{ displayAxisTotal(1) }}</span>
+                    <span class="real-time-tag" :title="axisTotalTitle">微调总量: {{ displayAxisTotal(1) }}</span>
                     <span class="real-time-tag" :title="'ROS 实测位置减固定基准 · ' + fieldStatusLabel(adjustmentKeys[1])">实际微调总量: {{ displayAxisActualTotal(1) }}</span>
                   </div>
                 </div>
@@ -232,7 +247,7 @@
                   <span v-if="axisInitialVisible" class="real-time-tag">初始值: {{ displayAxisInitial(2) }}</span>
                   <div class="axis-target-summary">
                     <span class="real-time-tag is-target">应到: {{ displayAxisTarget(2) }}</span>
-                    <span class="real-time-tag" title="同一基准以来已下发的带符号增量累计，不含未下发输入；不代表设备已运动">微调总量: {{ displayAxisTotal(2) }}</span>
+                    <span class="real-time-tag" :title="axisTotalTitle">微调总量: {{ displayAxisTotal(2) }}</span>
                     <span class="real-time-tag" :title="'ROS 实测位置减固定基准 · ' + fieldStatusLabel(adjustmentKeys[2])">实际微调总量: {{ displayAxisActualTotal(2) }}</span>
                   </div>
                 </div>
@@ -266,12 +281,12 @@
             :type="batchState.status === 'completed' ? (hasStepWarnings ? 'warning' : 'success') : 'warning'"
             :closable="false"
           />
-          <div v-for="step in batchState.steps" :key="step.parameter_name" class="step-line-block">
+          <div v-for="{ step, progress } in batchSteps" :key="step.parameter_name" class="step-line-block">
             <div class="step-line">
               <span class="step-axis">{{ axisLabels[step.parameter_name] }}</span>
               <span class="step-chain">{{ stepChain(step) }}</span>
               <span v-if="step.warning" class="step-warning" :title="step.warning">⚠</span>
-              <span v-if="step.status !== 'completed'" class="step-state">{{ stepLabels[step.status] || step.status }}</span>
+              <span v-if="step.status !== 'completed' && progress?.phase !== 'uncertain'" class="step-state">{{ stepLabels[step.status] || step.status }}</span>
               <template v-if="canMarkOutcome(step)">
                 <span class="step-outcome" :class="{ unmoved: step.outcome === 'no_motion' }">{{ outcomeLabelOf(step) }}</span>
                 <el-button size="small" :disabled="outcomeBusy" @click="markOutcome(step, step.outcome !== 'no_motion')">
@@ -279,21 +294,20 @@
                 </el-button>
               </template>
             </div>
-            <div v-if="stepProgressInfo(step)" class="step-live-progress">
+            <div v-if="progress" class="step-live-progress">
               <div class="step-progress-meta">
-                <span class="phase-pill" :class="`is-${stepProgressInfo(step)!.phase}`">
-                  {{ stepProgressInfo(step)!.phaseLabel }}
+                <span class="phase-pill" :class="`is-${progress.phase}`">
+                  {{ progress.phaseLabel }}
                 </span>
-                <span class="progress-text">{{ stepProgressInfo(step)!.summary }}</span>
-                <span v-if="stepProgressInfo(step)!.elapsedText" class="progress-elapsed">
-                  {{ stepProgressInfo(step)!.elapsedText }}
+                <span class="progress-text">{{ progress.summary }}</span>
+                <span v-if="progress.elapsedText" class="progress-elapsed">
+                  {{ progress.elapsedText }}
                 </span>
               </div>
               <el-progress
-                :percentage="stepProgressInfo(step)!.percent"
-                :indeterminate="stepProgressInfo(step)!.indeterminate"
+                v-if="progress.percent !== null"
+                :percentage="progress.percent"
                 :stroke-width="6"
-                :show-text="!stepProgressInfo(step)!.indeterminate"
               />
             </div>
           </div>
@@ -450,6 +464,7 @@ import {
   tickDrawingBaseline, interruptDrawingBaseline, restoreDrawingBaseline, type DrawingBaselineState,
   DRAWING_BASELINE_STABLE_MS, DRAWING_BASELINE_MAX_SAMPLE_GAP_MS,
 } from '@/api/drawingBaseline';
+import { legacyTuningTotals, newTuningTotals, resetDrawingTuningTotals, tuningTotalsKey, type AxisTuningTotals } from '@/api/tuningTotals';
 import {
   armIndexFromUnitId,
   controlUnits,
@@ -466,7 +481,7 @@ import {
   type ControlSession,
   type ControlSessionBinding,
 } from "@/api/session";
-import { useFineTuningSessionStore } from "@/stores/fineTuningSession";
+import { useFineTuningSessionStore, type TabFineTuningRouteQuery } from "@/stores/fineTuningSession";
 import {
   requestLocalStop,
   getLocalStopHolds,
@@ -532,22 +547,45 @@ const moduleY = ref<number | null>(null);
 const sessionStore = useFineTuningSessionStore();
 const activeSession = ref<ControlSession | null>(null);
 const resumedFromSession = ref(false);
+const sessionVerifyError = ref('');
+const sessionVerifyBusy = ref(false);
+let verifyExpectedModuleId: number | null = null;
+let verifyExplicitSessionId: string | undefined = undefined;
+let lastResumeVerifyError = false;
+let explicitWorkbenchReturn = false;
 const selectedArmRowId = ref(0);
 const confirmedUnitIds = ref<number[]>([]);
 const confirmedSeg = ref<number | null>(null);
 const feedbackMarks = reactive(emptyFeedbackMarks());
 const drawingBaselines = reactive<Record<string, DrawingBaselineState>>({});
+const crossModuleDrawingBaselines = reactive<Record<string, Record<string, DrawingBaselineState>>>({});
 // 只供展示的本机会话累计，不参与应到计算或运动下发。
-interface AxisTuningTotals {
-  generation: string;
-  origins: Array<number | null>;
-  sent: Record<string, number>;
-  excludedBatchIds?: string[];
-}
 const tuningTotals = reactive<Record<string, AxisTuningTotals>>({});
+interface DebugOriginEvidence {
+  preview: number | null;
+  sample: { position: number; receivedAt: number } | null;
+  submission: { requestId: string; position: number | null } | null;
+  started: boolean;
+}
+const debugOrigins = reactive(new WeakMap<AxisTuningTotals, DebugOriginEvidence[]>());
+const debugOriginEvidence = (totals: AxisTuningTotals, index: number) => {
+  if (!debugOrigins.has(totals)) {
+    debugOrigins.set(totals, [0, 1, 2].map(() => ({ preview: null, sample: null, submission: null, started: false })));
+  }
+  return debugOrigins.get(totals)![index];
+};
 const feedbackClock = ref(performance.now());
 const feedbackConnected = ref(false);
 const timeouts = feedbackTimeouts(import.meta.env);
+const BATCH_POSITION_MAX_AGE_MS = 3000;
+// 批次依次下发各轴。采样只供本页当前已发送步骤显示。
+const batchPositionFeedback = ref<{
+  batchId: string; requestId: string; deviceId: number;
+  position: number; sourceAt: number | null; receivedAt: number | null;
+} | null>(null);
+const invalidateBatchPosition = () => {
+  if (batchPositionFeedback.value) batchPositionFeedback.value.receivedAt = null;
+};
 let feedbackTimer: ReturnType<typeof setInterval> | undefined;
 const ackEvents = ref<Array<{ id: number; text: string; type: 'info' | 'warning'; raw: string }>>([]);
 let ackSequence = 0;
@@ -585,6 +623,7 @@ const activeProfile = computed(() =>
 );
 const isReady = computed(() =>
   !initDialogVisible.value &&
+  !sessionVerifyError.value &&
   Boolean(activeProfile.value?.configured) &&
   confirmedUnitIds.value.includes(Number(initConfig.unitId)) &&
   (isDebugMode.value || Number(activeProfile.value?.drawingId) > 0 || activeProfile.value?.drawingSource === 'builtin_mock')
@@ -619,9 +658,10 @@ const relativeAxisValue = (index: number): number | null => {
   if (reference === null || current === null || (isDebugMode.value && !axis.referenceReady) || feedbackMarks[adjustmentKeys[index]].receivedAt === null) return null;
   return current - reference;
 };
+const formatRelativeAxisValue = (value: number) => (Math.abs(value) < 0.005 ? 0 : value).toFixed(2);
 const displayAxisFeedback = (index: number) => {
   const value = relativeAxisValue(index);
-  return value === null ? '—' : (Math.abs(value) < 0.005 ? 0 : value).toFixed(2);
+  return value === null ? '—' : formatRelativeAxisValue(value);
 };
 const axisFeedbackLabel = (index: number) => {
   if (!isDebugMode.value) return activeDrawingBaseline.value?.status === 'locked'
@@ -713,38 +753,59 @@ const displayAxisCurrent = (index: number) => {
   return actual === null ? '—' : actual.toFixed(2);
 };
 const activeTuningTotals = () => {
-  const totals = tuningTotals[String(initConfig.unitId)];
-  const generation = isDebugMode.value ? 'debug' : activeDrawingBaseline.value?.generation;
+  if (moduleId.value === null) return null;
+  const totals = tuningTotals[tuningTotalsKey(moduleId.value, confirmedSeg.value, initConfig.unitId)];
+  const baseline = activeDrawingBaseline.value;
+  const generation = isDebugMode.value ? 'debug' : baseline?.confirmed && baseline.status !== 'failed' ? baseline.generation : null;
   return totals?.generation === generation ? totals : null;
 };
+const axisTotalTitle = computed(() => {
+  const totals = activeTuningTotals();
+  if (totals && totals.schemaVersion !== 2) {
+    return isDebugMode.value ? '历史累计待核实，开始新会话后重新统计' : '历史累计待核实，重新下发图纸后重新统计';
+  }
+  return '同一基准以来，已完成且未标记未动的指令增量（含正负方向）';
+});
 const displayAxisTotal = (index: number) => {
   const totals = activeTuningTotals();
-  if (!totals) return '—';
+  if (totals?.schemaVersion !== 2) return '—';
   const value = Object.entries(totals.sent).reduce((sum, [key, delta]) =>
     key.endsWith(':' + adjustmentKeys[index]) ? sum + delta : sum, 0);
   return formatStepSigned(Math.abs(value) < 0.005 ? 0 : value, axisUnitOf(index));
 };
 const displayAxisActualTotal = (index: number) => {
   const totals = activeTuningTotals();
-  const origin = isDebugMode.value ? totals?.origins[index]
+  const evidence = totals && debugOrigins.get(totals)?.[index];
+  const debugOrigin = totals && (totals.origins[index] ?? (!evidence?.started ? evidence?.preview : null));
+  const origin = isDebugMode.value ? debugOrigin
     : activeDrawingBaseline.value?.status === 'locked' ? activeDrawingBaseline.value.values?.[index] : null;
   const current = finiteFeedbackNumber(armList.device[index].current);
-  if (!totals || origin == null || current === null || feedbackMarks[adjustmentKeys[index]].receivedAt === null) return '—';
+  if (origin == null || current === null || feedbackMarks[adjustmentKeys[index]].receivedAt === null) return '—';
   const value = current - origin;
   return formatStepSigned(Math.abs(value) < 0.005 ? 0 : value, axisUnitOf(index));
 };
-// 后端同批次轮询、结论标记和恢复不能重复累计。pending 未下发，不计入。
+// 同批次同轴的结果覆盖原账，重复轮询或人工判定不会重复累计。
 const recordTuningTotals = (batch: FineTuningBatch) => {
   const totals = activeTuningTotals();
-  if (!totals || !batch.id || totals.excludedBatchIds?.includes(batch.id)) return;
+  if (totals?.schemaVersion !== 2 || batch.seg !== confirmedSeg.value || !batch.id || totals.excludedBatchIds?.includes(batch.id)) return;
   for (const step of batch.steps) {
     const index = adjustmentKeys.indexOf(step.parameter_name as AxisParameterName);
+    if (index < 0) continue;
+    if (isDebugMode.value && step.status !== 'pending' && totals.origins[index] === null) {
+      const evidence = debugOriginEvidence(totals, index);
+      if (!evidence.started) {
+        evidence.started = true;
+        const submitted = evidence.submission;
+        totals.origins[index] = stepNumber(step.start_position) ?? (submitted?.requestId === batch.request_id ? submitted.position : null);
+      }
+    }
+    const key = batch.id + ':' + step.parameter_name;
     const delta = stepNumber(step.position);
-    if (index < 0 || step.status === 'pending' || delta === null) continue;
-    const firstForAxis = !Object.keys(totals.sent).some(key => key.endsWith(':' + step.parameter_name));
-    totals.sent[batch.id + ':' + step.parameter_name] = delta;
-    const start = stepNumber(step.start_position);
-    if (isDebugMode.value && firstForAxis && start !== null) totals.origins[index] = start;
+    if (step.status === 'completed' && step.outcome !== 'no_motion' && delta !== null) {
+      totals.sent[key] = delta;
+    } else {
+      delete totals.sent[key];
+    }
   }
 };
 // 本轴在当前批次里已登记的步骤（pending 表示还没轮到，不算已下发）
@@ -799,52 +860,67 @@ const parseStepStartedAtSeconds = (value: number | string | null | undefined): n
   return null;
 };
 
-// 慢速轴执行实时进度展示（结合后端自适应看门狗透出的 phase / started_at / last_position）
+const batchAxisMatches = (batch: FineTuningBatch, step: FineTuningBatch['steps'][number], index: number) =>
+  Boolean(batch.id &&
+    moduleId.value !== null &&
+    batch.module_id === moduleId.value && batch.seg === confirmedSeg.value &&
+    batch.unit_id === Number(initConfig.unitId) && confirmedUnitIds.value.includes(batch.unit_id) &&
+    step.device_id > 0 && step.device_id === armList.device[index]?.deviceId);
+const isActiveBatchStep = (batch: FineTuningBatch, step: FineTuningBatch['steps'][number]) =>
+  batch.status === 'executing' && batch.target_locked && step.status === 'sent_unconfirmed';
+const positionFeedbackForStep = (batch: FineTuningBatch, step: FineTuningBatch['steps'][number]) => {
+  const sample = batchPositionFeedback.value;
+  return sample?.batchId === batch.id && sample.requestId === batch.request_id && sample.deviceId === step.device_id ? sample : null;
+};
+
 const stepProgressInfo = (step: FineTuningBatch['steps'][number]) => {
-  if (!batchState.value || !['queued', 'checking', 'executing'].includes(batchState.value.status)) return null;
-  if (step.status === 'pending' || step.status === 'completed') return null;
-  // 读取 feedbackClock 建立 500ms 定时响应式依赖，驱动已耗时秒数刷新
-  void feedbackClock.value;
-  const phase = step.phase || 'waiting_start';
-  const phaseLabels: Record<string, string> = {
-    waiting_start: '等待起步',
-    moving: '运动中',
-    completed: '已到位',
-    uncertain: '待核实',
-  };
+  const batch = batchState.value;
   const axisIdx = adjustmentKeys.indexOf(step.parameter_name as AxisParameterName);
+  if (!batch || !batchAxisMatches(batch, step, axisIdx)) return null;
+  const uncertain = batch.status === 'uncertain' && ['uncertain', 'sent_unconfirmed'].includes(step.status);
+  if (!uncertain && !isActiveBatchStep(batch, step)) return null;
+  const now = feedbackClock.value;
+  const phase = uncertain ? 'uncertain' : step.phase === 'moving' ? 'moving' : 'waiting_start';
   const unit = stepUnit(step.parameter_name);
   const start = stepNumber(step.start_position);
   const expected = stepExpectedPosition(step);
-  const current = stepNumber(step.last_position) ?? (axisIdx >= 0 ? finiteFeedbackNumber(armList.device[axisIdx]?.current) : null);
+  const sample = positionFeedbackForStep(batch, step);
+  const fresh = !uncertain && sample?.receivedAt != null && feedbackConnected.value &&
+    now - sample.receivedAt < Math.min(BATCH_POSITION_MAX_AGE_MS, timeouts.axis);
+  const batchPosition = stepNumber(step.last_position);
+  // 实时反馈中断后明确等待新帧，避免用滞后查询结果把进度跳回去。
+  const current = uncertain ? batchPosition ?? sample?.position ?? null
+    : fresh ? sample.position : sample ? null : batchPosition;
   const startedAt = parseStepStartedAtSeconds(step.started_at);
-  const elapsed = startedAt !== null ? Math.max(0, Math.floor(Date.now() / 1000 - startedAt)) : null;
+  const elapsed = !uncertain && startedAt !== null ? Math.max(0, Math.floor(Date.now() / 1000 - startedAt)) : null;
   const elapsedText = elapsed !== null ? `已耗时 ${elapsed}s` : '';
 
-  let percent = 0;
-  let indeterminate = true;
-  if (start !== null && expected !== null && current !== null && Math.abs(expected - start) > 0.001) {
+  let percent: number | null = null;
+  if (phase === 'moving' && start !== null && expected !== null && current !== null && Math.abs(expected - start) > 0.001) {
     const rawRatio = ((current - start) / (expected - start)) * 100;
     percent = Math.max(0, Math.min(99, Math.round(rawRatio)));
-    indeterminate = phase === 'waiting_start' && percent <= 0;
   }
 
+  const offset = isDebugMode.value ? start : 0;
+  const format = (value: number | null) => value === null || offset === null ? null
+    : isDebugMode.value ? formatRelativeAxisValue(value - offset) : value.toFixed(2);
+  const currentText = format(current);
+  const expectedText = format(expected);
+  const positionText = currentText === null ? (uncertain ? '缺少位置采样' : sample ? '等待新的位置反馈' : '等待位置反馈')
+    : `${currentText}${expectedText === null ? unit : ''}`;
+  const targetText = expectedText === null ? '' : currentText === null ? ` · 目标 ${expectedText}${unit}` : ` / ${expectedText}${unit}`;
+  const sourceText = currentText !== null && !fresh ? (uncertain ? ' · 历史采样' : ' · 批次采样') : '';
   const axisName = axisLabels[step.parameter_name] || step.parameter_name;
-  const posText = current !== null && expected !== null
-    ? `${current.toFixed(2)} / ${expected.toFixed(2)}${unit}`
-    : expected !== null
-      ? `目标 ${expected.toFixed(2)}${unit}`
-      : '等待位置回传';
 
   return {
     phase,
-    phaseLabel: phaseLabels[phase] || '执行中',
-    summary: `${axisName} · ${posText}`,
+    phaseLabel: phase === 'moving' ? '运动中' : phase === 'uncertain' ? '待核实' : '等待起步',
+    summary: `${axisName} · ${positionText}${targetText}${sourceText}`,
     elapsedText,
-    percent: indeterminate ? 35 : percent,
-    indeterminate,
+    percent,
   };
 };
+const batchSteps = computed(() => (batchState.value?.steps ?? []).map(step => ({ step, progress: stepProgressInfo(step) })));
 // 运动结论：默认已动，只在确认没动时人工标记；unknown 表示没有证据可判
 const outcomeLabels: Record<string, string> = { moved: '已动', no_motion: '未动（人工）', unknown: '待核实' };
 // 结论缺失时按状态兜底：只有“已完成”才能说已动，其余一律待核实，不能默认已动
@@ -920,6 +996,7 @@ const saveActiveProfile = (force = false) => {
 };
 
 const resetControlState = (preserveBatch = false) => {
+  batchPositionFeedback.value = null;
   ackEvents.value = [];
   deviceEvents.value = [];
   deviceFaults.value = [];
@@ -952,6 +1029,7 @@ const resetControlState = (preserveBatch = false) => {
 };
 
 const restoreArmProfile = (profile: any) => {
+  batchPositionFeedback.value = null;
   ackEvents.value = (profile.ackEvents || []).map((event: any) => ({ ...event }));
   if (batchTimer !== undefined) clearInterval(batchTimer);
   batchTimer = undefined;
@@ -1047,7 +1125,7 @@ const togglePointCloudViews = () => {
   showPointCloudViews.value = !showPointCloudViews.value;
 };
 
-const updateAxisCurrent = (index: number, position: number) => {
+const updateAxisCurrent = (index: number, position: number, validEncoderSample = false) => {
   const axis = armList.device[index] as any;
   // 基准初始值固定为 0：首帧反馈只更新实测值，不能当基准
   axis.initial = 0;
@@ -1056,7 +1134,35 @@ const updateAxisCurrent = (index: number, position: number) => {
   axis.referenceReady = finiteFeedbackNumber(axis.referencePosition) !== null;
   markReceived(adjustmentKeys[index]);
   const totals = activeTuningTotals();
-  if (isDebugMode.value && totals && totals.origins[index] === null) totals.origins[index] = position;
+  if (validEncoderSample && isDebugMode.value && totals?.schemaVersion === 2 && totals.origins[index] === null) {
+    const evidence = debugOriginEvidence(totals, index);
+    if (evidence.started) return;
+    evidence.sample = { position, receivedAt: performance.now() };
+    evidence.preview ??= position;
+  }
+};
+
+const applyAxisPositionFeedback = (index: number, position: number, sourceAt: number | null,
+  validEncoderSample: boolean, validForProgress = true) => {
+  const batch = batchState.value;
+  const step = batch?.steps.find(item => item.parameter_name === adjustmentKeys[index]);
+  if (batch && step && isActiveBatchStep(batch, step) && batchAxisMatches(batch, step, index)) {
+    const previous = positionFeedbackForStep(batch, step);
+    const startedAt = parseStepStartedAtSeconds(step.started_at);
+    // 两个时间戳都来自后端；无时间戳的兼容帧须在本页看到该步骤已发送后收到。
+    if (sourceAt !== null && ((startedAt !== null && sourceAt < startedAt) ||
+        (previous?.sourceAt != null && sourceAt <= previous.sourceAt))) return;
+    if (validForProgress) {
+      batchPositionFeedback.value = {
+        batchId: batch.id, requestId: batch.request_id, deviceId: step.device_id, position,
+        sourceAt: sourceAt ?? previous?.sourceAt ?? null, receivedAt: performance.now(),
+      };
+    } else if (previous) {
+      previous.receivedAt = null;
+      previous.sourceAt = sourceAt ?? previous.sourceAt;
+    }
+  }
+  updateAxisCurrent(index, position, validEncoderSample);
 };
 
 const syncActiveDrawingSamples = () => {
@@ -1096,7 +1202,7 @@ const observeDrawingFeedback = (feedback: any) => {
 };
 
 const applyMockInitialFeedback = () => {
-  [0, 1, 2].forEach((index) => updateAxisCurrent(index, 0));
+  [0, 1, 2].forEach((index) => updateAxisCurrent(index, 0, true));
 };
 
 const applyImuFeedback = (feedback: any) => {
@@ -1192,7 +1298,8 @@ const applyArrival = (feedback: any) => {
     bits === null ? null : '状态字 0x' + bits.toString(16).padStart(2, '0'),
     flags === null ? null : 'flags 0x' + flags.toString(16) + (baseValid ? '' : '（基准无效）'),
   ].filter(Boolean).join(' · ');
-  if (angle !== null) updateAxisCurrent(index, angle / 100);
+  if (angle !== null) applyAxisPositionFeedback(index, angle / 100, finiteFeedbackNumber(feedback.time_id), false,
+    baseValid && !faulted && bits !== null && (bits & 4) !== 0);
   // 收到设备事件即证明反馈通道仍在工作
   feedbackConnected.value = true;
   deviceEvents.value.unshift({
@@ -1339,6 +1446,7 @@ const applyDeviceFault = (feedback: any) => {
 const applyFeedback = (feedback: any) => {
   if (feedback?.data_type === 'config_changed') { connectionChanged(); return; }
   if (!feedback || feedback.data_type === "error") {
+    invalidateBatchPosition();
     interruptPendingDrawingBaselines();
     feedbackConnected.value = false;
     if (feedback?.message) {
@@ -1385,13 +1493,16 @@ const applyFeedback = (feedback: any) => {
     feedback.data_type === "swing_axis_encoder" ||
     feedback.data_type === "telescope_axis_encoder"
   ) {
-    if (position === null || feedback.position_valid === false) {
-      return;
-    }
     const index = feedbackDeviceIndex[Number(feedback.device_id)];
     const expectedTypes = ['rotation_axis_encoder', 'swing_axis_encoder', 'telescope_axis_encoder'];
     if (index !== undefined && (feedback.data_type === 'axis_encoder' || feedback.data_type === expectedTypes[index])) {
-      updateAxisCurrent(index, position);
+      if (position === null || feedback.position_valid === false) {
+        const totals = activeTuningTotals();
+        const evidence = totals && debugOrigins.get(totals)?.[index];
+        if (evidence) evidence.sample = null;
+        return;
+      }
+      applyAxisPositionFeedback(index, position, finiteFeedbackNumber(feedback.time_id), true);
       feedbackConnected.value = true;
     }
     return;
@@ -1452,6 +1563,7 @@ const connectFeedbackSocket = () => {
     feedbackSocket.close();
   }
 
+  invalidateBatchPosition();
   const socket = new WebSocket(getFeedbackWsUrl());
   feedbackSocket = socket;
   socket.onopen = () => { if (feedbackSocket === socket) { feedbackConnected.value = true; feedbackReconnectDelay = 1000; } };
@@ -1466,6 +1578,7 @@ const connectFeedbackSocket = () => {
   socket.onclose = () => {
     if (feedbackSocket !== socket) return;  // 被取代或手动关闭：不自动重连
     interruptPendingDrawingBaselines();
+    invalidateBatchPosition();
     feedbackConnected.value = false;
     feedbackClock.value = performance.now();
     feedbackSocket = null;
@@ -1473,6 +1586,7 @@ const connectFeedbackSocket = () => {
   };
   socket.onerror = () => {
     if (feedbackSocket !== socket) return;
+    invalidateBatchPosition();
     feedbackConnected.value = false;
     interruptPendingDrawingBaselines();
   };
@@ -1480,7 +1594,7 @@ const connectFeedbackSocket = () => {
 
 const openDrawingDialog = () => {
   // 已配置即允许重新选图：续接的会话可能没有本机图纸记录
-  if (isDebugMode.value || busy.value || !activeProfile.value?.configured) return;
+  if (isDebugMode.value || busy.value || !activeProfile.value?.configured || sessionVerifyError.value) return;
   dialogMode.value = "redraw";
   draftInitConfig.unitRowIds = [Number(initConfig.unitRowId)];
   draftInitConfig.unitRowId = Number(initConfig.unitRowId || selectedArmRowId.value || armIdList.value[0]?.id || 0);
@@ -1508,6 +1622,7 @@ const handleArmSwitch = async (rowId: number) => {
   selectedArmRowId.value = Number(rowId);
   if (profile?.configured) {
     restoreArmProfile(profile);
+    syncTabWorkflowFromFineTuning(3);
     return;
   }
   // 尚未操作过的已确认臂继承本次模式及首次图纸（调试模式图纸为空）。
@@ -1526,6 +1641,7 @@ const handleArmSwitch = async (rowId: number) => {
     if (noRosDebug) connectFeedbackSocket();
     syncActiveDrawingSamples();
     saveActiveProfile(true);
+    syncTabWorkflowFromFineTuning(3);
   } finally {
     busy.value = false;
   }
@@ -1617,7 +1733,7 @@ const confirmInitConfig = async () => {
       for (const key of Object.keys(drawingBaselines)) delete drawingBaselines[key];
       for (const key of Object.keys(tuningTotals)) delete tuningTotals[key];
       if (isDebugMode.value) for (const unitId of confirmedUnitIds.value) {
-        tuningTotals[String(unitId)] = { generation: 'debug', origins: [null, null, null], sent: {} };
+        tuningTotals[tuningTotalsKey(moduleId.value, confirmedSeg.value, unitId)] = newTuningTotals('debug');
       }
     }
     let firstDrawingResponse: any = null;
@@ -1636,17 +1752,10 @@ const confirmInitConfig = async () => {
           generation: drawingGeneration, unitId, seg: Number(drawingSeg), connectionRevision: drawingRevision,
           drawingId: builtinDrawing ? null : drawingId, drawingSource: builtinDrawing ? 'builtin_mock' : 'database',
         }, seeds);
-        const oldTotals = tuningTotals[String(unitId)];
-        const priorBatchIds = Object.keys(oldTotals?.sent || {}).map(key => key.slice(0, key.lastIndexOf(':')));
-        if (batchState.value?.unit_id === unitId && batchState.value.id) priorBatchIds.push(batchState.value.id);
-        tuningTotals[String(unitId)] = { generation: drawingGeneration, origins: [null, null, null], sent: {},
-          excludedBatchIds: [...new Set([...(oldTotals?.excludedBatchIds || []), ...priorBatchIds])] };
       }
       // 若为重新下发图纸，清空其他模块旧缓存基准（全部已绑模块均会随作业级图纸重新运动）
       if (dialogMode.value === 'redraw') {
-        for (const key of Object.keys(crossModuleProfiles)) {
-          if (crossModuleProfiles[key]?.baseline) delete crossModuleProfiles[key].baseline;
-        }
+        for (const key of Object.keys(crossModuleDrawingBaselines)) delete crossModuleDrawingBaselines[key];
       }
       if (!noRosDebug && !feedbackSocket) connectFeedbackSocket();
       for (const unit of confirmedUnits) {
@@ -1654,7 +1763,7 @@ const confirmInitConfig = async () => {
         const response: any = await sendCoordination({
           ...(activeSession.value?.id ? { session_id: activeSession.value.id } : {}),
           device_id: Number(initConfig.deviceId),
-          module_id: Number(moduleId.value),
+          module_id: moduleId.value,
           unit_id: Number(unit.Unit_ID),
           unit_row_id: Number(unit.id),
           drawing_id: builtinDrawing ? null : drawingId,
@@ -1667,7 +1776,30 @@ const confirmInitConfig = async () => {
         }
         firstDrawingResponse ||= response;
       }
-      drawingScope.forEach(unitId => confirmDrawingBaseline(drawingBaselines[String(unitId)], performance.now()));
+      const confirmedAt = performance.now();
+      for (const binding of sessionBindings.value) {
+        const bindingModule = parseSeg(binding.module_id);
+        if (bindingModule === null) continue;
+        const bindingSeg = parseSeg(binding.seg) ?? bindingModule;
+        const isActiveModule = bindingModule === moduleId.value;
+        const baselines = isActiveModule ? drawingBaselines : (crossModuleDrawingBaselines[bindingModule] = {});
+        const unitIds = (binding.unit_ids || binding.arm_ids || []).map(Number);
+        for (const unitId of unitIds) {
+          const key = tuningTotalsKey(bindingModule, bindingSeg, unitId);
+          const baseline = isActiveModule ? baselines[unitId] : createDrawingBaseline({
+            generation: drawingGeneration, unitId, seg: bindingSeg,
+            connectionRevision: drawingRevision, drawingId: builtinDrawing ? null : drawingId,
+            drawingSource: builtinDrawing ? 'builtin_mock' : 'database',
+          });
+          if (!baseline) continue;
+          if (!isActiveModule && (firstDrawingResponse?.simulated || builtinDrawing)) baseline.motionObserved = true;
+          confirmDrawingBaseline(baseline, confirmedAt);
+          baselines[unitId] = baseline;
+          const oldBatches = [batchState.value, ...Object.values(armProfiles).map(profile => profile.batch)]
+            .filter((batch): batch is FineTuningBatch => Boolean(batch?.id && batch.module_id === bindingModule && batch.seg === bindingSeg && batch.unit_id === unitId));
+          tuningTotals[key] = resetDrawingTuningTotals(drawingGeneration, tuningTotals[key], oldBatches.map(batch => batch.id));
+        }
+      }
     }
 
     const activeUnit = confirmedUnits[0];
@@ -1715,6 +1847,7 @@ const confirmInitConfig = async () => {
     showPointCloudViews.value = false;
     syncActiveDrawingSamples();
     saveActiveProfile(true);
+    syncTabWorkflowFromFineTuning(3);
     initDialogVisible.value = false;
     if (!noRosDebug && !feedbackSocket) connectFeedbackSocket();
     ElMessage.success(isDebugMode.value
@@ -1772,6 +1905,20 @@ const applyBatch = (batch: FineTuningBatch, preserveDrafts = false) => {
     batchTimer = undefined;
   }
   saveActiveProfile();
+  syncTabWorkflowFromFineTuning(3);
+};
+
+const applyRecoveredBatch = (batch: FineTuningBatch, preserveDrafts: boolean) => {
+  const totals = activeTuningTotals();
+  if (moduleId.value !== null && totals?.schemaVersion === 2 && batch.id && batch.module_id === moduleId.value &&
+      batch.unit_id === initConfig.unitId && batch.seg === confirmedSeg.value && batch.request_id !== batchState.value?.request_id &&
+      !totals.excludedBatchIds?.includes(batch.id) &&
+      !batch.steps.some(step => Object.prototype.hasOwnProperty.call(totals.sent, `${batch.id}:${step.parameter_name}`))) {
+    // 由活动批次接口发现的记录可能来自重下图纸前或其他标签页。
+    // 恢复其控制状态，但后续轮询和人工标记也不能让它进入本地新周期。
+    totals.excludedBatchIds = [...(totals.excludedBatchIds ?? []), batch.id];
+  }
+  applyBatch(batch, preserveDrafts);
 };
 
 // 手动点“刷新执行状态”时回执一次，自动轮询保持静默，避免每秒弹提示
@@ -1910,6 +2057,22 @@ const confirmAdjustments = async () => {
     }
   });
   const requestId = globalThis.crypto?.randomUUID?.() || `batch_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  const totals = activeTuningTotals();
+  if (isDebugMode.value && totals?.schemaVersion === 2) {
+    const now = performance.now();
+    for (const item of pending) {
+      const index = adjustmentKeys.indexOf(item.parameter_name);
+      if (totals.origins[index] !== null) continue;
+      const evidence = debugOriginEvidence(totals, index);
+      const sample = evidence.sample;
+      if (!evidence.started) {
+        const usableSample = sample && (feedbackConnected.value || noRosDebug) &&
+          !feedbackMarks[item.parameter_name].historical && now - sample.receivedAt < timeouts.axis &&
+          sample.position === finiteFeedbackNumber(armList.device[index].current);
+        evidence.submission = { requestId, position: usableSample ? sample.position : null };
+      }
+    }
+  }
   batchState.value = { id: '', request_id: requestId, module_id: Number(moduleId.value), unit_id: Number(initConfig.unitId), seg: Number(confirmedSeg.value),
     status: 'submitting', message: '正在登记本次调整', target_locked: true, steps: pending.map(item => ({ ...item, device_id: 0, status: 'pending' })) };
   const submittingBatch = batchState.value;
@@ -1931,7 +2094,7 @@ const confirmAdjustments = async () => {
       try {
         const active = await getActiveFineTuningBatch(Number(moduleId.value), Number(initConfig.unitId));
         if (!isCurrent()) return;
-        if (active.data) { applyBatch(active.data); startBatchPolling(); return; }
+        if (active.data) { applyRecoveredBatch(active.data, false); startBatchPolling(); return; }
         batchState.value.target_locked = false;
         batchState.value.status = 'blocked';
         busy.value = false;
@@ -2043,6 +2206,7 @@ const handleSaveConfig = async () => {
       // 保存成功即复位，避免下一组微调值被误标成校零
       if (calibrated) calibrateMode.value = false;
       saveActiveProfile();
+      syncTabWorkflowFromFineTuning(3);
       ElMessage.success(
         noRosDebug
           ? calibrated ? "校准标记模拟保存完成（未写入数据库）" : "配置模拟保存完成（未写入数据库）"
@@ -2067,8 +2231,17 @@ const handleSaveConfig = async () => {
 // 返回模块管理页面
 const goBack = () => {
   if (busy.value) return;
+  explicitWorkbenchReturn = true;
+  syncTabWorkflowFromFineTuning(1);
   persistSnapshot();
-  router.push("/ModuleManagement");
+  if (activeSession.value?.id) {
+    router.push({
+      path: "/ModuleManagement",
+      query: { step: "1", session: activeSession.value.id },
+    });
+  } else {
+    router.push("/ModuleManagement");
+  }
 };
 
 // ========== 会话保持 ==========
@@ -2101,8 +2274,77 @@ const buildSessionSnapshot = () => {
     sharedDrawingViews: sharedDrawingViews.value.map((item) => ({ ...item })),
     armProfiles: profiles,
     drawingBaselines: JSON.parse(JSON.stringify(drawingBaselines)),
+    crossModuleDrawingBaselines: JSON.parse(JSON.stringify(
+      moduleId.value !== null
+        ? { ...crossModuleDrawingBaselines, [moduleId.value]: drawingBaselines }
+        : crossModuleDrawingBaselines,
+    )),
     tuningTotals: JSON.parse(JSON.stringify(tuningTotals)),
   };
+};
+
+const buildCurrentFineTuningQuery = (): TabFineTuningRouteQuery | null => {
+  const sessionId = activeSession.value?.id;
+  if (!sessionId || moduleId.value === null) return null;
+  const query: TabFineTuningRouteQuery = {
+    module_id: moduleId.value,
+    device_id: Number(initConfig.deviceId ?? moduleId.value),
+    ...(moduleX.value !== null ? { x: moduleX.value } : {}),
+    ...(moduleY.value !== null ? { y: moduleY.value } : {}),
+    ...(initConfig.unitId ? { unit_id: Number(initConfig.unitId) } : {}),
+    session: sessionId,
+    from_workbench: '1',
+  };
+  if (!isDebugMode.value && (sharedDrawingId.value > 0 || sharedDrawingSource.value === 'builtin_mock')) {
+    query.drawing_source = sharedDrawingSource.value;
+    if (sharedDrawingId.value > 0) query.drawing_id = sharedDrawingId.value;
+    if (drawingSimulated.value) query.drawing_simulated = '1';
+    if (pointCloudViews.value.length || sharedDrawingViews.value.length) query.views_ready = '1';
+  }
+  return query;
+};
+
+const syncTabWorkflowFromFineTuning = (step: 1 | 2 | 3 = 3) => {
+  const session = activeSession.value;
+  if (!session?.id || sessionVerifyError.value || moduleId.value === null) return;
+  const snapshot = buildSessionSnapshot();
+  const query = buildCurrentFineTuningQuery();
+  const existingStep2 = sessionStore.tabWorkflow?.sessionId === session.id
+    ? sessionStore.tabWorkflow.step2
+    : null;
+  const allBaselines: Record<string, unknown> = {};
+  const mergedCross = {
+    ...crossModuleDrawingBaselines,
+    [moduleId.value]: drawingBaselines,
+  };
+  for (const [mKey, perUnit] of Object.entries(mergedCross)) {
+    if (!perUnit) continue;
+    for (const [uKey, b] of Object.entries(perUnit)) {
+      if (b) allBaselines[`${mKey}:${uKey}`] = JSON.parse(JSON.stringify(b));
+    }
+  }
+  const hasDrawing = !isDebugMode.value && (sharedDrawingId.value > 0 || sharedDrawingSource.value === 'builtin_mock');
+  const step2Patch = hasDrawing
+    ? {
+        selectedDrawingKey: `${sharedDrawingSource.value}:${sharedDrawingSource.value === 'builtin_mock' ? 'builtin' : sharedDrawingId.value}`,
+        drawingId: sharedDrawingSource.value === 'builtin_mock' ? null : sharedDrawingId.value,
+        drawingSource: sharedDrawingSource.value,
+        drawingSimulated: drawingSimulated.value,
+        dispatchStatus: 'dispatched' as const,
+        dispatchError: '',
+        pointCloudViews: (sharedDrawingViews.value.length ? sharedDrawingViews.value : pointCloudViews.value).map((v) => ({ ...v })),
+        step2Baselines: Object.keys(allBaselines).length ? allBaselines : (existingStep2?.step2Baselines ?? {}),
+      }
+    : undefined;
+  sessionStore.upsertTabWorkflow({
+    sessionId: session.id,
+    connectionRevision: confirmedConnectionRevision.value ?? session.connection_revision ?? null,
+    bindings: sessionBindings.value,
+    step,
+    fineTuningQuery: query,
+    ...(step2Patch ? { step2: step2Patch } : {}),
+    fineTuningSnapshot: snapshot,
+  });
 };
 
 let snapshotTimer: ReturnType<typeof setTimeout> | undefined;
@@ -2131,8 +2373,44 @@ const notifySessionUnavailable = (reason: string | null) => {
   ElMessage.warning(`上次会话不可续接：${SESSION_REASON_LABELS[reason || ""] || "已失效"}，请重新握手`);
 };
 
+const restoreBindingTotals = (snapshot: any, binding: ControlSessionBinding, singleModule: boolean) => {
+  const mod = parseSeg(binding.module_id);
+  if (mod === null) return;
+  const bindingSeg = parseSeg(binding.seg) ?? mod;
+  const unitIds = (binding.unit_ids || binding.arm_ids || []).map(Number);
+  for (const uid of unitIds) {
+    const key = tuningTotalsKey(mod, bindingSeg, uid);
+    const saved = snapshot?.tuningTotals?.[key] ?? legacyTuningTotals(snapshot, binding, uid, singleModule);
+    const generation = isDebugMode.value ? 'debug' : crossModuleDrawingBaselines[mod]?.[uid]?.generation;
+    if (!saved || saved.generation !== generation ||
+        (saved.schemaVersion !== undefined && saved.schemaVersion !== 2) ||
+        !Array.isArray(saved.origins) || saved.origins.length !== 3 ||
+        !saved.origins.every((value: unknown) => value === null || typeof value === 'number' && Number.isFinite(value)) ||
+        !saved.sent || typeof saved.sent !== 'object' || Array.isArray(saved.sent) ||
+        !Object.values(saved.sent).every(value => typeof value === 'number' && Number.isFinite(value)) ||
+        (saved.excludedBatchIds !== undefined && (!Array.isArray(saved.excludedBatchIds) ||
+          !saved.excludedBatchIds.every((value: unknown) => typeof value === 'string')))) continue;
+    const restored: AxisTuningTotals = JSON.parse(JSON.stringify(saved));
+    if (restored.schemaVersion === undefined && Object.keys(restored.sent).length === 0) restored.schemaVersion = 2;
+    tuningTotals[key] = restored;
+    if (!isDebugMode.value || restored.schemaVersion !== 2) continue;
+    // 快照只留每臂最近一批。有过批次时，空原点可能来自更早一次无起点的中断。
+    const hasBatch = Object.values(snapshot?.armProfiles ?? {}).some((profile: any) => {
+      const batch = profile?.batch;
+      return Number(profile?.unitId) === uid && batch && Number(batch.module_id) === mod && Number(batch.seg) === bindingSeg;
+    });
+    if (hasBatch || Object.keys(restored.sent).length > 0) {
+      for (let index = 0; index < 3; index++) {
+        if (restored.origins[index] === null) debugOriginEvidence(tuningTotals[key], index).started = true;
+      }
+    }
+  }
+};
+
 const restoreSessionContext = async (session: ControlSession, expectedModuleId: number | null = null) => {
-  const snapshot = sessionStore.loadSnapshot<any>(session.id);
+  const tabSnapshot = sessionStore.loadTabFineTuningSnapshot<any>(session.id);
+  const storageSnapshot = sessionStore.loadSnapshot<any>(session.id);
+  const snapshot = tabSnapshot ?? storageSnapshot;
   // 跨模块会话进入时，优先定位与目标模块匹配的绑定记录，不强行切到顶层最后一次绑定的模块
   const targetBinding = (expectedModuleId !== null
     ? session.bindings?.find(item => Number(item.module_id) === Number(expectedModuleId))
@@ -2173,33 +2451,36 @@ const restoreSessionContext = async (session: ControlSession, expectedModuleId: 
   confirmedConnectionRevision.value = session.connection_revision ?? null;
   const targetUnitsRaw = targetBinding?.unit_ids ?? targetBinding?.arm_ids ?? session.unit_ids;
   confirmedUnitIds.value = targetUnitsRaw.map((item) => Number(item));
+  const bindings: ControlSessionBinding[] = session.bindings?.length ? session.bindings : [{
+    module_id: resolvedSeg, device_id: initConfig.deviceId, seg: rawSeg,
+    x: moduleX.value, y: moduleY.value, unit_ids: confirmedUnitIds.value,
+  }];
   for (const key of Object.keys(drawingBaselines)) delete drawingBaselines[key];
-  for (const [key, saved] of Object.entries(snapshot?.drawingBaselines ?? {})) {
-    const baseline = restoreDrawingBaseline(saved);
-    if (baseline && baseline.seg === confirmedSeg.value && baseline.connectionRevision === confirmedConnectionRevision.value &&
-        confirmedUnitIds.value.includes(baseline.unitId) && key === String(baseline.unitId)) drawingBaselines[key] = baseline;
-  }
-
+  for (const key of Object.keys(crossModuleDrawingBaselines)) delete crossModuleDrawingBaselines[key];
   for (const key of Object.keys(tuningTotals)) delete tuningTotals[key];
-  for (const [key, raw] of Object.entries(snapshot?.tuningTotals ?? {})) {
-    const saved = raw as AxisTuningTotals;
-    const generation = isDebugMode.value ? 'debug' : drawingBaselines[key]?.generation;
-    if (!confirmedUnitIds.value.includes(Number(key)) || !saved || saved.generation !== generation ||
-        !Array.isArray(saved.origins) || saved.origins.length !== 3 ||
-        !saved.origins.every(value => value === null || stepNumber(value) !== null) ||
-        !saved.sent || typeof saved.sent !== 'object' || Array.isArray(saved.sent) ||
-        !Object.values(saved.sent).every(value => stepNumber(value) !== null) ||
-        (saved.excludedBatchIds !== undefined && (!Array.isArray(saved.excludedBatchIds) ||
-          !saved.excludedBatchIds.every(value => typeof value === 'string')))) continue;
-    tuningTotals[key] = JSON.parse(JSON.stringify(saved));
-  }
-  if (isDebugMode.value && route.query.from_workbench === '1') {
-    for (const uid of confirmedUnitIds.value) {
-      if (!tuningTotals[String(uid)]) {
-        tuningTotals[String(uid)] = { generation: 'debug', origins: [null, null, null], sent: {} };
+  for (const binding of bindings) {
+    const mod = parseSeg(binding.module_id);
+    if (mod === null) continue;
+    const bindingSeg = parseSeg(binding.seg) ?? mod;
+    const bindingUnits = (binding.unit_ids || binding.arm_ids || []).map(Number);
+    const baselines = crossModuleDrawingBaselines[mod] = {} as Record<string, DrawingBaselineState>;
+    for (const uid of bindingUnits) {
+      const saved = snapshot?.crossModuleDrawingBaselines?.[mod]?.[uid] ??
+        (mod === resolvedSeg ? snapshot?.drawingBaselines?.[uid] : undefined);
+      const baseline = restoreDrawingBaseline(saved);
+      if (baseline && baseline.unitId === uid && baseline.seg === bindingSeg &&
+          baseline.connectionRevision === confirmedConnectionRevision.value &&
+          (!snapshot?.sharedDrawingSource || snapshot.sharedDrawingSource === baseline.drawingSource) &&
+          (!snapshot?.sharedDrawingId || Number(snapshot.sharedDrawingId) === baseline.drawingId)) baselines[uid] = baseline;
+    }
+    restoreBindingTotals(snapshot, binding, bindings.length === 1);
+    if (isDebugMode.value && !snapshot && route.query.from_workbench === '1') {
+      for (const uid of bindingUnits) {
+        tuningTotals[tuningTotalsKey(mod, bindingSeg, uid)] = newTuningTotals('debug');
       }
     }
   }
+  Object.assign(drawingBaselines, crossModuleDrawingBaselines[resolvedSeg]);
 
   const units = await loadModuleUnits(resolvedSeg);
   const bound = units.filter((item: any) => confirmedUnitIds.value.includes(Number(item.Unit_ID)));
@@ -2226,7 +2507,8 @@ const restoreSessionContext = async (session: ControlSession, expectedModuleId: 
   const rowId = Number(snapshot?.selectedArmRowId || 0) || Number(fallbackUnit.id);
   const profile = armProfiles[String(rowId)];
   // 快照里的臂可能已被删除或不再属于本次绑定，必须改用仍在会话中的臂
-  const profileUsable = Boolean(profile?.configured) && confirmedUnitIds.value.includes(Number(profile.unitId));
+  const profileUsable = Boolean(profile?.configured) && armIdList.value.some((unit: any) =>
+    Number(unit.id) === rowId && Number(unit.Unit_ID) === Number(profile.unitId) && confirmedUnitIds.value.includes(Number(unit.Unit_ID)));
   if (profileUsable) {
     selectedArmRowId.value = rowId;
     restoreArmProfile(profile);
@@ -2270,31 +2552,18 @@ const restoreSessionContext = async (session: ControlSession, expectedModuleId: 
 
   // 若从工作台步骤 2 刚下发完图纸进入，继承步骤 2 的图纸上下文、三视图与跨模块基准观测状态
   if (route.query.from_workbench === '1' && !isDebugMode.value) {
-    const qDrawingId = Number(route.query.drawing_id || 0);
-    const qDrawingSource = route.query.drawing_source === 'builtin_mock' ? 'builtin_mock' : 'database';
+    const cachedBaseline = activeDrawingBaseline.value;
+    const qDrawingId = Number(route.query.drawing_id ?? (cachedBaseline?.confirmed ? cachedBaseline.drawingId : 0));
+    const qDrawingSource = (route.query.drawing_source ?? (cachedBaseline?.confirmed ? cachedBaseline.drawingSource : null)) === 'builtin_mock'
+      ? 'builtin_mock' : 'database';
     const isSimulatedDrawing = route.query.drawing_simulated === '1' || snapshot?.drawingSimulated === true || qDrawingSource === 'builtin_mock';
     if (isSimulatedDrawing) drawingSimulated.value = true;
-    // 预载步骤 2 缓存的跨模块基准状态，切到其他模块时直接继承
-    if (snapshot?.crossModuleDrawingBaselines && typeof snapshot.crossModuleDrawingBaselines === 'object') {
-      for (const [mKey, modBaselines] of Object.entries(snapshot.crossModuleDrawingBaselines as Record<string, Record<string, any>>)) {
-        if (!modBaselines || typeof modBaselines !== 'object') continue;
-        for (const [uKey, rawB] of Object.entries(modBaselines)) {
-          const restored = restoreDrawingBaseline(rawB);
-          if (!restored) continue;
-          if (Number(mKey) === Number(moduleId.value) && confirmedUnitIds.value.includes(Number(uKey)) && !drawingBaselines[uKey]) {
-            drawingBaselines[uKey] = restored;
-          } else if (Number(mKey) !== Number(moduleId.value)) {
-            const cmKey = `${mKey}:${uKey}`;
-            crossModuleProfiles[cmKey] = { ...(crossModuleProfiles[cmKey] || {}), baseline: JSON.parse(JSON.stringify(restored)) };
-          }
-        }
-      }
-    }
     if ((qDrawingId > 0 || qDrawingSource === 'builtin_mock') && !initConfig.drawingId && initConfig.drawingSource !== 'builtin_mock') {
       sharedDrawingId.value = qDrawingSource === 'builtin_mock' ? 0 : qDrawingId;
       sharedDrawingSource.value = qDrawingSource;
       initConfig.drawingId = sharedDrawingId.value;
       initConfig.drawingSource = sharedDrawingSource.value;
+      pointCloudViews.value = sharedDrawingViews.value.map(v => ({ ...v }));
       if (route.query.views_ready === '1') {
         const rev = confirmedConnectionRevision.value !== null ? `?connection_revision=${confirmedConnectionRevision.value}` : '';
         sharedDrawingViews.value = [
@@ -2335,11 +2604,17 @@ const restoreSessionContext = async (session: ControlSession, expectedModuleId: 
       }
     }
   }
+  if (!sessionStore.enabled && storageSnapshot?.tuningTotals) {
+    // 关闭续接时，sessionStorage 账本只用于当次交接。保留快照里的基准，避免下一次把上次交接的初始零误作历史累计。
+    // 同标签页内存快照由 tabWorkflow 独立维护，不写入 sessionStorage。
+    delete storageSnapshot.tuningTotals;
+    sessionStore.saveSnapshot(session.id, storageSnapshot);
+  }
+  syncTabWorkflowFromFineTuning(3);
   return true;
 };
 
 // 跨模块已绑定清单与切换支持（配合三步式联调工作台）
-const crossModuleProfiles = reactive<Record<string, any>>({});
 const sessionBindings = computed<ControlSessionBinding[]>(() => {
   if (activeSession.value?.bindings?.length) {
     return activeSession.value.bindings;
@@ -2359,6 +2634,8 @@ const sessionBindings = computed<ControlSessionBinding[]>(() => {
 
 const goToWorkbenchStep = (step: 1 | 2) => {
   if (busy.value) return;
+  explicitWorkbenchReturn = true;
+  syncTabWorkflowFromFineTuning(step);
   persistSnapshot();
   router.push({
     path: '/ModuleManagement',
@@ -2381,57 +2658,46 @@ const switchToBoundArm = async (binding: ControlSessionBinding, targetUnitId: nu
     if (matched) await handleArmSwitch(Number(matched.id));
     return;
   }
-  // 跨模块切换：先保存当前模块下该臂状态
-  saveActiveProfile(true);
-  if (moduleId.value !== null) {
-    crossModuleProfiles[`${moduleId.value}:${initConfig.unitId}`] = {
-      profile: armProfiles[String(initConfig.unitRowId)]
-        ? JSON.parse(JSON.stringify(armProfiles[String(initConfig.unitRowId)]))
-        : null,
-      baseline: drawingBaselines[String(initConfig.unitId)]
-        ? JSON.parse(JSON.stringify(drawingBaselines[String(initConfig.unitId)]))
-        : null,
-      totals: tuningTotals[String(initConfig.unitId)]
-        ? JSON.parse(JSON.stringify(tuningTotals[String(initConfig.unitId)]))
-        : null,
-    };
-  }
-
-  // 切换到目标模块上下文
-  moduleId.value = targetSeg;
-  moduleX.value = binding.x ?? null;
-  moduleY.value = binding.y ?? null;
-  initConfig.deviceId = Number(binding.device_id ?? targetSeg);
-  moduleDisplay.value = moduleX.value !== null && moduleY.value !== null
-    ? `模块 ${moduleId.value} (${moduleX.value},${moduleY.value})`
-    : `模块 ${moduleId.value}`;
-  confirmedSeg.value = parseSeg(binding.seg) ?? targetSeg;
-  confirmedUnitIds.value = (binding.unit_ids || binding.arm_ids || []).map(item => Number(item));
-
+  const targetDevice = Number(binding.device_id ?? targetSeg);
+  const bindingSeg = parseSeg(binding.seg) ?? targetSeg;
+  const switchGeneration = ++configurationGeneration;
   try {
     const units = await loadModuleUnits(targetSeg);
-    const boundUnits = units.filter((item: any) => confirmedUnitIds.value.includes(Number(item.Unit_ID)));
-    armIdList.value = boundUnits.length ? boundUnits : units;
-    const targetUnit = armIdList.value.find((item: any) => Number(item.Unit_ID) === Number(targetUnitId)) || armIdList.value[0];
+    if (configurationGeneration !== switchGeneration || busy.value) return;
+    const unitIds = (binding.unit_ids || binding.arm_ids || []).map(Number);
+    const boundUnits = units.filter((item: any) => unitIds.includes(Number(item.Unit_ID)));
+    const targetUnit = boundUnits.find((item: any) => Number(item.Unit_ID) === Number(targetUnitId));
     if (!targetUnit) {
       ElMessage.warning(`模块 ${targetSeg} 下未找到机械臂 ${targetUnitId}`);
       return;
     }
 
-    for (const key of Object.keys(armProfiles)) delete armProfiles[key];
+    // 模块下的所有臂都保留各自的基准，操作记录以 Unit 行 ID 保存在原有会话快照中。
+    saveActiveProfile(true);
+    if (moduleId.value !== null) {
+      crossModuleDrawingBaselines[moduleId.value] = { ...drawingBaselines };
+    }
+    moduleId.value = targetSeg;
+    moduleX.value = binding.x ?? null;
+    moduleY.value = binding.y ?? null;
+    initConfig.deviceId = targetDevice;
+    moduleDisplay.value = moduleX.value !== null && moduleY.value !== null
+      ? `模块 ${moduleId.value} (${moduleX.value},${moduleY.value})`
+      : `模块 ${moduleId.value}`;
+    confirmedSeg.value = bindingSeg;
+    confirmedUnitIds.value = unitIds;
+    armIdList.value = boundUnits;
     for (const key of Object.keys(drawingBaselines)) delete drawingBaselines[key];
-    for (const key of Object.keys(tuningTotals)) delete tuningTotals[key];
-
-    const savedKey = `${binding.module_id}:${targetUnit.Unit_ID}`;
-    const saved = crossModuleProfiles[savedKey];
-    if (saved?.baseline) {
-      const restoredBaseline = restoreDrawingBaseline(saved.baseline);
-      if (restoredBaseline) drawingBaselines[String(targetUnit.Unit_ID)] = restoredBaseline;
-    } else if (!isDebugMode.value && (sharedDrawingId.value > 0 || sharedDrawingSource.value === 'builtin_mock')) {
+    for (const uid of unitIds) {
+      const baseline = crossModuleDrawingBaselines[targetSeg]?.[uid];
+      if (baseline?.seg === confirmedSeg.value && baseline.unitId === uid &&
+          baseline.connectionRevision === confirmedConnectionRevision.value) drawingBaselines[uid] = baseline;
+    }
+    if (!drawingBaselines[targetUnitId] && !isDebugMode.value && (sharedDrawingId.value > 0 || sharedDrawingSource.value === 'builtin_mock')) {
       const b = createDrawingBaseline({
         generation: `cm-${Date.now()}`,
         unitId: Number(targetUnit.Unit_ID),
-        seg: Number(binding.seg),
+        seg: bindingSeg,
         connectionRevision: confirmedConnectionRevision.value,
         drawingId: sharedDrawingSource.value === 'builtin_mock' ? null : sharedDrawingId.value,
         drawingSource: sharedDrawingSource.value,
@@ -2440,14 +2706,11 @@ const switchToBoundArm = async (binding: ControlSessionBinding, targetUnitId: nu
       confirmDrawingBaseline(b, feedbackClock.value);
       drawingBaselines[String(targetUnit.Unit_ID)] = b;
     }
-    if (saved?.totals) {
-      tuningTotals[String(targetUnit.Unit_ID)] = JSON.parse(JSON.stringify(saved.totals));
-    }
 
     selectedArmRowId.value = Number(targetUnit.id);
-    if (saved?.profile) {
-      armProfiles[String(targetUnit.id)] = JSON.parse(JSON.stringify(saved.profile));
-      restoreArmProfile(armProfiles[String(targetUnit.id)]);
+    const profile = armProfiles[String(targetUnit.id)];
+    if (profile?.configured && Number(profile.unitId) === Number(targetUnit.Unit_ID)) {
+      restoreArmProfile(profile);
     } else {
       resetControlState();
       initConfig.unitRowId = Number(targetUnit.id);
@@ -2459,26 +2722,32 @@ const switchToBoundArm = async (binding: ControlSessionBinding, targetUnitId: nu
       armList.id = initConfig.unitId;
       lastLoadedUnitRowId = initConfig.unitRowId;
       await loadSensorsForUnit(initConfig.unitRowId);
+      if (configurationGeneration !== switchGeneration) return;
       saveActiveProfile(true);
     }
     void loadStopHolds();
-    const active = await getActiveFineTuningBatch(Number(moduleId.value), Number(initConfig.unitId));
-    if (active?.data) applyBatch(active.data, true);
-    ElMessage.info(`已切换至 模块 ${binding.module_id} · 机械臂 ${armNumber(targetUnit.Unit_ID)}`);
+    syncTabWorkflowFromFineTuning(3);
+    const previousBatch = batchState.value;
+    const active = await getActiveFineTuningBatch(moduleId.value, Number(initConfig.unitId));
+    if (configurationGeneration !== switchGeneration || Number(initConfig.unitRowId) !== Number(targetUnit.id) ||
+        previousBatch !== batchState.value) return;
+    if (active?.data) applyRecoveredBatch(active.data, true);
+    ElMessage.info(`已切换至 模块 ${targetSeg} · 机械臂 ${armNumber(targetUnit.Unit_ID)}`);
   } catch {
-    ElMessage.error(`切换到模块 ${binding.module_id} 失败，请重试`);
+    ElMessage.error(`切换到模块 ${targetSeg} 失败，请重试`);
   }
 };
 
 let lastResumeNotified = false;
 const tryResumeSession = async (expectedModuleId: number | null, explicitSessionId?: string) => {
   lastResumeNotified = false;
+  lastResumeVerifyError = false;
   const fromWorkbench = route.query.from_workbench === '1';
   if (!sessionStore.enabled && !fromWorkbench && !explicitSessionId) return false;
   const resumeGeneration = configurationGeneration;
+  let targetId = explicitSessionId || '';
   try {
     // 没有显式会话参数时先看是否有可续接记录，避免每次进页面都发两个请求
-    let targetId = explicitSessionId || '';
     if (!targetId) {
       const state = (await getControlSession(sessionStore.ttlSeconds)).data;
       if (resumeGeneration !== configurationGeneration) return false;
@@ -2489,12 +2758,16 @@ const tryResumeSession = async (expectedModuleId: number | null, explicitSession
     const result = (await resumeControlSession(targetId, sessionStore.ttlSeconds)).data;
     if (resumeGeneration !== configurationGeneration) return false;
     if (!result?.valid || !result.session) {
+      sessionVerifyError.value = '';
+      sessionStore.clearTabWorkflow(targetId);
+      sessionStore.clearSnapshot(targetId);
       if (explicitSessionId || fromWorkbench || sessionStore.enabled) {
         notifySessionUnavailable(result?.reason ?? null);
         lastResumeNotified = true;
       }
       return false;
     }
+    sessionVerifyError.value = '';
     const session = result.session;
     const matchesModule = expectedModuleId === null
       || Number(session.module_id) === Number(expectedModuleId)
@@ -2515,12 +2788,42 @@ const tryResumeSession = async (expectedModuleId: number | null, explicitSession
     return true;
   } catch (err: any) {
     console.error("[FineTuningSession] 续接会话失败：", err?.response?.data || err);
-    const detail = err?.response?.data?.detail || err?.response?.data?.message;
+    const detail = err?.response?.data?.detail || err?.response?.data?.message || err?.message;
+    // 同标签页内存在对应活跃工作流时，临时网络/5xx 故障不清空现场、不强退回 01
+    if (targetId && sessionStore.tabWorkflow?.sessionId === targetId) {
+      verifyExpectedModuleId = expectedModuleId;
+      verifyExplicitSessionId = targetId;
+      sessionVerifyError.value = typeof detail === "string" && detail
+        ? `会话核对失败（${detail}），请检查网络或后端服务后重试核对`
+        : "会话核对失败，请检查网络或后端服务后重试核对";
+      ElMessage.error(sessionVerifyError.value);
+      lastResumeNotified = true;
+      lastResumeVerifyError = true;
+      return false;
+    }
     ElMessage.warning(typeof detail === "string" && detail
       ? `恢复绑定会话失败（${detail}），请返回工作台重新绑定`
       : "恢复机械臂绑定会话失败，请返回工作台重新绑定");
     lastResumeNotified = true;
     return false;
+  }
+};
+
+const retrySessionVerification = async () => {
+  if (sessionVerifyBusy.value) return;
+  const targetId = verifyExplicitSessionId || activeSession.value?.id || sessionStore.tabWorkflow?.sessionId;
+  if (!targetId) {
+    sessionVerifyError.value = '';
+    return;
+  }
+  sessionVerifyBusy.value = true;
+  try {
+    const ok = await tryResumeSession(verifyExpectedModuleId, targetId);
+    if (!ok && !lastResumeVerifyError) {
+      redirectToWorkbench();
+    }
+  } finally {
+    sessionVerifyBusy.value = false;
   }
 };
 
@@ -2545,7 +2848,10 @@ const endSession = async () => {
   } catch {
     /* 拦截器已提示；仍清除本机快照，避免用失效记录误导下次续接 */
   }
+  explicitWorkbenchReturn = true;
   sessionStore.clearSnapshot(session.id);
+  sessionStore.clearTabWorkflow(session.id);
+  sessionVerifyError.value = '';
   clearSessionState();
   if (feedbackSocket) {
     const oldSocket = feedbackSocket;
@@ -2646,13 +2952,27 @@ const clearLocalStops = async () => {
 
 // ========== 6. 页面初始化 ==========
 const connectionChanged = (event?: Event) => {
-  configurationGeneration++;
   const config = (event as CustomEvent<ConnectionSettings> | undefined)?.detail;
-  if (config) finetuningPreflightEnabled.value = config.finetuning_preflight_enabled !== false;
-  else void readConnectionContext().catch(() => {});
+  if (config) {
+    const incomingRev = typeof config.revision === 'number' && Number.isFinite(config.revision)
+      ? config.revision
+      : null;
+    const knownRev = confirmedConnectionRevision.value ?? drawingContextRevision.value;
+    if (incomingRev !== null && knownRev !== null && incomingRev === knownRev) {
+      // 同 revision 重复事件：绝不误清空当前微调现场与会话
+      return;
+    }
+    finetuningPreflightEnabled.value = config.finetuning_preflight_enabled !== false;
+    if (incomingRev !== null) drawingContextRevision.value = incomingRev;
+  } else {
+    void readConnectionContext().catch(() => {});
+  }
+  configurationGeneration++;
   for (const key of Object.keys(tuningTotals)) delete tuningTotals[key];
-  // 服务端已因连接变更作废全部会话，本机快照同样不能再用
+  // 服务端已因连接变更作废全部会话，本机快照与同标签页活跃状态同样不能再用
   sessionStore.clearSnapshot();
+  sessionStore.clearTabWorkflow();
+  sessionVerifyError.value = '';
   clearSessionState();
   // 局部停记录按环境保存，连接变更后需重新读取
   void loadStopHolds();
@@ -2661,6 +2981,7 @@ const connectionChanged = (event?: Event) => {
   confirmedConnectionRevision.value = null;
   confirmedUnitIds.value = [];
   for (const key of Object.keys(drawingBaselines)) delete drawingBaselines[key];
+  for (const key of Object.keys(crossModuleDrawingBaselines)) delete crossModuleDrawingBaselines[key];
   for (const key of Object.keys(armProfiles)) delete armProfiles[key];
   Object.assign(feedbackMarks, emptyFeedbackMarks());
   feedbackConnected.value = false;
@@ -2691,7 +3012,9 @@ onMounted(async () => {
   const expectedModuleId = parseSeg(qModuleId);
 
   // 优先恢复已绑定会话；三步工作台下不再允许未绑定直接弹出旧版 0/5 握手弹窗
+  explicitWorkbenchReturn = false;
   if (await tryResumeSession(expectedModuleId, qSession)) return;
+  if (lastResumeVerifyError) return;
 
   // 若目标模块仍存在进行中/待核实的微调批次，允许直接恢复以供现场核实或中止
   if (expectedModuleId !== null) {
@@ -2726,6 +3049,9 @@ onBeforeUnmount(() => {
   configurationGeneration++;
   if (snapshotTimer !== undefined) clearTimeout(snapshotTimer);
   snapshotTimer = undefined;
+  if (!explicitWorkbenchReturn && activeSession.value?.id && !sessionVerifyError.value) {
+    syncTabWorkflowFromFineTuning(3);
+  }
   persistSnapshot();
   window.removeEventListener?.('pagehide', persistSnapshot);
   window.removeEventListener?.('ros-connection-changed', connectionChanged);
@@ -2743,6 +3069,8 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .batch-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 20px 0; }
+.session-verify-alert { width: min(100%, 1240px); }
+.session-verify-actions { margin-top: 8px; }
 .local-stop-alert { width: min(100%, 1240px); }
 .can-fault-alert { width: min(100%, 1240px); }
 .can-fault-alert :deep(.el-alert__content) { width: 100%; }
@@ -3590,6 +3918,17 @@ onBeforeUnmount(() => {
   padding-top: 4px;
 }
 
+.step-live-progress :deep(.el-progress-bar__inner) {
+  transition: width 120ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .step-live-progress :deep(.el-progress-bar__inner) {
+    transition: none;
+    animation: none;
+  }
+}
+
 .step-progress-meta {
   display: flex;
   align-items: center;
@@ -3604,7 +3943,8 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
-.phase-pill.is-waiting_start {
+.phase-pill.is-waiting_start,
+.phase-pill.is-uncertain {
   background: #fef3c7;
   color: #b45309;
 }
