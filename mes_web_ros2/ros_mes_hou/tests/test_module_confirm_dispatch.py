@@ -29,6 +29,8 @@ class FailingDispatcher(DummyDispatcher):
 
 
 class ModuleConfirmDispatchTest(unittest.TestCase):
+    # 模块号 17/18 的旧协议夹具固定 ROS1，避免继承本机 ROS2 配置。
+    @patch.dict("os.environ", {"ROS_VERSION": "1"})
     def test_build_module_confirm_payload_matches_topic_contract(self):
         # 新握手契约：position=[100, seg, arm]；module_id 为业务模块号原样回执。
         payload = build_module_confirm_publish_payload(18, seg=3, arm=2)
@@ -56,6 +58,7 @@ class ModuleConfirmDispatchTest(unittest.TestCase):
             [100, 14, 5],
         )
 
+    @patch.dict("os.environ", {"ROS_VERSION": "1"})
     def test_lock_module_dispatches_module_confirm_topic_before_returning_success(self):
         dispatcher = DummyDispatcher()
 
@@ -96,6 +99,7 @@ class ModuleConfirmDispatchTest(unittest.TestCase):
         self.assertEqual(ctx.exception.status_code, 422)
         self.assertIn("unit_ids", ctx.exception.detail)
 
+    @patch.dict("os.environ", {"ROS_VERSION": "1"})
     def test_lock_module_stops_after_first_failed_arm(self):
         from fastapi import HTTPException
 
@@ -113,6 +117,7 @@ class ModuleConfirmDispatchTest(unittest.TestCase):
         self.assertEqual(ctx.exception.detail["confirmed_unit_ids"], [32])
         self.assertEqual(ctx.exception.detail["pending_unit_ids"], [64, 96])
 
+    @patch.dict("os.environ", {"ROS_VERSION": "1"})
     def test_module_confirm_dispatch_subscribes_success_topic_and_waits_for_matching_ack(self):
         sent_messages = []
 
@@ -149,6 +154,7 @@ class ModuleConfirmDispatchTest(unittest.TestCase):
         self.assertIn('"op": "advertise"', sent_messages[2])
         self.assertIn('"op": "publish"', sent_messages[3])
 
+    @patch.dict("os.environ", {"ROS_VERSION": "1"})
     def test_module_confirm_dispatch_subscribes_hardware_web_cmd_and_fails_on_position_one(self):
         sent_messages = []
 
@@ -242,6 +248,7 @@ class ModuleConfirmDispatchTest(unittest.TestCase):
             [[100, 3, 1], [100, 3, 2]],
         )
 
+    @patch.dict("os.environ", {"ROS_VERSION": "1"})
     def test_ros1_lock_module_deduplicates_arm_aliases_preserving_ros1_unit_id(self):
         dispatcher = DummyDispatcher()
         response = lock_and_dispatch_module(

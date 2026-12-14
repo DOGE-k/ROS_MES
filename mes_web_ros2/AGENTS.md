@@ -109,6 +109,7 @@ npm install
 npm run dev          # 起在 5174
 ```
 
+- 升级旧环境也须在 `ros_mes_hou/` 的后端虚拟环境执行 `pip install -r requirements.txt` 安装 NumPy 并重启。3D 预览计算时才导入，缺包时已通过登录与图纸校验的有效预览请求返回 HTTP 503 和中文安装提示，其他接口可独立使用。验收需区分缺包降级测试与完整依赖回归，见[预览契约](docs/ROS2_图纸3D预览与控制日志.md)。
 - 前端回归：`npm run test:finetuning`、`npm run test:drawing`；类型及构建：`npm run build`。
 - 后端：在 `ros_mes_hou/` 执行 `python -m unittest discover -s tests`。
 - 检查 Markdown 引用、`git diff --check` 和实际改动路径；报告通过项、未测项及环境。不要用旧测试总数证明新增场景。
