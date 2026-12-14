@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import unittest
 from contextlib import nullcontext
@@ -139,11 +140,24 @@ class LoggingCompletenessTest(unittest.TestCase):
         self.assertNotIn("private-value", str(logs.output))
 
     def test_quiet_polling_prefixes_stay_debug_by_default(self):
-        middleware = RequestLogMiddleware(app=None)
-        with self.assertLogs("app.core.request_log", level="DEBUG") as logs:
-            middleware._emit("GET", "/api/control/emergency_stop/status", 200, 5.0, True, "11112222")
-        self.assertEqual(1, len(logs.records))
-        self.assertEqual(logging.DEBUG, logs.records[0].levelno)
+        async def send(message):
+            pass
+
+        async def run(path, status):
+            async def respond(scope, receive, emit):
+                await emit({"type": "http.response.start", "status": status})
+            await RequestLogMiddleware(respond)({"type": "http", "method": "GET", "path": path}, None, send)
+
+        for path in ("/api/control/emergency_stop/status", "/api/control/session",
+                     "/api/control/finetuning/batches/active", "/api/control/finetuning/batches/example"):
+            for status, slow, level in ((200, False, logging.DEBUG), (200, True, logging.WARNING),
+                                        (401, False, logging.INFO), (500, False, logging.ERROR)):
+                with self.subTest(path=path, status=status, slow=slow), \
+                        patch("app.core.request_log._polling_visible", return_value=False), \
+                        patch("app.core.request_log._slow_threshold_ms", return_value=0 if slow else 10000), \
+                        self.assertLogs("app.core.request_log", level="DEBUG") as logs:
+                    asyncio.run(run(path, status))
+                    self.assertEqual([r.levelno for r in logs.records], [level])
 
 
 if __name__ == "__main__":

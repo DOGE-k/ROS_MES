@@ -1,11 +1,21 @@
+import ast
 import asyncio
+import os
+import subprocess
+import sys
 import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import numpy as np
+try:
+    import numpy as np
+except ModuleNotFoundError as exc:
+    if exc.name != "numpy":
+        raise
+    np = None
+
 from fastapi import FastAPI
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
@@ -18,10 +28,48 @@ from app.db import models
 from app.db.database import Base, get_db
 from app.services.drawing_preview import (
     DrawingPreviewError, align_max_face_down, build_drawing_preview, parse_drawing_points_cm,
-    select_target, solve_3dof, split_into_modules,
+    move_to_origin, select_target, solve_3dof, split_into_modules,
 )
 
 
+class PreviewConfigTest(unittest.TestCase):
+    def test_invalid_config(self):
+        config = Settings()
+        for key, value in [("MODULE_SIZE_X_CM", 0), ("MAX_RENDER_POINTS", 0),
+                           ("TELESCOPIC_MIN_MM", 30), ("ARM_TIP_ZERO_CM", float("nan"))]:
+            with self.subTest(key=key), patch.object(config, "PREVIEW_" + key, value):
+                with self.assertRaisesRegex(DrawingPreviewError, "配置"):
+                    build_drawing_preview([[1, 2, 3]], config)
+
+    def test_declared_defaults_match_ros2_geometry(self):
+        backend = Path(__file__).resolve().parents[1]
+        keys = {
+            "MODULE_SIZE_X": "MODULE_SIZE_X_CM", "MODULE_SIZE_Y": "MODULE_SIZE_Y_CM",
+            "ARM_TIP_HEIGHT_AT_ZERO": "ARM_TIP_ZERO_CM", "WORKPIECE_CLEARANCE": "WORKPIECE_CLEARANCE_CM",
+            "ROTATION_MIN_ANGLE": "ROTATION_MIN_DEG", "ROTATION_MAX_ANGLE": "ROTATION_MAX_DEG",
+            "SWING_MIN_ANGLE": "SWING_MIN_DEG", "MAX_SWING_ANGLE": "MAX_SWING_DEG",
+            "TELESCOPIC_MIN_MM": "TELESCOPIC_MIN_MM", "TELESCOPIC_MAX_MM": "TELESCOPIC_MAX_MM",
+        }
+        geometry = {}
+        with (backend.parents[1] / "ros2_robot_control_backend/rob_arm.env").open(encoding="utf-8-sig") as env:
+            for line in env:
+                name, _, value = line.strip().partition("=")
+                if name in keys:
+                    self.assertNotIn(name, geometry)
+                    geometry[name] = float(value.split("#")[0])
+        self.assertEqual(set(geometry), set(keys))
+        tree = ast.parse((backend / "app/core/config.py").read_text(encoding="utf-8-sig"))
+        settings = next(c for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "Settings")
+        defaults = {s.target.id: s.value for s in settings.body if isinstance(s, ast.AnnAssign)}
+        for key, suffix in keys.items():
+            attr = "PREVIEW_" + suffix
+            call = defaults[attr].args[0]
+            self.assertEqual(ast.unparse(call.func), "os.getenv")
+            self.assertEqual(ast.literal_eval(call.args[0]), attr)
+            self.assertEqual(float(ast.literal_eval(call.args[1])), geometry[key], attr)
+
+
+@unittest.skipIf(np is None, "点云计算需要 NumPy")
 class PreviewCalculationTest(unittest.TestCase):
     def setUp(self):
         self.config = Settings()
@@ -53,6 +101,26 @@ class PreviewCalculationTest(unittest.TestCase):
         result = build_drawing_preview({"points": tilted.tolist(), "unit": "cm"}, self.config)
         self.assertEqual(result["bbox"], {"min": [3, 16, 12.5], "max": [7, 34, 14.5]})
 
+    def test_ros2_thresholds_and_negative_first_column(self):
+        config = Settings()
+        # 独立期望值按节点分轴分支计算，输入偏离原点以检验平移。
+        for width, height, x, y in ((12, 40, -1, 0), (15, 35, -2.5, 7.5),
+                                    (15.001, 35.001, 0, 0), (14.998, 34.998, -2.499, 7.501)):
+            cloud = np.array([[2., -8., -4.], [2 + width, -8 + height, -3.]])
+            moved = move_to_origin(cloud, config)
+            np.testing.assert_allclose(moved, [[x, y, 11], [x + width, y + height, 12]], atol=1e-10)
+        # 四角通过完整 PCA → 平移 → 分格，分配到左右两列，空中列不返回。
+        corners = [[x, y, 2] for x in [-6, 6] for y in [-20, 20]]
+        result = build_drawing_preview({"points": corners, "unit": "cm"}, config)
+        self.assertEqual(result["bbox"], {"min": [-1, 0, 11], "max": [11, 40, 11]})
+        self.assertEqual([(m["module_id"], m["origin_cm"], m["point_count"]) for m in result["modules"]],
+                         [(17, [-10, 0], 2), (49, [10, 0], 2)])
+        cloud = np.array([[x, y, 11.] for x in [-1, 0, 5, 10, 11] for y in [0, 10, 40]])
+        modules, arms = split_into_modules(cloud, config)
+        self.assertEqual([(m["module_id"], m["point_count"]) for m in modules], [(17, 3), (33, 6), (49, 6)])
+        self.assertEqual([a["base_cm"] for a in arms[::5]], [[-5, 5, 0], [5, 5, 0], [15, 5, 0]])
+        self.assertEqual(sum(m["point_count"] for m in modules), len(cloud))
+
     def test_sparse_grid_and_full_band_score(self):
         modules, _ = split_into_modules(np.array([[0, 0, 13], [30, 150, 13]]), self.config)
         self.assertEqual([m["module_id"] for m in modules], [17, 51])
@@ -60,13 +128,6 @@ class PreviewCalculationTest(unittest.TestCase):
         arm = select_target(points, [0, 0, 0], self.config)
         self.assertEqual(arm["target_cm"], [1.0, 0, 12.5])
         self.assertEqual(arm["j3_mm"], 0.4)
-
-    def test_invalid_config(self):
-        for key, value in [("MODULE_SIZE_X_CM", 0), ("MAX_RENDER_POINTS", 0),
-                           ("TELESCOPIC_MIN_MM", 30), ("ARM_TIP_ZERO_CM", float("nan"))]:
-            with self.subTest(key=key), patch.object(self.config, "PREVIEW_" + key, value):
-                with self.assertRaisesRegex(DrawingPreviewError, "配置"):
-                    build_drawing_preview([[1, 2, 3]], self.config)
 
     def test_single_module_and_null_angles(self):
         result = build_drawing_preview([[100, 20, 70]], self.config)
@@ -161,7 +222,7 @@ class PreviewRouteTest(unittest.TestCase):
         self.app.include_router(drawing.router, prefix="/api/drawing")
         self.app.dependency_overrides[get_db] = test_db
 
-    def get(self, drawing_id=1, authenticated=True):
+    def get(self, drawing_id=1, authenticated=True, preview=True):
         messages = []
         headers = []
         if authenticated:
@@ -174,7 +235,7 @@ class PreviewRouteTest(unittest.TestCase):
         async def send(message):
             messages.append(message)
 
-        path = f"/api/drawing/{drawing_id}/preview-3d"
+        path = f"/api/drawing/{drawing_id}" + ("/preview-3d" if preview else "")
         scope = {
             "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET",
             "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": b"",
@@ -198,9 +259,47 @@ class PreviewRouteTest(unittest.TestCase):
         for text in ("[]", "{", "[[1,2,NaN]]", '{"points":[[1,2]]}'):
             self.path.write_text(text)
             status, body = self.get()
-            self.assertEqual(status, 422)
+            self.assertEqual(status, 422 if text == "{" or np is not None else 503)
             self.assertTrue(body["detail"])
 
+    def test_unrelated_missing_module_is_not_a_dependency_response(self):
+        error = ModuleNotFoundError("other", name="other")
+        with patch("builtins.__import__", side_effect=error), self.assertRaises(ModuleNotFoundError):
+            build_drawing_preview([[0, 0, 0]], Settings())
+
+    def test_main_without_numpy_in_fresh_interpreter(self):
+        # 先封锁模块，再导入完整路由。仅发 ASGI HTTP 请求，不启动 lifespan / ROS。
+        script = """
+import sys
+from unittest.mock import patch
+sys.modules['numpy'] = None
+with patch('app.core.logging_setup.setup_logging'):
+    from app.main import app
+sys.path.insert(0, 'tests')
+from test_drawing_preview_3d import PreviewRouteTest
+case = PreviewRouteTest()
+case.setUp()
+try:
+    app.dependency_overrides.update(case.app.dependency_overrides)
+    case.app = app
+    case.path.write_text('[[0,0,0]]')
+    case.assertEqual(case.get(preview=False)[0], 200)
+    case.assertEqual(case.get(authenticated=False)[0], 401)
+    case.assertEqual(case.get(2)[0], 404)
+    status, body = case.get()
+    case.assertEqual(status, 503)
+    case.assertIn('pip install -r requirements.txt', body['detail'])
+finally:
+    case.doCleanups()
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", script], cwd=Path(__file__).resolve().parents[1],
+            env=dict(os.environ, DATABASE_URL="sqlite:///:memory:", MES_TESTING="1", PYTHONUTF8="1"),
+            capture_output=True, encoding="utf-8", timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipIf(np is None, "成功预览需要 NumPy")
     def test_read_only_response(self):
         data = b'{"points":[[0,0,0]]}'
         self.path.write_bytes(data)
@@ -233,7 +332,7 @@ class PreviewRouteTest(unittest.TestCase):
         legacy.mkdir()
         (legacy / "legacy.json").write_text("[[0,0,0]]")
         with patch.object(drawing.settings, "PROJECT_ROOT", str(root)), self.sessions() as db:
-            for address, status in (("Drawing/legacy.json", 200), ("Drawing/../Drawing/legacy.json", 404),
+            for address, status in (("Drawing/legacy.json", 200 if np is not None else 503), ("Drawing/../Drawing/legacy.json", 404),
                                     ("Drawing", 404), ("", 404)):
                 db.get(models.Drawing, 1).Drawing_file_address = address
                 db.commit()
@@ -252,7 +351,7 @@ class PreviewRouteTest(unittest.TestCase):
             self.assertEqual(self.get()[0], 404)
             version.Drawing_id = 1
             db.commit()
-            self.assertEqual(self.get()[0], 200)
+            self.assertEqual(self.get()[0], 200 if np is not None else 503)
             version.Del_flag = True
             db.commit()
             self.assertEqual(self.get()[0], 404)

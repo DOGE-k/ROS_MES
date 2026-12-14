@@ -4,10 +4,26 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING
 
-import numpy as np
-
 if TYPE_CHECKING:
+    import numpy as np
+
     from app.core.config import Settings
+
+
+class PreviewDependencyError(RuntimeError):
+    """只有预览计算需要 NumPy，缺包不影响其他接口。"""
+
+
+def _numpy():
+    try:
+        import numpy as np
+    except ModuleNotFoundError as exc:
+        if exc.name != "numpy":
+            raise
+        raise PreviewDependencyError(
+            "图纸 3D 预览缺少 NumPy，请在后端环境执行 pip install -r requirements.txt"
+        ) from exc
+    return np
 
 
 class DrawingPreviewError(ValueError):
@@ -15,6 +31,7 @@ class DrawingPreviewError(ValueError):
 
 
 def parse_drawing_points_cm(payload: object) -> np.ndarray:
+    np = _numpy()
     unit = "mm"
     points = payload
     if isinstance(payload, dict):
@@ -54,6 +71,7 @@ def parse_drawing_points_cm(payload: object) -> np.ndarray:
 
 
 def align_max_face_down(points: np.ndarray) -> np.ndarray:
+    np = _numpy()
     if len(points) < 3:
         return points
     center = points.mean(axis=0)
@@ -69,10 +87,17 @@ def align_max_face_down(points: np.ndarray) -> np.ndarray:
 
 
 def move_to_origin(points: np.ndarray, config: Settings) -> np.ndarray:
-    size = np.array([config.PREVIEW_MODULE_SIZE_X_CM, config.PREVIEW_MODULE_SIZE_Y_CM])
-    margin = np.maximum(0, (size - np.ptp(points[:, :2], axis=0)) / 2)
-    z = config.PREVIEW_ARM_TIP_ZERO_CM + config.PREVIEW_WORKPIECE_CLEARANCE_CM
-    return points - points.min(axis=0) + [*margin, z]
+    # data_process_node.move_to_origin 分轴判断，阈值与模块尺寸不同。
+    low, high = points.min(axis=0), points.max(axis=0)
+    moved = points.copy()
+    for axis, size, limit in ((0, config.PREVIEW_MODULE_SIZE_X_CM, 15.0),
+                              (1, config.PREVIEW_MODULE_SIZE_Y_CM, 35.0)):
+        if high[axis] - low[axis] <= limit:
+            moved[:, axis] += size / 2 - (low[axis] + high[axis]) / 2
+        else:
+            moved[:, axis] -= low[axis]
+    moved[:, 2] += config.PREVIEW_ARM_TIP_ZERO_CM + config.PREVIEW_WORKPIECE_CLEARANCE_CM - low[2]
+    return moved
 
 
 def solve_3dof(local: np.ndarray, config: Settings) -> tuple[float, float, float]:
@@ -89,6 +114,7 @@ def solve_3dof(local: np.ndarray, config: Settings) -> tuple[float, float, float
 
 
 def select_target(points: np.ndarray, base: list[float], config: Settings) -> dict:
+    np = _numpy()
     empty = dict(is_reachable=False, target_cm=None, j1_deg=None, j2_deg=None, j3_mm=None)
     if not len(points):
         return dict(empty, strategy="no_material", unreachable_reason="该臂责任区无工件点云")
@@ -134,6 +160,7 @@ def select_target(points: np.ndarray, base: list[float], config: Settings) -> di
 
 
 def split_into_modules(points: np.ndarray, config: Settings) -> tuple[list, list]:
+    np = _numpy()
     sx, sy = config.PREVIEW_MODULE_SIZE_X_CM, config.PREVIEW_MODULE_SIZE_Y_CM
     size = np.array([sx, sy])
     xy = points[:, :2]
@@ -184,6 +211,7 @@ def build_drawing_preview(payload: object, config: Settings) -> dict:
             or config.PREVIEW_TELESCOPIC_MIN_MM >= config.PREVIEW_TELESCOPIC_MAX_MM
             or config.PREVIEW_ARM_TIP_ZERO_CM + config.PREVIEW_TELESCOPIC_MIN_MM / 10 <= 0):
         raise DrawingPreviewError("预览配置无效，请检查模块尺寸、行程、角度和抽稀上限")
+    np = _numpy()
     raw = parse_drawing_points_cm(payload)
     try:
         with np.errstate(over="raise", invalid="raise", divide="raise"):

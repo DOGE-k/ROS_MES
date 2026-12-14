@@ -11,7 +11,7 @@ from app.api.deps import get_current_user
 from app.core.config import settings
 from app.db import models
 from app.db.database import get_db
-from app.services.drawing_preview import DrawingPreviewError, build_drawing_preview
+from app.services.drawing_preview import DrawingPreviewError, PreviewDependencyError, build_drawing_preview
 
 router = APIRouter()
 
@@ -168,6 +168,8 @@ def get_drawing_preview_3d(
 
     try:
         preview = build_drawing_preview(payload, settings)
+    except PreviewDependencyError as exc:
+        raise HTTPException(503, str(exc)) from exc
     except DrawingPreviewError as exc:
         raise HTTPException(422, str(exc)) from exc
     return {
