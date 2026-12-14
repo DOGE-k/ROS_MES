@@ -1,7 +1,7 @@
 # 前后端开发入口（ROS2 线）
 
 **本目录 `mes_web_ros2/` 是 ROS2 版本的前后端，与 `../mes_web/`（ROS1 线）平行独立。**
-两条线的代码互不引用、数据库互不共用、端口互不冲突。本文件只描述 ROS2 线。仓库级路由与跨线登记规则见 [`../AGENTS.md`](../AGENTS.md)。
+两条线的代码互不引用、数据库互不共用、前后端服务端口互不冲突（rosbridge 默认端口见文末「两条线并行时的注意事项」）。本文件只描述 ROS2 线。仓库级路由与跨线登记规则见 [`../AGENTS.md`](../AGENTS.md)。
 
 **记录归属**：本目录的改动写入[本目录的改动记录](docs/ROS_MES_前后端改动记录.md)，不写进 ROS1 线的记录。混合任务分线登记。仅代 ROS1 登记移植清单或补号除外。
 
@@ -14,12 +14,12 @@
 | 数据库 | 仓库根 `ros_database.db` | 仓库根 **`ros_database_v2.db`** |
 | `ROS_VERSION` | 1 | **2** |
 | `ROS_SCRIPTS_DIR` | `robot_control_backend/scripts` | **`ros2_robot_control_backend/scripts`** |
-| `ROS_MODULE_SEG_MAP` | `{"17": 0}`（业务号→SEG） | `{}`（模块号即 SEG） |
+| `ROS_MODULE_SEG_MAP` | `{"17": 0}`（业务号→SEG） | 运行时 `module_id` 即 CAN SEG（`rosbridge.resolve_module_seg()` 的 ROS2 分支不查映射，取值 `0~14`）；代码默认值仍是 `{"17": 0}`，仅 ROS1 兼容模式与 ACK 归一化/mock 使用，部署时按需覆盖 |
 | 消息类型串 | `pkg/Msg` | `pkg/msg/Msg` |
 | `header.stamp` | `secs/nsecs` | `sec/nanosec` |
 | 原生 rospy 节点 | 启动 | 不启动 |
 
-端口与库路径都写在 `.env`（后端）和 `.env.development`（前端）里，不硬编码在代码中。
+库路径与 ROS2 差异项在 `ros_mes_hou/app/core/config.py` 有默认值，可由 `.env` 覆盖（注意 `.env` 未入库，需按部署说明自建并设 `ROS_VERSION=2`）；后端监听端口由启动命令 `--port 8001` 指定，不要使用仍硬编码 8000 的 `start_server.py`；前端端口与 API 代理目标在 `.env.development`（`vite.config.ts` 有 5174 / 8001 兜底）。
 
 ## 工作范围
 
@@ -64,8 +64,9 @@
 
 根目录 ROS2 建库入口**只有一个**：[sqlite_create_ros2.py](../sqlite_create_ros2.py)，产物为 `<仓库根>/ros_database_v2.db`（设计文档 V2.0 §6.1）。本入口不自动开库或执行建库。
 
-- `sqlite_create_ros2.py` 按飞书 V2.0 Sheet1 手写建表 SQL + 索引 + 初始数据（幂等）；建表时 `PRAGMA foreign_keys=ON`、`journal_mode=WAL`；23 张表数量与 `ros_database.db`（ROS1 主库）名都会被守卫拦下。
+- `sqlite_create_ros2.py` 按飞书 V2.0 Sheet1 手写建表 SQL + 索引 + 初始数据（幂等）；建表时 `PRAGMA foreign_keys=ON`、`journal_mode=WAL`；目标文件名为 ROS1 主库名（`ros_database.db` 等）或检出 V1 遗留结构时由守卫拦下；建表后自检是否缺 23 张 V2 表，库中多出的非 V2 表只告警不阻断。
 - 2026-12-14：原 `sqlite_create_v2.py`（走本线 ORM `create_all`）已删除，两脚本并存口径作废；索引/外键/种子的核对改以 `tools/check_schema_drift.py` + 人工为准。
+- **读《数据库表结构》时注意来源差异**：该文档由 `models.py` 生成（21 个 `ix_*`、`Drawings` 复合外键 `fk_drawing_latest_version`、`Control_sessions` 只有 `Creator_id` 一个外键）；`sqlite_create_ros2.py` 建出的库只有 3 个显式 `idx_*`、`Drawings` 为单列 `New_version_id` 外键、`Control_sessions` 多一个 `Module_row_id` 外键。启动后 `ensure_schema()` 会补齐 21 个 `ix_*`，但**不比对、不删除外键**；`check_schema_drift.py` 当前只比列，报“一致”不代表索引/外键一致。实测记录见[移植清单](docs/ROS2_移植清单.md)。
 - 历史库迁移与漂移检查范围仍需分别确认，见[移植清单](docs/ROS2_移植清单.md)。根 `sqlite_create.py` 属于 ROS1，不能代替 V2 建库。
 
 改完先看会动哪些表（只读，不改库）：
@@ -120,7 +121,7 @@ npm run dev          # 起在 5174
 - **改代码前先确认在哪个目录。** 两个目录结构相同，容易改错。
 - ROS1 线任何改动都按上方全量登记规则处理。
 - 两条线的 `docs/` 是各自独立的副本，**不会自动同步**。共享契约以根 `docs/` 为准。
-- 同时启动时：ROS1 用 8000/5173，ROS2 用 8001/5174，rosbridge 端口也要区分（ROS1 默认 9090，ROS2 需另配）。
+- 同时启动时：ROS1 用 8000/5173，ROS2 用 8001/5174；两线 `ROSBRIDGE_URL` 默认都指向本机 `ws://localhost:9010`，且 ROS1 的 `ros_robot.launch` 会监听 9010，同机并行时必须显式修改一侧的 `ROSBRIDGE_URL` 或 rosbridge 监听端口；ROS2 线需自行启动 rosbridge 并配置到错开后的端口。
 
 ## ROS2 长期维护与接口字段治理规则（2026-12-14 拍板）
 

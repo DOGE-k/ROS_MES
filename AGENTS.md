@@ -10,7 +10,7 @@
 | `ROS_VERSION` | 1 | 2 |
 | AI 入口 | [mes_web/AGENTS.md](mes_web/AGENTS.md) | [mes_web_ros2/AGENTS.md](mes_web_ros2/AGENTS.md) |
 
-两条线代码互不引用、数据库互不共用、端口互不冲突，可同时运行。
+两条线代码互不引用、数据库互不共用、前后端服务端口（8000/5173 与 8001/5174）互不冲突，可同时运行；rosbridge 默认均为 `ws://localhost:9010`，同机并行时须显式错开一侧端口。
 
 ## 先确认在改哪条线
 
@@ -67,6 +67,6 @@
 ## 容易踩的坑
 
 - **两个目录结构完全相同**，`grep`、全局搜索会同时命中两份。看到重复结果先分清是哪条线，别在两份里各改一半。
-- **端口别撞**：同时启动时 ROS1 用 8000/5173，ROS2 用 8001/5174；`rosbridge` 端口也要区分。
+- **端口别撞**：同时启动时 ROS1 用 8000/5173，ROS2 用 8001/5174；两线 `ROSBRIDGE_URL` 默认都是 `ws://localhost:9010`（ROS1 的 launch 会监听 9010），同机并行须显式修改一侧的 `ROSBRIDGE_URL` 或 rosbridge 监听端口。
 - **分别核对库路径**，两线独立配置 `DATABASE_URL`。ROS2 [模型](mes_web_ros2/ros_mes_hou/app/db/models.py)已按 V2 定义，[启动流程](mes_web_ros2/ros_mes_hou/app/main.py)先只读检查旧 ROS1(V1) 结构库与未初始化空库，再执行 `create_all()` 和 `ensure_schema()`，不能据此迁移 V1 数据。根目录唯一 ROS2 建库入口是 `sqlite_create_ros2.py`（默认生成 `<仓库根>/ros_database_v2.db`），详见 [ROS2 入口](mes_web_ros2/AGENTS.md)。不要用启动服务来探测库结构。
 - **别跨线复制粘贴当“同步”**：跨线同步走移植清单，逐条确认语义。

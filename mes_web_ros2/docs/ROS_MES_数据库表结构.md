@@ -461,7 +461,7 @@ Module_id 即 SEG，Module_row_id 是模块行主键；Bindings_json 为可空�
 | `Create_time` | DATETIME | 是 |  | 当前时间 | 创建时间 |
 | `Last_active_time` | DATETIME | 是 |  | 当前时间 | 最后活跃时间 |
 | `Invalidated_time` | DATETIME | 是 |  |  | 失效时间 |
-| `Invalid_reason` | VARCHAR(60) | 是 |  |  | 失效原因：closed / superseded / connection_changed / expired / missing |
+| `Invalid_reason` | VARCHAR(60) | 是 |  |  | 失效原因：closed / superseded / connection_changed / expired / missing / corrupted_bindings |
 
 - 外键 `-`：`(Creator_id)` → `Users(User_id)`
 - 索引 `ix_Control_sessions_Module_id`：`(Module_id)`
@@ -474,8 +474,8 @@ Module_id 即 SEG，Module_row_id 是模块行主键；Bindings_json 为可空�
 | `Mode` | VARCHAR(10) | 否 |  | real | 执行模式：real 真机 / mock 模拟 |
 | `Scope` | VARCHAR(10) | 否 |  |  | 停止范围：module 整模块 / arm 单臂 / axis 单轴 |
 | `Module_id` | INTEGER | 否 |  |  | 目标模块 CAN SEG 编号 |
-| `Device_id` | INTEGER | 是 |  |  | 目标设备号：scope=axis 为轴号 1~15；scope=arm 为臂号 21~25；scope=module 为空 |
-| `State` | VARCHAR(30) | 否 |  | requested | 状态：requested / held / cleared |
+| `Device_id` | INTEGER | 是 |  |  | 目标设备号：scope=axis 为轴号 1~15；scope=arm 为臂号 1~5；scope=module 为空 |
+| `State` | VARCHAR(30) | 否 |  | requested | 状态：requested 已登记 / sent 已下发 / unknown 发送异常；是否已解除看 Cleared_time |
 | `Message` | TEXT | 是 |  |  | 说明 |
 | `Creator_id` | INTEGER | 否 | 外键→`Users.User_id` | 1 | 操作人 ID，来源于 Users.User_id |
 | `Create_time` | DATETIME | 是 |  | 当前时间 | 创建时间 |

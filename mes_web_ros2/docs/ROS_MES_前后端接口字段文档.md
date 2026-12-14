@@ -19,17 +19,17 @@
 
 ## 1. 整体架构
 
-前端 `ros_mes_front`（Vue/TypeScript）通过 `/api` HTTP 和后端 WebSocket 访问 `ros_mes_hou`（FastAPI/SQLite）。业务后端经 `app/ros/` 适配层连接 rosbridge；前端不直接连接 rosbridge。默认端口：前端 5173、后端 8000、rosbridge 9010、点云视图服务 5000。
+前端 `ros_mes_front`（Vue/TypeScript）通过 `/api` HTTP 和后端 WebSocket 访问 `ros_mes_hou`（FastAPI/SQLite）。业务后端经 `app/ros/` 适配层连接 rosbridge；前端不直接连接 rosbridge。ROS2 线默认端口：前端 5174、后端 8001、rosbridge 9010、点云视图服务 5000（ROS1 线为 5173 / 8000）。
 
 | 配置 | 环境变量/默认 | 说明 |
 |---|---|---|
-| 前端开发代理 | `VITE_API_TARGET` | `/api` HTTP/WS 同源代理，默认 `http://127.0.0.1:8000` |
-| rosbridge | `ROSBRIDGE_URL`，`ws://localhost:9010` | 后端连接地址 |
+| 前端开发代理 | `VITE_API_TARGET` | `/api` HTTP/WS 同源代理，默认 `http://127.0.0.1:8001` |
+| rosbridge | `ROSBRIDGE_URL`，`ws://localhost:9010` | 后端连接地址（两线默认相同，同机并行须错开） |
 | API 前缀 | `API_STR=/api` | 接口表省略此前缀 |
 | JWT | `MES_SECRET_KEY`、`MES_TOKEN_EXPIRE_MINUTES` | 凭据不写文档，默认有效期 60 分钟 |
 | 点云视图服务 | `POINTCLOUD_VIEW_BASE_URL=http://localhost:5000` | 后端图片代理目标 |
-| 数据库 | `DATABASE_URL` | 默认项目根 `ros_database.db`，不要运行种子脚本覆盖现有数据 |
-| ROS 版本 | `ROS_VERSION=1` 或 `2` | 类型串和时间戳差异集中在 `app/ros/profile.py` |
+| 数据库 | `DATABASE_URL` | 默认项目根 `ros_database_v2.db`，不要运行种子脚本覆盖现有数据 |
+| ROS 版本 | `ROS_VERSION=2`（ROS2 线；代码默认 1） | 类型串和时间戳差异集中在 `app/ros/profile.py`；`.env` 未入库，须自建并显式设为 2 |
 | 真实/模拟连接 | 个人中心 → 调试设置 | 后端统一配置 ROS、图纸、急停模式和地址；历史 `VITE_DEBUG_NO_ROS` 不再绕过后端 |
 
 ## 2. REST API 接口（前端→后端→ROS）
@@ -70,9 +70,9 @@
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `x` | int | ✔（或别名） | X 坐标 (1~8)；别名 `X/targetX/moduleX/col` 或 `position.x` |
-| `y` | int | ✔（或别名） | Y 坐标 (1~8)；别名 `Y/targetY/moduleY/row` 或 `position.y` |
-| `module_id` | int | 可选 | 默认 `x*16+y` |
+| `x` | int | ✔（或别名） | X 坐标 (1~8，前端约束)；别名 `X/targetX/moduleX/col` 或 `position.x`。后端只校验能转成整数，不校验 1~8 范围 |
+| `y` | int | ✔（或别名） | Y 坐标 (1~8，前端约束)；别名 `Y/targetY/moduleY/row` 或 `position.y`。后端只校验能转成整数，不校验 1~8 范围 |
+| `module_id` | int | ROS2 必填 | ROS2 线为 CAN SEG 整数 `0~14`（0 合法），必须显式提供；省略时代码回退 `x*16+y`，在 ROS2 下通常超出 0~14 而返回 422。ROS1 兼容模式才按 `x*16+y` 默认并查 `ROS_MODULE_SEG_MAP` |
 | `device_id` | int | 可选 | 设备 ID |
 | `unit_ids` | int[] | ✔ | 本次确认的机械臂 `Unit_ID` 列表；页面可传 1~5 台，后端先按物理臂位（1~5）归一化去重（同臂别名如 `21/1/32` 仅握手一次；ROS2 下统一保存为规范编号 `21~25`，ROS1 兼容模式保留原写法）再按顺序逐个确认 |
 | `position` | int | 可选 | 位置（前端传 0）；也可传对象 `{x, y}` |
@@ -86,20 +86,20 @@
   "code": 200,
   "message": "module locked and confirmation command dispatched",
   "data": {
-    "x": 1, "y": 2, "module_id": 18, "device_id": 1,
-    "unit_ids": [32, 64, 96], "position": 0, "raw": {}, "seg": 0,
+    "x": 1, "y": 2, "module_id": 3, "device_id": 3,
+    "unit_ids": [21, 22, 23], "position": 0, "raw": {}, "seg": 3,
     "confirmations": [
-      {"unit_id": 32, "arm": 1, "confirmed": true},
-      {"unit_id": 64, "arm": 2, "confirmed": true},
-      {"unit_id": 96, "arm": 3, "confirmed": true}
+      {"unit_id": 21, "arm": 1, "confirmed": true},
+      {"unit_id": 22, "arm": 2, "confirmed": true},
+      {"unit_id": 23, "arm": 3, "confirmed": true}
     ]
   },
   "dispatch": {
     "action": "module_confirm", "confirmed": true, "count": 3,
     "confirmations": [
-      {"unit_id": 32, "arm": 1, "confirmed": true},
-      {"unit_id": 64, "arm": 2, "confirmed": true},
-      {"unit_id": 96, "arm": 3, "confirmed": true}
+      {"unit_id": 21, "arm": 1, "confirmed": true},
+      {"unit_id": 22, "arm": 2, "confirmed": true},
+      {"unit_id": 23, "arm": 3, "confirmed": true}
     ]
   }
 }
@@ -108,10 +108,10 @@
 如果某台机械臂确认失败，接口返回 HTTP 502，`detail` 中包含 `failed_unit_id`、`failed_arm`、已确认的 `confirmed_unit_ids`、尚未处理的 `pending_unit_ids` 和 `reason`；后端不会继续下发后续机械臂。
 
 - ROS 下行及回执细节引用[共享三轴契约](../../docs/ROS_MES_前后端ROS接口清单_三轴版_V2.1.md)，本节只定义业务请求和 HTTP 结果。
-- 业务接口不使用 `station`、`seg` 或 ROS `arm` 字段。后端按 `unit_ids` 逐个下发；同一时间只确认一台未绑定机械臂。`ROS_MODULE_SEG_MAP` 缺少目标模块映射，或 `unit_id` 无法映射为 1~5 的 ROS `arm` 时，直接返回 422。
+- 业务接口不使用 `station`、`seg` 或 ROS `arm` 字段。后端按 `unit_ids` 逐个下发；同一时间只确认一台未绑定机械臂。ROS2 线 `module_id` 即 CAN SEG（`0~14`），`resolve_module_seg()` 不查映射，超出范围返回 422；仅 ROS1 兼容模式才依赖 `ROS_MODULE_SEG_MAP`（缺映射或 `unit_id` 无法映射为 1~5 的 ROS `arm` 时返回 422）。
 - 确认结果来自模块握手回执，不能与普通微调的“仅发送”结果混用；响应中的 `data.seg` 是本次确认采用的组号，前端可用于核验已知硬件反馈的归属。
 - 握手成功后在同一响应内登记微调会话：`data.session_id` 与 `data.session`（字段见 2.8）。登记失败只返回 `session_id=null` 与 `session_error`，已完成的握手不因写库失败被判为失败。
-- x/y 缺失、`unit_ids` 为空、模块 SEG 映射缺失或映射出的 `arm` 不在 1~5 → 422
+- x/y 缺失、`unit_ids` 为空、`module_id` 不是整数（ROS2 下不在 `0~14`）或映射出的 `arm` 不在 1~5 → 422
 
 ---
 
@@ -165,7 +165,7 @@
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `module_id` | int | ✔ | 模块编号（V2 要求 > 0） |
+| `module_id` | int | ✔ | 模块编号（ROS2 为 CAN SEG `0~14`，0 有效；ROS1 兼容模式为正整数业务模块号） |
 | `device_id` | int | ✔ | 轴号 1~15；兼容别名 `Device_ID` 自动映射 |
 | `unit_id` | int | ✔ | 机械臂 ID |
 | `parameter_name` | str | ✔ | `"rotation"` \| `"swing"` \| `"telescopic"` |
@@ -175,23 +175,26 @@
 
 ```json
 {
-  "code": 200, "message": "微调指令已发送；尚无设备确认",
+  "code": 200, "message": "微调指令已被控制节点确认接收",
   "data": [
     { "device_id": 1, "position": 5.0, "type": "axis", "parameter_name": "rotation" },
     { "device_id": -1, "position": 0.0, "type": "pressure" }
   ],
-  "dispatch": { "sent": true, "confirmed": null, "confirmation_status": "not_requested" }
+  "dispatch": {
+    "sent": true, "confirmed": true, "confirmation_status": "confirmed",
+    "request_id": 12, "ack": { "result": 0 }, "error": null
+  }
 }
 ```
 
-- 约束：`device_id` ∈ 1~15，`module_id` > 0，`parameter_name` 为上述三者之一；构造校验失败 422，发送失败 502。下发 `position` 是增量，旋转/摆动为度，伸缩为 mm。
-- `dispatch.sent=true` 只表示后端已向 rosbridge WebSocket 写出发布消息；普通微调/图纸发布为 `confirmed=null`、`confirmation_status="not_requested"`，没有等待设备确认。模块确认分支单独等待真实握手回执。
+- 约束：`device_id` ∈ 1~15；`module_id` 在 ROS2 下 ∈ `0~14`（ROS1 兼容模式 > 0）；`parameter_name` 为上述三者之一；构造校验失败 422，发送失败 502。下发 `position` 是增量，旋转/摆动为度，伸缩为 mm。
+- `dispatch.sent=true` 只表示后端已向 rosbridge WebSocket 写出发布消息；微调等待 `/control/adjust_ack`：`confirmed=true` 只表示控制节点收到（`confirmation_status="confirmed"`，`result≠0` 为 `"rejected"`），`confirmation_status="unconfirmed"` 表示未收到回执、可能未送达，不推断失败也不自动重发；图纸/校零等一次性发布仍为 `confirmed=null`、`confirmation_status="not_requested"`。模块确认分支单独等待真实握手回执。
 - `data` 中轴位置是请求回显，压力 0 是历史兼容占位，**都不是设备实测值**。真实模式前端只消费有效 ROS 反馈更新实际值；已发送、设备接受、运动完成必须分别理解。
 - 微调记录在发送前写库，记录存在不证明指令发送成功或设备执行成功。HTTP 错误也不能据此自动重发增量指令。
 - ROS 话题、消息及编号契约见[共享三轴清单](../../docs/ROS_MES_前后端ROS接口清单_三轴版_V2.1.md)，本侧实现/使用状态见[对接状态清单](后端与ROS接口对接状态清单.md)。
 
 **接口 7/8 字段**：
-- POST `/finetuning/`：`module_id`(✔)、`unit_id`(✔)、`device_id/Device_ID`?、`position/new_value`(至少其一)、`parameter_name`?（缺省自动生成 `module_<m>_unit_<u>_position`）、`old_value`?（缺省取最近一次 new_value）→ 返回 `FineTuningResponse[]`（GET 列表：`id, module_id, unit_id, module_address?, module_descript?, parameter_name, old_value?, new_value, creater_id, create_time?, notes?, del_flag`）
+- POST `/finetuning/`：`module_id`(✔)、`unit_id`(✔)、`device_id/Device_ID`?、`position/new_value`(至少其一)、`parameter_name`?（缺省自动生成 `module_<m>_unit_<u>_position`）、`old_value`?（缺省取最近一次 new_value）→ 返回 `FineTuningResponse[]`（GET 列表：`id, module_id, unit_id, module_address?, module_descript?, parameter_name, old_value?, new_value?(可空，存应到值), requested_delta?, observed_position?, observed_delta?, deviation?, position_error?, outcome?, outcome_by?, outcome_at?, creater_id, create_time?, notes?, del_flag`）
 - POST `/finetuning/config`：`module_id`(✔)、`unit_id`(✔)、`sensor_id`(可由 `device_id`/`devices[0]` 兜底)、`device_id?`、`is_debug=false`、`drawing_id=null`（传值时须为正整数）、`drawing_source="database"`、`connection_revision?`（非负版本号）、`x/y/z=0`（可传 null 表示尚无有效值）、`feedback_state={}`（逐字段状态及 `age_ms`）、`devices:[{device_id?, sensor_id?, unit_id?, parameter_name?, label?, initial=0或null或图纸固定基准, current=0或null, position_mode="raw", requested_delta=null, reference_position=null, raw_current=null, reference_source="command_start"}]`、`calibrated=false`、`notes=null`（≤1000 字，写入 `notes` 列）→ 整份 JSON 存 `config_json`，随保存响应 `data.config` 返回。`is_debug=true` 时 `drawing_id` 必须为空；内置示例保存为 `is_debug=false/drawing_source="builtin_mock"/drawing_id=null`，且只允许当前图纸模式为 mock，不能与跳过图纸同时使用。版本不一致返回 409，来源或组合非法返回 422。旧客户端省略新字段仍兼容；新元数据不增加业务表列。
 - GET `/finetuning/`：query `skip=0, limit=100, module_id?, unit_id?`
 
@@ -269,7 +272,7 @@
 
 下发方式不变：仍是一个「确认下发三轴调整」按钮，三轴按旋转 → 摆动 → 伸缩顺序执行，不拆成逐轴按钮。
 
-「校准」是**保存时的校零开关，本身不产生运动指令**：点亮后再点「保存当前配置」，请求带 `calibrated=true` 与校零备注。后端先向 `/control/axis_zero` 发布 `IntCmd`，其中 `module_id` 为业务模块号、`device_id=0`、`position=[arm]`；`unit_id` 为 1～5 时直接映射臂号，32/64/96/128/160 分别映射臂 1～5。该命令只复位目标臂的 ROS 三轴软件基准及状态缓存，不下发 CAN 运动。发布成功后把备注写进 `fine_tuning_config.notes`，`calibrated` 落在 `config_json`，响应 `data.ros_zero` 返回发布结果；发布失败返回 503 且不保存配置。普通保存 `calibrated=false`、`notes=null`，不发布校零话题。保存成功后开关自动熄灭，切换机械臂或重新配置时也会清零。`ros_zero.sent=true` 只表示 rosbridge 写出，不代表设备新增校零回执。
+「校准」是**保存时的校零开关，本身不产生运动指令**：点亮后再点「保存当前配置」，请求带 `calibrated=true` 与校零备注。后端先向 `/control/axis_zero` 发布 `IntCmd`，其中 `module_id` 为模块号（ROS2 下即 CAN SEG 0~14）、`device_id=0`、`position=[arm]`；`unit_id` 支持 V2 `21~25`（映射臂 1~5），兼容 `1~5` 和旧 `32/64/96/128/160`（分别映射臂 1~5）。该命令只复位目标臂的 ROS 三轴软件基准及状态缓存，不下发 CAN 运动。发布成功后把备注写进 `fine_tuning_config.notes`，`calibrated` 落在 `config_json`，响应 `data.ros_zero` 返回发布结果；发布失败返回 503 且不保存配置。普通保存 `calibrated=false`、`notes=null`，不发布校零话题。保存成功后开关自动熄灭，切换机械臂或重新配置时也会清零。`ros_zero.sent=true` 只表示 rosbridge 写出，不代表设备新增校零回执。
 
 备注示例：`校零：机械臂 1，三轴基准初始值 0.00/0.00/0.00（人工下发归位后保存）2026-11-11 20:31`。只给 `calibrated=true` 而不给 `notes` 时，后端补一条默认校零文案，避免漏标。
 
@@ -388,14 +391,23 @@
 | 13f | `/control/stop` | POST | 是 | `/arm/cmd_vel` 直发系统指令 | 模块停、臂停或单轴停，不影响其他模块 |
 | 13g | `/control/stop/holds` | GET | 是 | MES 局部停记录 | 查询当前环境生效中的局部停，不代表设备实测 |
 | 13h | `/control/stop/clear`、`/control/stop/{id}/clear` | POST | 是 | MES 局部停记录 | 清除记录，只恢复下发能力，不发指令 |
+| 13i | `/control/can_status` | GET | 是 | 适配层 CAN 状态（`/hardware/can_fault` 等） | 查询 CAN 连接状态，见下 |
+| 13j | `/control/can_status/ws` | WS | 是（握手校验 token） | 后端推送 | CAN 状态变化实时推送 |
+
+**接口 13i：CAN 连接状态**
+- 响应：`{"code":200, "message":"当前 CAN 连接状态", "data":{"status":..., "mode":"real"|"mock", "ros_connected":bool, "can_state":..., "confirmed_by_event":bool, "updated_at":..., "message":..., "detail":..., "channel":..., "timestamp":..., "connection_revision":int}}`
+- `data.status` 取值：`mock`（模拟模式）/ `ros_disconnected`（未连上 rosbridge）/ `failed`（`can_state=="failed"`）/ `connected`；其余键为最近一次 CAN 状态载荷透传。
+
+**接口 13j：CAN 状态推送**
+- WebSocket `/api/control/can_status/ws`，握手时校验登录 token；连接建立后先推一次当前状态，之后在 rosbridge 或 CAN 状态变化时推送。
 
 **接口 10：串口连接测试**
 - 响应：`{"code":200, "message":"串口测试完成", "data":{"success":true, "connected":true, "message":"串口连接正常", "bytes_received":128}}`
-- 实现：`app/ros/base.py` → `test_serial_connection()`，异步子进程，超时 10 秒
+- 实现：`app/ros/base.py` → `test_serial_connection()`，真实模式异步子进程跑 `serial_test_node.py`，超时 10 秒；模拟模式由 `app/ros/rosbridge.py` 直接返回 `{"success":true,"connected":true,"simulated":true,"bytes_received":0,"message":"模拟串口检查成功，未访问真实串口"}`
 
 **接口 11：实时硬件状态**
-- 响应模型 `HardwareFeedback`：`{"joints":[float...], "status":str, "timestamp":float}`
-- 实现：`app/ros/base.py` → `get_hardware_status()`，超时 5 秒
+- 响应模型 `HardwareFeedback`：`{"joints":[float...], "status":str, "timestamp":float, "simulated":bool}`；`simulated=true` 表示后端模拟值（`joints` 为 15 个 0.0、`status="simulated"`），不是设备实测
+- 实现：`app/ros/base.py` → `get_hardware_status()`，真实模式以子进程运行 `hardware_node.py` 取输出，超时 5 秒强杀；脚本缺失/超时/失败经端点返回 500
 
 **接口 12：紧急停止**
 - 响应（非标准包装）：`{"success":bool, "message":str, "timestamp":datetime}`；失败 500
@@ -528,7 +540,7 @@ ROS2 的 `module_id` 直接取 CAN SEG 整数 0～14，0 是默认模块，15 �
 
 ### 3.1 微调反馈 `/api/control/feedback/ws`
 
-免认证，服务器向前端单向推送 JSON。后端 `control.py` 调用 `app/ros/rosbridge.py`，订阅 `profile.py` 定义的 13 类对外反馈；具体 ROS 类型、编号和话题契约引用共享清单，逐项接入与验证状态见[对接状态清单](后端与ROS接口对接状态清单.md)。批次管理器另开独立订阅连接，页面断开不触发重新下发。
+免认证，服务器向前端单向推送 JSON。后端 `control.py` 调用 `app/ros/rosbridge.py`，订阅 `profile.py` 定义的 14 类对外反馈（三轴、压力、IMU、压力均值、失压、回执、轴状态、到位、停止、故障、限位、CAN 故障）；具体 ROS 类型、编号和话题契约引用共享清单，逐项接入与验证状态见[对接状态清单](后端与ROS接口对接状态清单.md)。批次管理器另开独立订阅连接，页面断开不触发重新下发。
 
 | 字段 | 类型/语义 |
 |---|---|
@@ -576,10 +588,14 @@ ROS2 `/hardware/vacuum_loss` 按 [VacuumLoss.msg](../../ros2_robot_control_backe
 
 当前路由前缀与端点路径叠加，地址有双层 `/ws`。通过 Query `token` 校验 JWT，缺失/无效关闭 1008；接受后转发 `app/ros/base.py` 的 `stream_robot_data()` 文本流。底层数据源为 `web_data_node.py`，可用性与历史限制登记在状态清单；连接建立不证明有实时数据，本次不恢复 ROS 数据源。
 
+### 3.3 CAN 状态 `/api/control/can_status/ws`
+
+握手时校验登录 token（Query `token` 或 `Authorization: Bearer`，缺失/无效关闭 1008）；连接建立后立即推一次与接口 13i 的 `data` 同结构的状态对象（无 `code/message` 包装），之后仅在快照变化时推送。前端用于 CAN 故障横幅与状态显示，不依赖当前确认臂。
+
 ## 4. 编号边界及外部契约
 
 - 业务 `module_id`、登记模块设备号、机械臂 `Unit_ID`/代理行号、数据库 `sensor_ID` 与 ROS `device_id`/CAN SEG 是不同语义，按对应接口字段传递，禁止混用。
-- 业务模块到 SEG 依赖显式 `ROS_MODULE_SEG_MAP`；前端使用模块确认响应中的 SEG 核验已知硬件遥测。映射缺失或歧义不能靠模块号、轴号猜测。
+- ROS2 线 `module_id` 即 CAN SEG（`0~14`），不查映射；仅 ROS1 兼容模式依赖显式 `ROS_MODULE_SEG_MAP`。前端使用模块确认响应中的 SEG 核验已知硬件遥测，映射缺失或歧义不能靠模块号、轴号猜测。
 - 数据库可登记范围由 `/api/device/config` 给出，实际存在的记录仍通过 CRUD 接口读取。源码种子或配置包含五臂不代表现场数据库已登记五臂。
 - 话题、消息、三轴编号、握手及 CAN 协议不在本文复制：参考[共享三轴契约](../../docs/ROS_MES_前后端ROS接口清单_三轴版_V2.1.md)、[模块确认命令](../../docs/机械臂模块确认命令.md)、[保护事件说明](../../docs/模块确认与保护事件技术说明.md)。
 - 共享契约若与当前源码或部署配置不一致，记录差异与来源，待对应维护方确认；本侧对接清单不另立权威。
@@ -612,7 +628,7 @@ ROS2 `/hardware/vacuum_loss` 按 [VacuumLoss.msg](../../ros2_robot_control_backe
 
 话题可由 `ROS_TOPIC_<键名大写>` 环境变量覆盖。后端存在 ROS2 类型串预设，不等于完整 ROS 执行包已经移植或现场 ROS2 链路已通过。构建与设备执行能力应按共享资料和实际部署证据核对。
 
-2026-11-19：用户提供后续消息设计，包含 module_id 统一为 SEG、压力/IMU 新实体编号及绑定状态等语义变化。当前 ROS2 profile 仍共用旧消息构造与反馈解释，切换 `ROS_VERSION=2` 不等于已支持该新契约。新旧对照、保留 ROS1 的代码边界及待确认项见[对接状态清单第 7 节](后端与ROS接口对接状态清单.md#ros2-msg-migration-preparation)。同日新增的 `app/ros2_contract/` 已离线实现消息生成/校验/解析，使用方法及验证见该节 7.7；它没有接入现有运行入口，现行 HTTP/WS 字段、数据库和运行配置均未变，新数据库等待 ROS 方设计后再对接。
+2026-11-19：用户提供后续消息设计，包含 module_id 统一为 SEG、压力/IMU 新实体编号及绑定状态等语义变化。新旧对照、保留 ROS1 的代码边界及待确认项见[对接状态清单第 7 节](后端与ROS接口对接状态清单.md#ros2-msg-migration-preparation)。同日新增的 `app/ros2_contract/` 当时仅离线实现，**此后已接入部分 ROS2 运行路径**：`app/ros/normalizer.py` 用 `parse_feedback("VacuumLoss")`/`arm_of` 校验失压事件与臂归属，`app/ros/stop_holds.py` 用 `validate_seg` 校验局部停 SEG，`app/ros/finetuning_batch.py` 用 `EntityKind`/`device_id_for` 寻址压力设备号（31~35）；但工厂、dispatcher 主体与 HTTP/WS 响应字段、数据库、运行配置仍沿用原路径，整体契约切换尚未完成。
 
 ## 9. 业务管理接口（基准补充）
 
@@ -735,9 +751,9 @@ ROS2 下 `/device/config` 返回臂号21~25，轴号1~15、压力31~35、陀螺3
 | 级别 | 接口 |
 |---|---|
 | 免认证 | `POST /login`、`POST /register`、`GET /dashboard/stats`、`/finetuning/**`、`POST /module/`、`POST /control/finetuning`、WS `/control/feedback/ws`、`/coordination/**`、`/ros/**`、`/model/**`、`/device/**`、`/unit/**`、`/sensors/**`、`GET /api/uploads/**` |
-| 登录即可 | `/user/me`、`GET /user/`、`POST /user/password`、`POST /user/avatar`、`PUT /user/profile/me`、`/drawing/**`、`/work/**`、`/workflow/**`、`/task/**`、`/control/finetuning/batches/**`（含集合创建）、`GET/PATCH /control/debug-settings`、`GET /control/serial_test`、`GET /control/hardware/realtime`、`POST /control/emergency_stop`、`POST /control/emergency_stop/release`、`GET /control/emergency_stop/status`、`GET /control/session`、`POST /control/session/*/resume`、`POST /control/session/*/close`、`POST /control/stop`、`GET /control/stop/holds`、`POST /control/stop/clear` |
+| 登录即可 | `/user/me`、`GET /user/`、`POST /user/password`、`POST /user/avatar`、`PUT /user/profile/me`、`/drawing/**`、`/work/**`、`/workflow/**`、`/task/**`、`/control/finetuning/batches/**`（含集合创建）、`GET/PATCH /control/debug-settings`、`GET /control/serial_test`、`GET /control/hardware/realtime`、`GET /control/can_status`、`POST /control/emergency_stop`、`POST /control/emergency_stop/release`、`GET /control/emergency_stop/status`、`POST /control/emergency_stop/manual_release`、`GET /control/session`、`POST /control/session/*/resume`、`POST /control/session/*/close`、`POST /control/stop`、`GET /control/stop/holds`、`POST /control/stop/clear`、`POST /control/stop/{id}/clear` |
 | 管理员（`Type_ID==1`） | `POST /user/`、`PUT /user/{id}`、`DELETE /user/{id}`、`lock`、`unlock`、`role`、`POST /user/import`、`GET /user/export` |
 
-认证机制：OAuth2 Bearer Token（`tokenUrl=/api/login`）+ JWT（HS256，payload `{sub, exp}`），bcrypt 密码哈希；WS 用 query `token` 校验。
+认证机制：OAuth2 Bearer Token（`tokenUrl=/api/login`）+ JWT（HS256，payload `{sub, exp}`），bcrypt 密码哈希。WS 鉴权：`/control/feedback/ws` 免认证；`/control/can_status/ws` 支持 query `token` 或 `Authorization: Bearer`，缺失/无效关闭 1008；`/ws/ws/robot_status` 仅支持 query `token`，缺失/无效关闭 1008。
 
 ---

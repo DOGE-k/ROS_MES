@@ -772,7 +772,7 @@ class ControlSession(Base):
     Last_active_time = Column(DateTime(timezone=True), nullable=True, server_default=func.now())
     # 失效时间
     Invalidated_time = Column(DateTime(timezone=True), nullable=True)
-    # 失效原因：closed / superseded / connection_changed / expired / missing
+    # 失效原因：closed / superseded / connection_changed / expired / missing / corrupted_bindings
     Invalid_reason = Column(String(60), nullable=True)
 
     # 兼容现有 Python 调用方的属性名，数据库仅保留上面的 V2 列。
@@ -801,9 +801,9 @@ class ControlStopHold(Base):
     Scope = Column(String(10), nullable=False)
     # 目标模块 CAN SEG 编号
     Module_id = Column(Integer, index=True, nullable=False)
-    # 目标设备号：scope=axis 为轴号 1~15；scope=arm 为臂号 21~25；scope=module 为空
+    # 目标设备号：scope=axis 为轴号 1~15；scope=arm 为臂号 1~5；scope=module 为空
     Device_id = Column(Integer, nullable=True)
-    # 状态：requested / held / cleared
+    # 状态：requested 已登记 / sent 已下发 / unknown 发送异常；是否已解除看 Cleared_time
     State = Column(String(30), nullable=False, default='requested', server_default='requested')
     # 说明
     Message = Column(Text, nullable=True)

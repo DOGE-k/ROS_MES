@@ -13,6 +13,25 @@
 
 ---
 
+## 2026-12-15（文档与代码一致性同步：按基线 `f0fb452` 全量核查修复 63 处，已完成，文档为主）
+
+- 基线 `origin/main` `2a35d30`（含 #64/#65/#66）。逐条对照源码核对后修复 13 个文件，均为**文档口径纠错**，不改接口、字段、数据库结构与运行行为。
+- 根 [README](../../README.md)：ROS2 后端节点数与旧 XML launch 说明、补齐 `sqlite_create_ros2.py` 与 `sqlite_create.py`（23 表）职责、两条线 rosbridge 9010 冲突注意、`[需移植ROS2]` 标记与根 `AGENTS.md` 对齐、`.env` 未入库须设 `ROS_VERSION=2`、ROS2 启动顺序（venv → 建库 → `--port 8001` → 前端 5174）。根 [AGENTS.md](../../AGENTS.md)：9010 端口冲突与并行注意事项。
+- [ROS2 入口](../AGENTS.md)：`ROS_MODULE_SEG_MAP` 行改为运行时 SEG 语义（代码默认 `{"17": 0}` 仅兼容/ACK/mock 使用）、库路径与端口真实来源、建库守卫与 23 表自检口径、**新增《数据库表结构》与 `sqlite_create_ros2.py` 建库结果的索引/外键差异提示**、两线 rosbridge 默认端口说明。
+- [设计文档](../../docs/ROS2_设计文档.md)：ROS1 发行版本、逐表主键/时间字段、launch 15 节点映射表（含 `sensor_control_node` 21~25 与 `hardware_node` 31~40 不一致标注）、§3.2 节点数、`hardware_node`/`feedback_node` 分工、`module_confirme_node` 两阶段简化、话题与 V2 话题来源、`{"file_path": ...}` JSON、§5.2/§7/§9.2/§9.3 编号与主键、§8 逐线限位表、§10 启动命令与模块确认注意、§11 `DB_PATH`、§12 `CAN_HOME_SUPPORTED`。
+- [接口字段文档](ROS_MES_前后端接口字段文档.md)：ROS2 端口与 `DATABASE_URL`/`ROS_VERSION` 默认值、`x/y` 后端不校验 1~8、`module_id` ROS2 必填 `0~14` 与 `resolve_module_seg`、模块确认示例编号、微调 `dispatch` 的 `request_id`/`ack`/`confirmed`/`confirmation_status` 语义与 `FineTuningResponse` 新增字段、`unit_id` 21~25 映射、§3.1 反馈话题 13→14、**新增 §3.3 `/control/can_status/ws`**、§4 `ROS_MODULE_SEG_MAP` 仅 ROS1 兼容、接口 10/11 真实与模拟实现、接口 13i/13j、§11 认证矩阵补 CAN 与急停解除/清锁端点、`ros2_contract` 已部分接入运行路径。
+- [对接状态清单](后端与ROS接口对接状态清单.md)：§2 新增 CAN 状态接口行并修正串口测试/实时硬件现状、§3 话题数 14、`sent`/`confirmed` 语义、图纸要求值的 `DB_PATH` 逐线说明、`deploy/config/rob_arm.env` 配置差异改为 `DB_PATH` 而非已消除的话题前缀、§7.7 标题与接入现状（失压解析/局部停 SEG/压力寻址已接入）。
+- [移植清单](ROS2_移植清单.md)：ROS 侧节点由「13 个/ROS2 只有 8 个」改为实测 15 个业务节点及已知缺口；CAN 前端待办已完成的表述对齐。
+- [命名规范](ROS_MES_前后端命名规范.md)：坐标编码按 ROS2 SEG 语义拆开、`data_type` 枚举补全 5 类轴事件与 `can_fault`、`Works` V2 无 `Device_id` 列、V2 表名/列名「首词大写+下划线」口径（原 snake_case 示例与 V2 库不符）与速查卡同步。
+- [设备告警设计](设备告警事件前端可见化设计.md)：状态改为已实施并标注历史核查表；`vacuum_loss_event` 的 `device_id` 由 21~25 更正为 31~35（`arm_of()` 映射 `Arm_id` 21~25）。
+- [数据库设计评审](ROS2_数据库设计评审.md)：补「历史评审」标记与现行状态入口，§十 三条已被取代的决定标注作废。
+- [数据库表结构](ROS_MES_数据库表结构.md)：由 `models.py` 注释修正后重新生成（`Invalid_reason` 补 `corrupted_bindings`、`Control_stop_holds.Device_id` 臂号为 1~5、`State` 为 `requested/sent/unknown` + 以 `Cleared_time` 判解除）。`models.py` 仅改这 3 行注释，**无字段、类型、约束或行为变更**，生成结果与 `dump_schema_md.py` 逐行一致。
+- 验证：`python tools/check_docs.py --worktree` 0 错误 1 提醒（`models.py` 变更需复核验收证据，见本条目）；`git diff --check` 通过；`dump_schema_md.py` 输出与文档逐行比对 0 差异。
+- ??? 本次**未改**、但仍与代码不符的项，已交维护方定夺：`ros_mes_hou/start_server.py` 仍硬编码 `port=8000`；`module.py` 未校验 `x/y` 1~8 范围；`sensor_control_node` 发 21~25 与 `hardware_node` 期望 31~40 不一致；`Drawings` 缺 ORM 复合外键 `fk_drawing_latest_version`；`check_schema_drift.py` 只比列不比索引/外键；`deploy/config/rob_arm.env` 的 `DB_PATH` 仍是 ROS1 库名。文档只如实描述现状，未按缺陷改写口径。
+- ??? 未接真实 ROS2 节点、rosbridge 或真机；本次无代码行为变更，不需要真机复验。
+
+---
+
 ## 2026-12-15（PR #66 汇合 #65 后的整合验证，前端已完成，未合并）
 
 - 汇合基线 `main` `69c7fff`（含 #64 后端与 #65 微调前端）。`src/utils/request.ts` 两侧改动合成一份：保留 #65 的登录代次 `epochs`/`stale()` 判定与 `useUserStore().clearUser()` 统一清理，同时保留 #66 的 `_authToken` 发出快照、401 令牌比对（已登录但未带认证的白名单请求收到 401 只拒绝请求、不注销当前会话）、主动取消静默放行、`suppressErrorMessage` 与数组型 422 `detail` 格式化展示。
@@ -170,7 +189,7 @@
   - `npm run test:finetuning`：186/186 通过（7 个文件，其中 `finetuning-debug.test.mjs` 117/117 恢复全部 5 条 PR #52 用例并新增跨模块 V2 切换用例；`can-and-overlimit.test.mjs` 6/6 全量切换 ROS2 V2 夹具并覆盖 WS 鉴权/1008/ISO `started_at`/SEG 0 绑定与路由守卫）。
   - `npm run test:drawing`：12/12 通过（全仓前端 8 份测试共 198/198 通过）。
   - `npx vue-tsc --noEmit -p tsconfig.app.json`：8 条既有错误（较主线 10 条减少 2 条旧串口测试错误，新增 0 条）；`-p tsconfig.node.json` 0 错误；`npx vite build` 通过（2353 modules）。
-- **??? 待验与未移植边界**：未接入真实 ROS2 节点、`rosbridge` 与物理设备，顶栏 CAN 鉴权推送、三步工作台跨模块绑定/图纸下发与真机微调进度仍待现场联调；ROS1 PR #41（`4c427411`）、#42（`1f559e21` 同轴实时位置同步）、#43（`e527e606` 既有 8 条 TS 错误修复）、#44（`d82fe4e4` 同标签页离页自动恢复）与 #54（`a7f230af` 图纸 3D 离线预览）继续留在[移植清单](ROS2_移植清单.md)待移植。
+- **??? 待验与未移植边界**：未接入真实 ROS2 节点、`rosbridge` 与物理设备，顶栏 CAN 鉴权推送、三步工作台跨模块绑定/图纸下发与真机微调进度仍待现场联调；ROS1 PR #41（`4c427411`）、#42（`1f559e21` 同轴实时位置同步）、#43（`e527e606` 既有 8 条 TS 错误修复）、#44（`d82fe4e4` 同标签页离页自动恢复）与 #54（`a7f230af` 图纸 3D 离线预览）当时留在[移植清单](ROS2_移植清单.md)待移植（**2026-12-14 更新：以上 5 项均已移入移植清单「二、已完成」**）。
 
 ---
 
