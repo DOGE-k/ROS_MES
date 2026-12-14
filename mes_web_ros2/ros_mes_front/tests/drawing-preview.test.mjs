@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import vm from 'node:vm';
 import test from 'node:test';
+import { parse } from '@vue/compiler-sfc';
+import axios from 'axios';
+import qs from 'qs';
 import ts from 'typescript';
 import * as THREE from 'three';
+import * as vue from 'vue';
 
 // 直接编译前端源文件并加载交付的本地 CAD 网格，不依赖浏览器、rosbridge 或真实后端。
 function load(name, imports = {}) {
@@ -19,6 +24,128 @@ function load(name, imports = {}) {
     return imports[key];
   });
   return exports;
+}
+
+function createRequestHarness(initialToken = null) {
+  const requestSource = fs.readFileSync(new URL('../src/utils/request.ts', import.meta.url), 'utf8');
+  const script = ts.transpileModule(requestSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const storage = new Map();
+  if (initialToken !== null) storage.set('token', initialToken);
+  const redirects = [];
+  const errors = [];
+  const module = { exports: {} };
+  vm.runInNewContext(script, {
+    module,
+    exports: module.exports,
+    FormData,
+    localStorage: {
+      getItem: key => (storage.has(key) ? storage.get(key) : null),
+      setItem: (key, value) => storage.set(key, String(value)),
+      removeItem: key => storage.delete(key),
+    },
+    console: { error() {} },
+    require(name) {
+      if (name === 'axios') return { default: axios };
+      if (name === 'qs') return { default: qs };
+      if (name === '@/router') return { default: { replace: path => redirects.push(path) } };
+      if (name === 'element-plus') return { ElMessage: { error: msg => errors.push(msg) } };
+      throw new Error(`Unexpected dependency: ${name}`);
+    },
+  });
+  return { service: module.exports.default, storage, redirects, errors };
+}
+
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+// 3D 线段-三角形相交与三角形-三角形相交，用于真实变换后网格的干涉回归测试。
+function segTriIntersect(p0, p1, v0, v1, v2) {
+  const eps = 1e-9;
+  const dir = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+  const e1 = [v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]];
+  const e2 = [v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2]];
+  const hv = [
+    dir[1] * e2[2] - dir[2] * e2[1],
+    dir[2] * e2[0] - dir[0] * e2[2],
+    dir[0] * e2[1] - dir[1] * e2[0],
+  ];
+  const a = e1[0] * hv[0] + e1[1] * hv[1] + e1[2] * hv[2];
+  if (Math.abs(a) < eps) return false;
+  const f = 1 / a;
+  const s = [p0[0] - v0[0], p0[1] - v0[1], p0[2] - v0[2]];
+  const u = f * (s[0] * hv[0] + s[1] * hv[1] + s[2] * hv[2]);
+  if (u < -eps || u > 1 + eps) return false;
+  const q = [
+    s[1] * e1[2] - s[2] * e1[1],
+    s[2] * e1[0] - s[0] * e1[2],
+    s[0] * e1[1] - s[1] * e1[0],
+  ];
+  const v = f * (dir[0] * q[0] + dir[1] * q[1] + dir[2] * q[2]);
+  if (v < -eps || u + v > 1 + eps) return false;
+  const t = f * (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]);
+  return t >= -eps && t <= 1 + eps;
+}
+
+function triTriIntersect(a0, a1, a2, b0, b1, b2) {
+  for (let c = 0; c < 3; c++) {
+    const amin = Math.min(a0[c], a1[c], a2[c]);
+    const amax = Math.max(a0[c], a1[c], a2[c]);
+    const bmin = Math.min(b0[c], b1[c], b2[c]);
+    const bmax = Math.max(b0[c], b1[c], b2[c]);
+    if (amax < bmin - 1e-9 || bmax < amin - 1e-9) return false;
+  }
+  return (
+    segTriIntersect(a0, a1, b0, b1, b2)
+    || segTriIntersect(a1, a2, b0, b1, b2)
+    || segTriIntersect(a2, a0, b0, b1, b2)
+    || segTriIntersect(b0, b1, a0, a1, a2)
+    || segTriIntersect(b1, b2, a0, a1, a2)
+    || segTriIntersect(b2, b0, a0, a1, a2)
+  );
+}
+
+function extractWorldMesh(mesh, base) {
+  const pos = mesh.geometry.getAttribute('position');
+  const idx = mesh.geometry.getIndex();
+  const verts = new Array(pos.count);
+  const v = new THREE.Vector3();
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  let maxRadial = 0;
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
+    verts[i] = [v.x, v.y, v.z];
+    if (v.z < minZ) minZ = v.z;
+    if (v.z > maxZ) maxZ = v.z;
+    const radial = Math.hypot(v.x - base[0], v.y - base[1]);
+    if (radial > maxRadial) maxRadial = radial;
+  }
+  const tris = [];
+  if (idx) {
+    for (let i = 0; i < idx.count; i += 3) {
+      tris.push([verts[idx.getX(i)], verts[idx.getX(i + 1)], verts[idx.getX(i + 2)]]);
+    }
+  } else {
+    for (let i = 0; i < pos.count; i += 3) {
+      tris.push([verts[i], verts[i + 1], verts[i + 2]]);
+    }
+  }
+  return { verts, tris, minZ, maxZ, maxRadial };
+}
+
+function countTriangleIntersections(meshDataA, meshDataB) {
+  let count = 0;
+  for (const ta of meshDataA.tris) {
+    for (const tb of meshDataB.tris) {
+      if (triTriIntersect(ta[0], ta[1], ta[2], tb[0], tb[1], tb[2])) count++;
+    }
+  }
+  return count;
 }
 
 const h = load('drawingPreviewHelper');
@@ -134,11 +261,9 @@ test('对齐 ROS2 PR #64 后端契约与单点 [[0,0,0]] 响应结构，妥善�
   assert.match(h.armTooltip(validated.arms[2]), /M17-3.*逻辑格 17.*ROS2 臂 23/);
   assert.match(h.armTooltip(validated.arms[1]), /摆动角限位/);
 
-  // 拒绝非模拟响应或 drawing_id 不一致
   assert.throws(() => h.validatePreviewResponse({ ...pr64Response, data: { ...pr64Response.data, is_simulated_preview: false } }, 1));
   assert.throws(() => h.validatePreviewResponse(pr64Response, 2));
 
-  // 稳健处理字符串 detail、FastAPI 422 数组 detail、WebGL 错误与空异常
   assert.equal(h.formatPreviewError({ response: { data: { detail: '图纸不存在' } } }), '图纸不存在');
   const arrMsg = h.formatPreviewError({
     response: {
@@ -154,12 +279,211 @@ test('对齐 ROS2 PR #64 后端契约与单点 [[0,0,0]] 响应结构，妥善�
   assert.equal(h.formatPreviewError({ response: { data: { detail: [] } } }), '请求参数校验失败，请检查图纸编号或文件格式');
   assert.match(h.formatPreviewError(new Error('Error creating WebGL context')), /WebGL 2/);
   assert.equal(h.formatPreviewError(null), '加载失败，请重试');
+  assert.equal(h.isPreviewRequestCanceled({ code: 'ERR_CANCELED' }), true);
+  assert.equal(h.isPreviewRequestCanceled({ name: 'CanceledError' }), true);
+  assert.equal(h.isPreviewRequestCanceled({ name: 'AbortError' }), true);
+  assert.equal(h.isPreviewRequestCanceled(new Error('boom')), false);
 });
 
-test('预览接口走 Bearer 鉴权路径，且前端组件保持纯只读离线预演', () => {
+test('过期请求迟到 401 不注销新令牌，活跃会话 401 正常退出，且 3D 预览不触发重复/空全局弹窗', async () => {
+  // 1. 过期令牌请求发出后挂起，期间用户换用新令牌登录；旧请求迟到 401 不得清空新令牌或跳转登录
+  const harness = createRequestHarness('old-session-token');
+  const firstEntered = deferred();
+  const firstPending = deferred();
+  let callIndex = 0;
+  harness.service.defaults.adapter = config => {
+    const idx = ++callIndex;
+    if (idx === 1) {
+      assert.equal(config.headers.Authorization, 'Bearer old-session-token');
+      firstEntered.resolve();
+      return firstPending.promise.then(() => {
+        const err = new axios.AxiosError('Unauthorized', 'ERR_BAD_REQUEST', config, null, {
+          status: 401,
+          statusText: 'Unauthorized',
+          headers: {},
+          config,
+          data: { detail: 'Not authenticated' },
+        });
+        return Promise.reject(err);
+      });
+    }
+    assert.equal(config.headers.Authorization, 'Bearer new-session-token');
+    return Promise.resolve({
+      data: { code: 200, data: { ok: true } },
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      config,
+    });
+  };
+
+  const staleReq = harness.service({ url: '/drawing/1/preview-3d', method: 'get', suppressErrorMessage: true });
+  await firstEntered.promise;
+  // 模拟旧请求已在途后，用户替换为新令牌并成功发起新请求
+  harness.storage.set('token', 'new-session-token');
+  const freshRes = await harness.service({ url: '/drawing/1/preview-3d', method: 'get', suppressErrorMessage: true });
+  assert.equal(freshRes.code, 200);
+
+  // 释放旧请求的迟到 401
+  firstPending.resolve();
+  await assert.rejects(staleReq, /Unauthorized/);
+  assert.equal(harness.storage.get('token'), 'new-session-token', '过期请求迟到 401 不得清空新会话令牌');
+  assert.deepEqual(harness.redirects, [], '过期请求迟到 401 不得跳转登录页');
+  assert.deepEqual(harness.errors, [], '过期请求迟到 401 不得弹出登录过期提示');
+
+  // 2. 当前活跃会话自身的有效 401 仍正常清空令牌并跳回登录页
+  harness.service.defaults.adapter = config => Promise.reject(
+    new axios.AxiosError('Unauthorized', 'ERR_BAD_REQUEST', config, null, {
+      status: 401,
+      statusText: 'Unauthorized',
+      headers: {},
+      config,
+      data: { detail: 'Not authenticated' },
+    }),
+  );
+  await assert.rejects(
+    harness.service({ url: '/drawing/1/preview-3d', method: 'get', suppressErrorMessage: true }),
+    /Unauthorized/,
+  );
+  assert.equal(harness.storage.get('token'), undefined, '当前活跃会话 401 应清空令牌');
+  assert.deepEqual(harness.redirects, ['/login'], '当前活跃会话 401 应跳回登录页');
+  assert.deepEqual(harness.errors, ['登录已过期，请重新登录']);
+
+  // 3. suppressErrorMessage=true 时 422（数组/字符串 detail）不在全局拦截器弹出空/重复提示；取消请求静默放行
+  const errHarness = createRequestHarness('active-token');
+  errHarness.service.defaults.adapter = config => {
+    if (config.signal?.aborted) {
+      return Promise.reject(new axios.CanceledError('canceled', 'ERR_CANCELED', config));
+    }
+    const detail = config.url.includes('array')
+      ? [{ type: 'int_parsing', loc: ['path', 'drawing_id'], msg: 'Input should be a valid integer' }]
+      : '图纸坐标格式不正确';
+    return Promise.reject(
+      new axios.AxiosError('Unprocessable', 'ERR_BAD_REQUEST', config, null, {
+        status: 422,
+        statusText: 'Unprocessable Entity',
+        headers: {},
+        config,
+        data: { detail },
+      }),
+    );
+  };
+
+  await assert.rejects(errHarness.service({ url: '/drawing/array/preview-3d', method: 'get', suppressErrorMessage: true }));
+  await assert.rejects(errHarness.service({ url: '/drawing/str/preview-3d', method: 'get', suppressErrorMessage: true }));
+  assert.deepEqual(errHarness.errors, [], '3D 预览请求启用 suppressErrorMessage 后不应触发全局重复/空 toast');
+
+  const ac = new AbortController();
+  ac.abort();
+  await assert.rejects(
+    errHarness.service({ url: '/drawing/1/preview-3d', method: 'get', signal: ac.signal, suppressErrorMessage: true }),
+  );
+  assert.deepEqual(errHarness.errors, [], '取消请求不得触发全局错误提示');
+  assert.deepEqual(errHarness.redirects, [], '取消请求不得跳转登录');
+
+  // 非静默接口的 422 数组 detail 也应格式化为非空字符串而非裸数组
+  await assert.rejects(errHarness.service({ url: '/drawing/array', method: 'get' }));
+  assert.equal(errHarness.errors.length, 1);
+  assert.equal(typeof errHarness.errors[0], 'string');
+  assert.match(errHarness.errors[0], /path\.drawing_id.*valid integer/);
+});
+
+test('3D 预览弹窗关闭或重开时通过 AbortController 中止旧请求，且忽略取消错误', async t => {
+  const source = fs.readFileSync(
+    new URL('../src/components/Main/DrawingManage/Drawing3DPreviewDialog.vue', import.meta.url),
+    'utf8',
+  );
+  const { descriptor } = parse(source);
+  const script = ts.transpileModule(descriptor.scriptSetup.content, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText;
+
+  const calls = [];
+  const props = vue.reactive({ drawingId: 1, drawingName: '测试工件' });
+  const module = { exports: {} };
+  const bindings = 'Object.assign(module.exports, { loadPreview, dispose, error, preview });';
+  const scope = vue.effectScope();
+  t.after(() => scope.stop());
+
+  scope.run(() => vm.runInNewContext(script + '\n' + bindings, {
+    module,
+    exports: module.exports,
+    AbortController,
+    cancelAnimationFrame() {},
+    requestAnimationFrame() { return 0; },
+    performance: { now: () => 0 },
+    defineProps: () => props,
+    defineEmits: () => () => {},
+    require(name) {
+      if (name === 'vue') return { ...vue, onBeforeUnmount() {} };
+      if (name === '@element-plus/icons-vue') return { Aim: {}, Box: {}, FullScreen: {}, Plus: {}, WarningFilled: {} };
+      if (name === './drawingPreviewHelper') return h;
+      if (name === './drawingPreviewArm') return { loadArmAsset: () => Promise.resolve({}) };
+      if (name === './drawingPreviewScene') return { createPreviewScene: () => ({ dispose() {}, setStyle() {} }), middleHeight: () => 11 };
+      if (name === '@/api/rosApi') {
+        return {
+          getDrawingPreview3DApi(drawingId, options) {
+            const p = deferred();
+            const entry = { drawingId, signal: options?.signal, ...p };
+            options?.signal?.addEventListener('abort', () => {
+              p.reject(new axios.CanceledError('canceled', 'ERR_CANCELED'));
+            });
+            calls.push(entry);
+            return p.promise;
+          },
+        };
+      }
+      throw new Error(`Unexpected dependency: ${name}`);
+    },
+  }));
+
+  const dialog = module.exports;
+  // 发起首次请求后立即关闭弹窗，旧请求应收到 abort 且不写入错误状态
+  const firstRun = dialog.loadPreview();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].signal.aborted, false);
+  dialog.dispose();
+  assert.equal(calls[0].signal.aborted, true, '关闭弹窗时应中止在途预览请求');
+  await firstRun;
+  assert.equal(dialog.error.value, '', '主动取消的旧请求不得展示报错');
+
+  // 连续重开/重载两次：第一次应被第二次中止，第二次成功加载且无报错
+  const secondRun = dialog.loadPreview();
+  const thirdRun = dialog.loadPreview();
+  assert.equal(calls.length, 3);
+  assert.equal(calls[1].signal.aborted, true, '重新加载应中止上一次未完成请求');
+  assert.equal(calls[2].signal.aborted, false);
+  calls[2].resolve({
+    code: 200,
+    message: 'ok',
+    data: {
+      drawing_id: 1,
+      drawing_name: '测试工件',
+      is_simulated_preview: true,
+      point_count_total: 1,
+      point_count_rendered: 1,
+      points: [[5, 25, 11]],
+      bbox: { min: [5, 25, 11], max: [5, 25, 11] },
+      module_spec: { ...ros2Spec },
+      modules: [{ module_id: 17, grid_x: 1, grid_y: 1, origin_cm: [0, 0], point_count: 1 }],
+      arms: [{
+        module_id: 17, arm_index: 3, unit_id: 96, base_cm: [5, 25, 0],
+        is_reachable: true, target_cm: [5, 25, 11], j1_deg: 0, j2_deg: 0, j3_mm: 10,
+        strategy: 'normal', unreachable_reason: '',
+      }],
+    },
+  });
+  await Promise.all([secondRun, thirdRun]);
+  assert.equal(dialog.error.value, '');
+  assert.equal(dialog.preview.value?.drawing_id, 1);
+});
+
+test('预览接口走 Bearer 鉴权路径、带静默错误与 AbortSignal，且前端组件保持纯只读离线预演', () => {
   const rosApiSrc = fs.readFileSync(new URL('../src/api/rosApi.ts', import.meta.url), 'utf8');
-  assert.match(rosApiSrc, /export function getDrawingPreview3DApi\(drawingId: number\)/);
+  assert.match(rosApiSrc, /export function getDrawingPreview3DApi\(/);
   assert.match(rosApiSrc, /url:\s*`\/drawing\/\$\{drawingId\}\/preview-3d`/);
+  assert.match(rosApiSrc, /signal:\s*options\?\.signal/);
+  assert.match(rosApiSrc, /suppressErrorMessage:\s*true/);
 
   const requestSrc = fs.readFileSync(new URL('../src/utils/request.ts', import.meta.url), 'utf8');
   const whiteListMatch = requestSrc.match(/const whiteList\s*=\s*\[([\s\S]*?)\];/);
@@ -176,7 +500,51 @@ test('预览接口走 Bearer 鉴权路径，且前端组件保持纯只读离线
   assert.ok(dialogSrc.includes(':key="armKey(arm)"'), '应使用 module_id + arm_index 组合键');
 });
 
-test('ROS2 10.0 cm 零位校准、单点 [[0,0,0]] 对齐与极限行程/摆动无穿模几何校验', async () => {
+test('短行程与极限摆动下 1_Link 肩部与 3_Link 伸缩杆（及 2_Link 与垫片）真实网格 0 三角形相交', async () => {
+  const asset = await arm.decodeArmAsset(raw);
+  const base = [5, 25, 0];
+  const model = arm.createArm(asset, base, ros2Spec, Array(5).fill(new THREE.MeshBasicMaterial()));
+
+  let checkedPoses = 0;
+  let totalShoulderShaftHits = 0;
+  let totalHousingPadHits = 0;
+  let minShaftToShoulderGapZ = Infinity;
+
+  for (const j2 of [-20, 0, 20]) {
+    for (const j3 of [-20, -19, -18, -17, 0, 20]) {
+      model.applyArmPose({ j1_deg: 0, j2_deg: j2, j3_mm: j3 });
+      model.root.updateMatrixWorld(true);
+
+      const shoulder = extractWorldMesh(model.meshes.shoulder, base);
+      const shaft = extractWorldMesh(model.meshes.shaft, base);
+      const housing = extractWorldMesh(model.meshes.housing, base);
+      const pad = extractWorldMesh(model.pad, base);
+
+      const ssHits = countTriangleIntersections(shoulder, shaft);
+      const hpHits = countTriangleIntersections(housing, pad);
+      assert.equal(ssHits, 0, `J2=${j2}°, J3=${j3}mm 时 1_Link 与 3_Link 不得相交，实测 ${ssHits} 对`);
+      assert.equal(hpHits, 0, `J2=${j2}°, J3=${j3}mm 时 2_Link 与吸盘垫片不得相交，实测 ${hpHits} 对`);
+
+      totalShoulderShaftHits += ssHits;
+      totalHousingPadHits += hpHits;
+      minShaftToShoulderGapZ = Math.min(minShaftToShoulderGapZ, shaft.minZ - shoulder.maxZ);
+      checkedPoses++;
+    }
+  }
+
+  console.log({
+    intersectionPoses: checkedPoses,
+    totalShoulderShaftHits,
+    totalHousingPadHits,
+    minShaftToShoulderGapZ: +minShaftToShoulderGapZ.toFixed(6),
+  });
+  assert.equal(checkedPoses, 18);
+  assert.equal(totalShoulderShaftHits, 0);
+  assert.equal(totalHousingPadHits, 0);
+  assert.ok(minShaftToShoulderGapZ >= 0.15, `伸缩杆底面应严格高于 1_Link 顶面，实测净空 ${minShaftToShoulderGapZ} cm`);
+});
+
+test('ROS2 10.0 cm 零位校准、单点 [[0,0,0]] 对齐与 224 姿态真实顶点（含垫片）几何校验', async () => {
   const asset = await arm.decodeArmAsset(raw);
   assert.deepEqual(asset.geometries.map(g => g.getIndex().count / 3), [12760, 1314, 25778, 124]);
   assert.ok(Math.abs(asset.topZ - 11.98) < 0.001, `原 CAD 杆顶应约 11.98 cm，实测 ${asset.topZ}`);
@@ -222,7 +590,7 @@ test('ROS2 10.0 cm 零位校准、单点 [[0,0,0]] 对齐与极限行程/摆动�
   const swingNegY = model.tip.getWorldPosition(new THREE.Vector3());
   assert.ok(Math.abs(swingNegY.x - 5) < 1e-4 && swingNegY.y < 21.6 && Math.abs(swingNegY.z - 10 * Math.cos(20 * Math.PI / 180)) < 1e-4);
 
-  // c. 极限行程两端 j3=-20mm (8.0 cm) / j3=+20mm (12.0 cm) 与摆动 j2=-20°/+20° 精度及无穿模/无脱节/无干涉全检
+  // c. 极限行程两端 j3=-20mm (8.0 cm) / j3=+20mm (12.0 cm) 精度校验
   for (const [mm, expectedZ] of [[-20, 8.0], [20, 12.0]]) {
     model.applyArmPose({ j1_deg: 0, j2_deg: 0, j3_mm: mm });
     model.root.updateMatrixWorld(true);
@@ -235,9 +603,13 @@ test('ROS2 10.0 cm 零位校准、单点 [[0,0,0]] 对齐与极限行程/摆动�
   let minPadAboveHousing = Infinity;
   let minShaftInHousing = Infinity;
   let minShaftAboveHousingBottom = Infinity;
-  let minHousingWorldZ = Infinity;
-  let minShaftWorldZ = Infinity;
-  let maxHousingRadiusXY = 0;
+  let minHousingVertexZ = Infinity;
+  let minShaftVertexZ = Infinity;
+  let minPadVertexZ = Infinity;
+  let maxShoulderVertexZ = -Infinity;
+  let maxHousingRadial = 0;
+  let maxShaftRadial = 0;
+  let maxPadRadial = 0;
   let n = 0;
 
   for (const rotation of [-180, -137, -90, 0, 45, 90, 127.54, 180]) {
@@ -259,9 +631,9 @@ test('ROS2 10.0 cm 零位校准、单点 [[0,0,0]] 对齐与极限行程/摆动�
         );
         maxZ = Math.max(maxZ, Math.abs(p.z - length * Math.cos(swing * Math.PI / 180)));
 
-        // 在 j2 轴系检查套筒、伸缩杆与吸盘垫片的轴向间隙与咬合
+        // 在 j2 轴系检查套筒、动态伸缩杆与吸盘垫片的轴向间隙与咬合
         const padBottomRelPivot = model.j3Group.position.z;
-        const shaftBottomRelPivot = padBottomRelPivot - model.calibration.shaftLength;
+        const shaftBottomRelPivot = padBottomRelPivot - model.calibration.currentShaftLength;
         minPadAboveHousing = Math.min(minPadAboveHousing, padBottomRelPivot - model.calibration.housingMaxRelPivot);
         minShaftInHousing = Math.min(minShaftInHousing, model.calibration.housingMaxRelPivot - shaftBottomRelPivot);
         minShaftAboveHousingBottom = Math.min(
@@ -269,18 +641,19 @@ test('ROS2 10.0 cm 零位校准、单点 [[0,0,0]] 对齐与极限行程/摆动�
           shaftBottomRelPivot - model.calibration.housingMinRelPivot,
         );
 
-        // 在世界系检查套筒与伸缩杆不穿底板、不侵入相邻臂空间（臂间距 10 cm，半距 5 cm）
-        const housingBox = new THREE.Box3().setFromObject(model.meshes.housing);
-        const shaftBox = new THREE.Box3().setFromObject(model.meshes.shaft);
-        minHousingWorldZ = Math.min(minHousingWorldZ, housingBox.min.z);
-        minShaftWorldZ = Math.min(minShaftWorldZ, shaftBox.min.z);
-        maxHousingRadiusXY = Math.max(
-          maxHousingRadiusXY,
-          Math.abs(housingBox.max.x - base[0]),
-          Math.abs(housingBox.min.x - base[0]),
-          Math.abs(housingBox.max.y - base[1]),
-          Math.abs(housingBox.min.y - base[1]),
-        );
+        // 使用真实变换后的全部网格顶点（含吸盘垫片）验算最低世界 Z 与真实欧氏径向半径 hypot(dx, dy)
+        const housingV = extractWorldMesh(model.meshes.housing, base);
+        const shaftV = extractWorldMesh(model.meshes.shaft, base);
+        const padV = extractWorldMesh(model.pad, base);
+        const shoulderV = extractWorldMesh(model.meshes.shoulder, base);
+
+        minHousingVertexZ = Math.min(minHousingVertexZ, housingV.minZ);
+        minShaftVertexZ = Math.min(minShaftVertexZ, shaftV.minZ);
+        minPadVertexZ = Math.min(minPadVertexZ, padV.minZ);
+        maxShoulderVertexZ = Math.max(maxShoulderVertexZ, shoulderV.maxZ);
+        maxHousingRadial = Math.max(maxHousingRadial, housingV.maxRadial);
+        maxShaftRadial = Math.max(maxShaftRadial, shaftV.maxRadial);
+        maxPadRadial = Math.max(maxPadRadial, padV.maxRadial);
         n++;
       }
     }
@@ -293,15 +666,20 @@ test('ROS2 10.0 cm 零位校准、单点 [[0,0,0]] 对齐与极限行程/摆动�
     minPadAboveHousing: +minPadAboveHousing.toFixed(4),
     minShaftInHousing: +minShaftInHousing.toFixed(4),
     minShaftAboveHousingBottom: +minShaftAboveHousingBottom.toFixed(4),
-    minHousingWorldZ: +minHousingWorldZ.toFixed(4),
-    minShaftWorldZ: +minShaftWorldZ.toFixed(4),
-    maxHousingRadiusXY: +maxHousingRadiusXY.toFixed(4),
+    minHousingVertexZ: +minHousingVertexZ.toFixed(4),
+    minShaftVertexZ: +minShaftVertexZ.toFixed(4),
+    minPadVertexZ: +minPadVertexZ.toFixed(4),
+    maxShoulderVertexZ: +maxShoulderVertexZ.toFixed(4),
+    maxHousingRadial: +maxHousingRadial.toFixed(4),
+    maxShaftRadial: +maxShaftRadial.toFixed(4),
+    maxPadRadial: +maxPadRadial.toFixed(4),
   });
 
   assert.ok(maxXY < 0.001 && maxZ < 0.001, `运动学误差超限: maxXY=${maxXY}, maxZ=${maxZ}`);
   assert.ok(minPadAboveHousing >= 0.19, `套筒顶不得穿入吸盘垫片，实测最小净空 ${minPadAboveHousing} cm`);
   assert.ok(minShaftInHousing >= 0.5, `伸缩杆在最大行程不得脱离套筒，实测最小咬合 ${minShaftInHousing} cm`);
-  assert.ok(minShaftAboveHousingBottom >= 0.2, `伸缩杆在最小行程不得穿出套筒底部，实测余量 ${minShaftAboveHousingBottom} cm`);
-  assert.ok(minHousingWorldZ > 1.0 && minShaftWorldZ > 2.0, `连杆不得穿入托盘，实测 housingZ=${minHousingWorldZ}, shaftZ=${minShaftWorldZ}`);
-  assert.ok(maxHousingRadiusXY < 5.0, `套筒横向包络不得越过相邻臂中线 (5 cm)，实测 ${maxHousingRadiusXY} cm`);
+  assert.ok(minShaftAboveHousingBottom >= 1.0, `伸缩杆底端应始终高于套筒底端，实测余量 ${minShaftAboveHousingBottom} cm`);
+  assert.ok(minShaftVertexZ > maxShoulderVertexZ + 0.15, `伸缩杆真实顶点最低 Z (${minShaftVertexZ}) 须严格高于肩部最高 Z (${maxShoulderVertexZ})`);
+  assert.ok(minHousingVertexZ > 1.9 && minPadVertexZ > 6.5, `连杆与垫片真实顶点不得穿入托盘`);
+  assert.ok(maxHousingRadial < 5.0 && maxShaftRadial < 5.0 && maxPadRadial < 5.0, `连杆与垫片真实径向半径不得越过相邻臂中线 (5 cm)`);
 });

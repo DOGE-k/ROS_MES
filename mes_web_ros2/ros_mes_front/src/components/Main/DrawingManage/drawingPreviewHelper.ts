@@ -138,6 +138,16 @@ function formatDetailItem(item: unknown): string {
   return '';
 }
 
+export function isPreviewRequestCanceled(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const record = err as { code?: unknown; name?: unknown };
+  return (
+    record.code === 'ERR_CANCELED'
+    || record.name === 'CanceledError'
+    || record.name === 'AbortError'
+  );
+}
+
 export function formatPreviewError(err: unknown): string {
   const anyErr = err as {
     response?: { data?: { detail?: unknown; message?: unknown } };

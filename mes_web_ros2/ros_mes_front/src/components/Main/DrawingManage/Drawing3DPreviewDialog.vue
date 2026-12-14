@@ -138,6 +138,7 @@ import {
   formatPreviewError,
   groupArmsByModule,
   initialPose,
+  isPreviewRequestCanceled,
   validatePreviewResponse,
   type Pose,
   type PreviewArm,
@@ -170,6 +171,7 @@ const viewLabel = ref('全景');
 const host = ref<HTMLDivElement>();
 const inspector = ref<HTMLElement>();
 let scene: ReturnType<typeof createPreviewScene> | undefined;
+let loadController: AbortController | undefined;
 const poses = reactive<Record<string, Pose>>({});
 const isZeroing = ref(false);
 let animation = 0, revision = 0;
@@ -192,6 +194,8 @@ watch([layers, isWireframe, size], updateStyle);
 
 function dispose() {
   revision++;
+  loadController?.abort();
+  loadController = undefined;
   cancelAnimationFrame(animation);
   isZeroing.value = false;
   isRotating.value = false;
@@ -200,14 +204,24 @@ function dispose() {
 }
 onBeforeUnmount(dispose);
 
+watch(() => props.drawingId, () => {
+  if (isOpen.value) loadPreview();
+});
+
 async function loadPreview() {
+  loadController?.abort();
+  const controller = new AbortController();
+  loadController = controller;
   const current = ++revision;
   error.value = '';
   preview.value = undefined;
   notice.value = '';
   try {
-    const [response, asset] = await Promise.all([getDrawingPreview3DApi(props.drawingId), loadArmAsset()]);
-    if (current !== revision) return;
+    const [response, asset] = await Promise.all([
+      getDrawingPreview3DApi(props.drawingId, { signal: controller.signal }),
+      loadArmAsset(),
+    ]);
+    if (current !== revision || controller.signal.aborted) return;
     const data = validatePreviewResponse(response, props.drawingId);
     modules.value = data.modules;
     arms.value = data.arms;
@@ -215,7 +229,7 @@ async function loadPreview() {
     for (const arm of data.arms) poses[armKey(arm)] = initialPose(arm);
     preview.value = data;
     await nextTick();
-    if (current !== revision || !host.value) return;
+    if (current !== revision || controller.signal.aborted || !host.value) return;
     scene = createPreviewScene(host.value, data, asset, mid.value, () => {
       dispose();
       error.value = '浏览器已释放 WebGL 上下文，请重新加载';
@@ -229,9 +243,11 @@ async function loadPreview() {
       : undefined;
     if (mainGroup) focus(mainGroup);
   } catch (err: unknown) {
-    if (current !== revision) return;
+    if (controller.signal.aborted || isPreviewRequestCanceled(err) || current !== revision) return;
     dispose();
     error.value = formatPreviewError(err);
+  } finally {
+    if (loadController === controller) loadController = undefined;
   }
 }
 
