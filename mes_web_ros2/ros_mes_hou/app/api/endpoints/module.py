@@ -1,10 +1,12 @@
 # app/api/endpoints/module.py
 
 import logging
+import time
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy.orm import Session
 
+from app.core.logging_setup import current_operator_name
 from app.db.database import get_db
 from app.ros import get_ros_dispatcher
 from app.ros.base import RosbridgeError
@@ -54,14 +56,16 @@ def _register_session(db, *, session_id, module_id, seg, device_id, x, y,
         return {"session_id": record["id"], "session": record}
     except Exception as exc:  # SQLite 写锁等异常不应把已完成的握手判为失败
         db.rollback()
-        logger.warning("[会话] 登记失败，本次不可续接：%s", exc)
+        logger.warning("[会话] 登记失败，本次不可续接：%s", type(exc).__name__)
         return {"session_id": None, "session_error": str(exc)}
 
 
 @router.post("/")
 def lock_and_dispatch_module(payload: dict = Body(...), db: Session = Depends(get_db), dispatcher=None):
+    started = time.monotonic()
     dispatcher = dispatcher or get_ros_dispatcher()
     if payload.get("connection_revision") is not None and payload["connection_revision"] != getattr(dispatcher, "revision", None):
+        logger.warning("绑定被拦截 reason=revision_changed")
         raise HTTPException(409, "连接设置已更改，请重新读取设置后确认机械臂")
     x = first_not_none(
         payload.get("x"),
@@ -151,8 +155,10 @@ def lock_and_dispatch_module(payload: dict = Body(...), db: Session = Depends(ge
                 db, session_id, current_revision=getattr(dispatcher, "revision", None)
             ) if isinstance(db, Session) else None
         except SessionBindingsCorruptedError as exc:
+            logger.warning("绑定被拦截 module=%s seg=%s reason=corrupt_session", module_id, seg)
             raise HTTPException(status_code=409, detail="会话绑定信息已损坏，请重新确认机械臂") from exc
         if record is None:
+            logger.warning("绑定被拦截 module=%s seg=%s reason=invalid_session", module_id, seg)
             raise HTTPException(status_code=409, detail="会话已失效或不存在，请重新确认机械臂")
 
     confirmations = []
@@ -170,6 +176,9 @@ def lock_and_dispatch_module(payload: dict = Body(...), db: Session = Depends(ge
             dispatch_result = dispatcher.dispatch("module_confirm", ros_payload)
             if dispatch_result.get("confirmed") is False:
                 raise RosbridgeError(f"module confirm failed: unit_id={unit_id}, arm={arm}")
+            logger.info("绑定确认 operator=%r module=%s seg=%s arm=%s unit=%s index=%s total=%s simulated=%s",
+                        current_operator_name(), module_id, seg, arm, unit_id, index + 1, len(arms),
+                        dispatch_result.get("simulated") is True)
             confirmations.append({
                 "unit_id": unit_id,
                 "arm": arm,
@@ -177,6 +186,9 @@ def lock_and_dispatch_module(payload: dict = Body(...), db: Session = Depends(ge
                 "dispatch": dispatch_result,
             })
         except RosbridgeError as exc:
+            logger.warning("绑定失败 operator=%r module=%s seg=%s arm=%s unit=%s confirmed=%s pending=%s elapsed_ms=%.0f",
+                           current_operator_name(), module_id, seg, arm, unit_id, unit_ids[:index],
+                           unit_ids[index:], (time.monotonic() - started) * 1000)
             raise HTTPException(
                 status_code=502,
                 detail={

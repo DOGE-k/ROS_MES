@@ -2,13 +2,16 @@ import json
 import os
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
+from app.core.config import settings
 from app.db import models
 from app.db.database import get_db
+from app.services.drawing_preview import DrawingPreviewError, PreviewDependencyError, build_drawing_preview
 
 router = APIRouter()
 
@@ -115,6 +118,69 @@ def get_drawing(
         "code": 200,
         "message": "获取图纸详情成功",
         "data": drawing_to_dict(drawing),
+    }
+
+
+@router.get("/{drawing_id}/preview-3d")
+def get_drawing_preview_3d(
+    drawing_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    if not -(2**63) <= drawing_id < 2**63:
+        raise HTTPException(404, "图纸不存在")
+    drawing = db.query(models.Drawing).filter(
+        models.Drawing.Drawing_id == drawing_id, models.Drawing.Del_flag == False
+    ).first()
+    if not drawing:
+        raise HTTPException(404, "图纸不存在")
+
+    address = drawing.Drawing_file_address
+    if drawing.New_version_id is not None:
+        version = db.query(models.DrawingVersion).filter(
+            models.DrawingVersion.Drawings_version_id == drawing.New_version_id,
+            models.DrawingVersion.Drawing_id == drawing_id,
+            models.DrawingVersion.Del_flag == False,
+        ).first()
+        if not version or version.Drawing_file_address != address:
+            raise HTTPException(404, "图纸版本不存在或与当前图纸不一致")
+
+    try:
+        path = Path(address or "")
+        if path.anchor.startswith("\\\\") or ".." in path.parts or ":" in str(path)[len(path.drive):]:
+            raise HTTPException(404, "图纸文件不存在")
+        if not path.is_absolute():
+            path = Path(settings.PROJECT_ROOT) / path
+        # 先排除目录外地址，再验证真实路径，避免通过子目录链接越界。
+        roots = (Path(UPLOAD_DIR), Path(settings.PROJECT_ROOT) / "Drawing")
+        root = next((root for root in roots if path.is_relative_to(root)), None)
+        if root is None:
+            raise HTTPException(404, "图纸文件不存在")
+        path = path.resolve(strict=True)
+        if not path.is_relative_to(root.resolve()) or not path.is_file():
+            raise HTTPException(404, "图纸文件不存在")
+        with path.open(encoding="utf-8-sig") as file:
+            payload = json.load(file)
+    except (ValueError, RecursionError) as exc:
+        raise HTTPException(422, "图纸 JSON 格式不正确") from exc
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(404, "图纸文件不存在或无法读取") from exc
+
+    try:
+        preview = build_drawing_preview(payload, settings)
+    except PreviewDependencyError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except DrawingPreviewError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {
+        "code": 200,
+        "message": "获取图纸 3D 预览成功",
+        "data": {
+            "drawing_id": drawing.Drawing_id,
+            "drawing_name": drawing.Drawing_name or "",
+            "is_simulated_preview": True,
+            **preview,
+        },
     }
 
 

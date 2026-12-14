@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import time
 from contextlib import nullcontext
@@ -11,6 +12,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Response
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.logging_setup import current_operator_name
 from app.db import models
 from app.db.database import get_db
 from app.ros import get_ros_dispatcher
@@ -18,6 +20,7 @@ from app.ros.base import RosbridgeError
 from app.ros.control_session import SessionBindingsCorruptedError, session_manager
 from app.ros.rosbridge import build_drawing_path_publish_payload, resolve_module_seg
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 POINTCLOUD_VIEW_BASE_URL = os.getenv("POINTCLOUD_VIEW_BASE_URL", "http://localhost:5000")
@@ -200,10 +203,16 @@ def send_coordination(
     dispatcher=None,
     wait_for_views=wait_for_pointcloud_views,
 ):
+    started = time.monotonic()
     dispatcher = dispatcher or get_ros_dispatcher()
     if payload.get("connection_revision") is not None and payload["connection_revision"] != getattr(dispatcher, "revision", None):
+        logger.warning("图纸下发被拦截 reason=revision_changed")
         raise HTTPException(409, "连接配置已更改，请重新确认机械臂后下发图纸")
-    targets, job = _drawing_targets(payload, db, getattr(dispatcher, "revision", None))
+    try:
+        targets, job = _drawing_targets(payload, db, getattr(dispatcher, "revision", None))
+    except HTTPException as exc:
+        logger.warning("图纸下发被拦截 operator=%r stage=targets status=%s", current_operator_name(), exc.status_code)
+        raise
     drawing_id = payload.get("drawing_id")
     source = payload.get("drawing_source", "database")
     drawing_mode = getattr(dispatcher, "connection_settings", {}).get("drawing_mode", "real")
@@ -239,10 +248,18 @@ def send_coordination(
         ros_payload = build_drawing_path_publish_payload(to_ros_node_relative_path(drawing.Drawing_file_address))
     ros_payload["business"] = dispatch_payload
 
+    def log_job(log, outcome):
+        bindings = job.get("bindings", [])
+        summary = [(item["seg"], item["arm_ids"]) for item in bindings]
+        log("图纸下发 operator=%r result=%s drawing=%s source=%s mode=%s seg_arms=%s module=%s unit=%s elapsed_ms=%.0f",
+            current_operator_name(), outcome, dispatch_payload["drawing_id"], source, drawing_mode, summary,
+            dispatch_payload["module_id"], dispatch_payload["unit_id"], (time.monotonic() - started) * 1000)
+
     with dispatcher.operation() if hasattr(dispatcher, "operation") else nullcontext():
         try:
             dispatch_result = dispatcher.dispatch("drawing_path", ros_payload)
         except RosbridgeError as exc:
+            log_job(logger.warning, "dispatch_failed")
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
         simulated = dispatch_result.get("simulated") is True
@@ -250,8 +267,10 @@ def send_coordination(
             wait_for_views(base_url=dispatcher.connection_settings["pointcloud_url"])
             if wait_for_views is wait_for_pointcloud_views and hasattr(dispatcher, "connection_settings") else wait_for_views())
         if not views_ready:
+            log_job(logger.warning, "views_timeout")
             raise HTTPException(status_code=504, detail="pointcloud views generation timed out")
 
+        log_job(logger.info, "simulated" if simulated else "views_ready")
         return {
             "code": 200,
             "message": "图纸下发模拟成功，三视图为模拟预览" if simulated else "target drawing path dispatched and pointcloud views are ready",
