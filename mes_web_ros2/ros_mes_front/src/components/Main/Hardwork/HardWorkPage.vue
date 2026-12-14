@@ -93,7 +93,7 @@
           >
             <template v-if="selectedNode.type === 'model'">
               <el-form-item label="型号ID">
-                <el-input :model-value="formData.Model_ID" disabled />
+                <el-input :model-value="formData.Model_id" disabled />
               </el-form-item>
               <el-form-item label="型号名称">
                 <el-input v-model="formData.Modelname" :disabled="!isEditing" />
@@ -102,10 +102,10 @@
                 <el-input v-model="formData.Modeldescripte" :disabled="!isEditing" type="textarea" :rows="3" />
               </el-form-item>
               <el-form-item label="创建人">
-                <el-input :model-value="formData.creater_id" disabled />
+                <el-input :model-value="formData.Creator_id" disabled />
               </el-form-item>
               <el-form-item label="创建时间">
-                <el-input :model-value="formData.Createtime" disabled />
+                <el-input :model-value="formData.Create_time" disabled />
               </el-form-item>
               <el-form-item label="备注">
                 <el-input v-model="formData.Notes" :disabled="!isEditing" type="textarea" :rows="2" />
@@ -113,15 +113,15 @@
             </template>
             <template v-else-if="selectedNode.type === 'device'">
               <el-form-item label="模块ID">
-                <el-input :model-value="formData.Device_ID" disabled />
+                <el-input :model-value="formData.Device_id" disabled />
               </el-form-item>
               <el-form-item label="所属型号">
-                <el-select v-model="formData.Model_ID" :disabled="!isEditing" style="width:100%">
+                <el-select v-model="formData.Model_id" :disabled="!isEditing" style="width:100%">
                   <el-option
                     v-for="m in modelOptions"
-                    :key="m.Model_ID"
+                    :key="m.Model_id"
                     :label="m.Modelname"
-                    :value="m.Model_ID"
+                    :value="m.Model_id"
                   />
                 </el-select>
               </el-form-item>
@@ -144,10 +144,10 @@
                 <el-input v-model="formData.Devicedescript" :disabled="!isEditing" type="textarea" :rows="3" />
               </el-form-item>
               <el-form-item label="创建人">
-                <el-input :model-value="formData.creater_id" disabled />
+                <el-input :model-value="formData.Creator_id" disabled />
               </el-form-item>
               <el-form-item label="创建时间">
-                <el-input :model-value="formData.Createtime" disabled />
+                <el-input :model-value="formData.Create_time" disabled />
               </el-form-item>
               <el-form-item label="备注">
                 <el-input v-model="formData.Notes" :disabled="!isEditing" type="textarea" :rows="2" />
@@ -155,15 +155,15 @@
             </template>
             <template v-else-if="selectedNode.type === 'unit'">
               <el-form-item label="机械臂ID">
-                <el-input :model-value="formData.Unit_ID" disabled />
+                <el-input :model-value="formData.Unit_id" disabled />
               </el-form-item>
               <el-form-item label="所属模块">
-                <el-select v-model="formData.Device_ID" :disabled="!isEditing" style="width:100%">
+                <el-select v-model="formData.Device_id" :disabled="!isEditing" style="width:100%">
                   <el-option
                     v-for="d in deviceOptions"
-                    :key="d.Device_ID"
-                    :label="'模块(' + ((d.DeviceAddress >> 4) & 0x0F) + ',' + (d.DeviceAddress & 0x0F) + ')'"
-                    :value="d.Device_ID"
+                    :key="d.Device_id"
+                    :label="'模块(' + ((d.Device_id >> 4) & 0x0F) + ',' + (d.Device_id & 0x0F) + ')'"
+                    :value="d.Device_id"
                   />
                 </el-select>
               </el-form-item>
@@ -171,10 +171,10 @@
                 <el-input v-model="formData.UnitDescript" :disabled="!isEditing" />
               </el-form-item>
               <el-form-item label="创建人">
-                <el-input :model-value="formData.creater_id" disabled />
+                <el-input :model-value="formData.Creator_id" disabled />
               </el-form-item>
               <el-form-item label="创建时间">
-                <el-input :model-value="formData.Createtime" disabled />
+                <el-input :model-value="formData.Create_time" disabled />
               </el-form-item>
               <el-form-item label="备注">
                 <el-input v-model="formData.Notes" :disabled="!isEditing" type="textarea" :rows="2" />
@@ -182,14 +182,14 @@
             </template>
             <template v-else-if="selectedNode.type === 'sensor'">
               <el-form-item label="传感器ID">
-                <el-input :model-value="formData.sensor_ID" disabled />
+                <el-input :model-value="formData.sensor_id" disabled />
               </el-form-item>
               <el-form-item label="所属机械臂">
                 <el-select v-model="formData.unit_row_id" :disabled="!isEditing" style="width:100%">
                   <el-option
                     v-for="u in unitOptions"
                     :key="u.id"
-                    :label="u.UnitDescript || '机械臂' + u.Unit_ID"
+                    :label="u.UnitDescript || '机械臂' + u.Unit_id"
                     :value="u.id"
                   />
                 </el-select>
@@ -216,10 +216,10 @@
                 />
               </el-form-item>
               <el-form-item label="创建人">
-                <el-input :model-value="formData.creater_id" disabled />
+                <el-input :model-value="formData.Creator_id" disabled />
               </el-form-item>
               <el-form-item label="创建时间">
-                <el-input :model-value="formData.Createtime" disabled />
+                <el-input :model-value="formData.Create_time" disabled />
               </el-form-item>
               <el-form-item label="备注">
                 <el-input v-model="formData.Notes" :disabled="!isEditing" type="textarea" :rows="2" />
@@ -239,6 +239,16 @@
         <template v-if="addTargetType === 'device'">
           <el-form-item label="所属型号">
             <el-input :model-value="selectedNode?.raw_id" disabled />
+          </el-form-item>
+          <el-form-item label="模块ID">
+            <el-input-number 
+              v-model="addForm.Module_id" 
+              :min="0" 
+              :max="14" 
+              controls-position="right" 
+              style="width: 100%" 
+              placeholder="请输入 0~14 的数字" 
+            />
           </el-form-item>
           <el-form-item label="模块坐标">
             <div style="display:flex;gap:8px;align-items:center">
@@ -264,7 +274,7 @@
             <el-input :model-value="selectedNode?.raw_id" disabled />
           </el-form-item>
           <el-form-item label="机械臂">
-            <el-select v-model="addForm.Unit_ID" style="width:100%">
+            <el-select v-model="addForm.Unit_id" style="width:100%">
               <el-option
                 v-for="opt in availableArmOptions"
                 :key="opt.value"
@@ -298,7 +308,7 @@
       </el-form>
       <template #footer>
         <el-button @click="addDialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="submitAdd" :disabled="addCoordDuplicate || (addTargetType === 'unit' && !addForm.Unit_ID) || (addTargetType === 'sensor' && !addForm.sensordescript)">确认</el-button>
+        <el-button type="primary" @click="submitAdd" :disabled="addCoordDuplicate || (addTargetType === 'unit' && !addForm.Unit_id) || (addTargetType === 'sensor' && !addForm.sensordescript)">确认</el-button>
       </template>
     </el-dialog>
   </div>
@@ -368,18 +378,18 @@ const allUnits = ref<any[]>([])
 const existingSensorsInUnit = ref<any[]>([])
 
 function getNodeModuleId(node: TreeNode | null | undefined) {
-  return Number((node as any)?.module_id ?? (node as any)?.device_id ?? node?.raw_id ?? 0)
+  return Number((node as any)?.Module_id ?? (node as any)?.Device_id ?? node?.raw_id ?? 0)
 }
 
 function getUnitModuleId(unit: any) {
-  return Number(unit?.Module_ID ?? unit?.Device_ID ?? 0)
+  return Number(unit?.Module_id ?? unit?.Device_id ?? 0)
 }
 
 function getSensorUnitRowId(sensor: any) {
   if (sensor?.unit_row_id) return Number(sensor.unit_row_id)
   const matched = unitOptions.value.find(
-    u => Number(getUnitModuleId(u)) === Number(sensor?.Module_ID ?? sensor?.Device_ID) &&
-      Number(u.Unit_ID) === Number(sensor?.Unit_ID)
+    u => Number(getUnitModuleId(u)) === Number(sensor?.Module_id ?? sensor?.Device_id) &&
+      Number(u.Unit_id) === Number(sensor?.Unit_id)
   )
   return matched ? Number(matched.id) : 0
 }
@@ -411,7 +421,7 @@ const availableArmOptions = computed(() => {
   const parentDeviceId = selectedNode.value?.raw_id
   if (!parentDeviceId) return armOptions.value
   return armOptions.value.filter(opt => !allUnits.value.some(
-    u => Number(u.Unit_ID) === Number(opt.value) && Number(getUnitModuleId(u)) === Number(parentDeviceId)
+    u => Number(u.Unit_id) === Number(opt.value) && Number(getUnitModuleId(u)) === Number(parentDeviceId)
   ))
 })
 
@@ -442,7 +452,7 @@ const binaryAddress = computed(() => {
   // 检查编辑时是否与其他设备地址冲突
   if (isEditing.value && selectedNode.value?.type === 'device') {
     formData.value._coordDuplicate = deviceOptions.value.some(
-      d => d.DeviceAddress === addr && d.Device_ID !== selectedNode.value?.raw_id
+      d => d.Device_id === addr && d.Device_id !== selectedNode.value?.raw_id
     )
   }
   return addr.toString(2).padStart(8, '0')
@@ -460,7 +470,7 @@ const addCoordDuplicate = computed(() => {
   const x = addForm.value.coordX ?? 0
   const y = addForm.value.coordY ?? 0
   const addr = (x << 4) | y
-  return existingDevices.value.some(d => d.DeviceAddress === addr)
+  return existingDevices.value.some(d => d.Device_id === addr)
 })
 
 function findNodePath(nodes: TreeNode[], targetId: string, path: string[] = []): string[] | null {
@@ -541,17 +551,17 @@ async function handleNodeClick(node: TreeNode) {
     } else if (node.type === 'device') {
       const res = await getDeviceApi(node.raw_id)
       formData.value = res.data || {}
-      const addr = formData.value.DeviceAddress || 0
+      const addr = formData.value.Device_id || 0
       formData.value.deviceCoordX = (addr >> 4) & 0x0F
       formData.value.deviceCoordY = addr & 0x0F
     } else if (node.type === 'unit') {
       const res = await getUnitApi(node.raw_id)
       formData.value = res.data || {}
-      formData.value.Device_ID = getUnitModuleId(formData.value)
+      formData.value.Device_id = getUnitModuleId(formData.value)
     } else if (node.type === 'sensor') {
       const res = await getSensorApi(node.raw_id)
       formData.value = res.data || {}
-      formData.value.Device_ID = Number(formData.value.Module_ID ?? formData.value.Device_ID ?? node.device_id ?? 0)
+      formData.value.Device_id = Number(formData.value.Module_id ?? formData.value.Device_id ?? node.Device_id ?? 0)
       formData.value.unit_row_id = getSensorUnitRowId(formData.value)
       const unitRowId = formData.value.unit_row_id
       if (unitRowId) {
@@ -593,22 +603,22 @@ async function saveEdit() {
       const x = formData.value.deviceCoordX ?? 0
       const y = formData.value.deviceCoordY ?? 0
       await updateDeviceApi(node.raw_id, {
-        Model_ID: formData.value.Model_ID,
-        DeviceAddress: (x << 4) | y,
+        Model_id: formData.value.Model_id,
+        Device_id: (x << 4) | y,
         Devicedescript: formData.value.Devicedescript,
         Notes: formData.value.Notes,
       })
     } else if (node.type === 'unit') {
       await updateUnitApi(node.raw_id, {
-        Module_ID: formData.value.Module_ID ?? formData.value.Device_ID,
+        Module_id: formData.value.Module_id ?? formData.value.Device_id,
         UnitDescript: formData.value.UnitDescript,
         Notes: formData.value.Notes,
       })
     } else if (node.type === 'sensor') {
       const selectedUnit = unitOptions.value.find(u => u.id === formData.value.unit_row_id)
       await updateSensorApi(node.raw_id, {
-        Module_ID: getUnitModuleId(selectedUnit) || formData.value.Module_ID || formData.value.Device_ID || node.device_id || 0,
-        Unit_ID: selectedUnit?.Unit_ID ?? formData.value.Unit_ID,
+        Module_id: getUnitModuleId(selectedUnit) || formData.value.Module_id || formData.value.Device_id || node.Device_id || 0,
+        Unit_id: selectedUnit?.Unit_id ?? formData.value.Unit_id,
         sensordescript: formData.value.sensordescript,
         IsRead: formData.value.IsRead,
         Notes: formData.value.Notes,
@@ -682,6 +692,7 @@ async function showAddDialog(type: 'device' | 'unit' | 'sensor') {
   if (type === 'device') {
     addForm.value.coordX = 1
     addForm.value.coordY = 1
+    addForm.value.Module_id = null 
     const modelId = selectedNode.value?.raw_id
     if (modelId) {
       getDevicesByModelApi(modelId).then(res => {
@@ -700,7 +711,7 @@ async function showAddDialog(type: 'device' | 'unit' | 'sensor') {
       ElMessage.error('加载已登记机械臂失败，请重试')
       return
     }
-    addForm.value.Unit_ID = availableArmOptions.value[0]?.value ?? null
+    addForm.value.Unit_id = availableArmOptions.value[0]?.value ?? null
     addForm.value.UnitDescript = ''
   } else if (type === 'sensor') {
     const unitRowId = selectedNode.value?.raw_id ?? 0
@@ -715,9 +726,9 @@ async function showAddDialog(type: 'device' | 'unit' | 'sensor') {
     addForm.value.Unit_address = 0
     addForm.value.IsRead = 1
     addForm.value.unit_row_id = unitRowId
-    addForm.value.Unit_ID = (selectedNode.value as any)?.arm_type || 0
-    addForm.value.Module_ID = getNodeModuleId(selectedNode.value)
-    addForm.value.Device_ID = addForm.value.Module_ID
+    addForm.value.Unit_id = (selectedNode.value as any)?.arm_type || 0
+    addForm.value.Module_id = getNodeModuleId(selectedNode.value)
+    addForm.value.Device_id = addForm.value.Module_id
   }
   addDialogVisible.value = true
 }
@@ -734,7 +745,7 @@ function onEditSensorNameChange(label: string) {
   if (opt) {
     formData.value.Unit_address = opt.Unit_address
     const unit = unitOptions.value.find(u => u.id === formData.value.unit_row_id)
-    formData.value.sensor_ID = opt.sensor_ids[String(unit?.Unit_ID ?? formData.value.Unit_ID)]
+    formData.value.sensor_id = opt.sensor_ids[String(unit?.Unit_id ?? formData.value.Unit_id)]
   }
 }
 
@@ -759,23 +770,23 @@ async function submitAdd() {
       const x = addForm.value.coordX ?? 1
       const y = addForm.value.coordY ?? 1
       const res = await createDeviceApi({
-        Model_ID: parent.raw_id,
-        DeviceAddress: (x << 4) | y,
+        Model_id: parent.raw_id,
+        Device_id: (x << 4) | y,
         Devicedescript: addForm.value.Devicedescript || '',
       })
-      focusId = `device-${res.data.Device_ID}`
+      focusId = `device-${res.data.Device_id}`
     } else if (addTargetType.value === 'unit') {
-      const armName = armOptions.value.find(o => o.value === addForm.value.Unit_ID)?.label || ''
+      const armName = armOptions.value.find(o => o.value === addForm.value.Unit_id)?.label || ''
       const res = await createUnitApi({
-        Unit_ID: addForm.value.Unit_ID,
-        Module_ID: parent.raw_id,
+        Unit_id: addForm.value.Unit_id,
+        Module_id: parent.raw_id,
         UnitDescript: armName,
       })
       focusId = `unit-${res.data.id}`
     } else if (addTargetType.value === 'sensor') {
       const res = await createSensorApi({
-        Module_ID: addForm.value.Module_ID ?? addForm.value.Device_ID,
-        Unit_ID: addForm.value.Unit_ID,
+        Module_id: addForm.value.Module_id ?? addForm.value.Device_id,
+        Unit_id: addForm.value.Unit_id,
         sensordescript: addForm.value.sensordescript || '',
         IsRead: addForm.value.IsRead ?? 1,
       })

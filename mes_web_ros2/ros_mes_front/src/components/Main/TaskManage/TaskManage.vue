@@ -47,26 +47,27 @@
             <el-form-item label="状态">
               <el-select v-model="searchForm.status" placeholder="全部" clearable style="width: 100%">
                 <el-option label="全部" value="" />
-                <el-option label="就绪" value="0" />
-                <el-option label="运行中" value="1" />
-                <el-option label="已暂停" value="2" />
-                <el-option label="已结束" value="3" />
+                <el-option label="待分配" value="0" />
+                <el-option label="已分配" value="1" />
+                <el-option label="进行中" value="2" />
+                <el-option label="已完成" value="3" />
+                <el-option label="已暂停" value="4" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :xs="12" :sm="6" :md="5">
             <el-form-item label="图纸">
-              <el-select v-model="searchForm.drawing_id" placeholder="全部" clearable style="width: 100%">
+              <el-select v-model="searchForm.Drawing_id" placeholder="全部" clearable style="width: 100%">
                 <el-option label="全部" :value="null" />
-                <el-option v-for="d in drawingOptions" :key="d.drawingId" :label="d.drawingName" :value="d.drawingId" />
+                <el-option v-for="d in drawingOptions" :key="d.Drawing_id" :label="d.drawingName" :value="d.Drawing_id" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :xs="12" :sm="6" :md="5">
             <el-form-item label="工作流">
-              <el-select v-model="searchForm.workflow_id" placeholder="全部" clearable style="width: 100%">
+              <el-select v-model="searchForm.Workflow_id" placeholder="全部" clearable style="width: 100%">
                 <el-option label="全部" :value="null" />
-                <el-option v-for="w in workflowOptions" :key="w.Workflow_ID" :label="w.Workflowname" :value="w.Workflow_ID" />
+                <el-option v-for="w in workflowOptions" :key="w.Workflow_id" :label="w.Workflowname" :value="w.Workflow_id" />
               </el-select>
             </el-form-item>
           </el-col>
@@ -87,7 +88,7 @@
         <el-table-column type="index" label="序号" width="60" />
         <el-table-column prop="Taskname" label="任务名称" min-width="140" show-overflow-tooltip />
         <el-table-column prop="Taskdescripte" label="任务描述" min-width="160" show-overflow-tooltip />
-        <el-table-column prop="DrawingName" label="绑定图纸" min-width="120" show-overflow-tooltip />
+        <el-table-column prop="Drawing_name" label="绑定图纸" min-width="120" show-overflow-tooltip />
         <el-table-column label="绑定工作流" min-width="140">
           <template #default="{ row }">
             <div>{{ row.WorkflowName || '未绑定' }}</div>
@@ -104,7 +105,7 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="Createtime" label="创建时间" width="170" />
+        <el-table-column prop="Create_time" label="创建时间" width="170" />
         <el-table-column label="操作" width="340" fixed="right">
           <template #default="{ row }">
             <template v-if="row.Status === '0'">
@@ -116,12 +117,12 @@
                 </template>
               </el-popconfirm>
             </template>
-            <template v-else-if="row.Status === '1'">
+            <template v-else-if="row.Status === 1">
               <el-button link type="warning" @click="handlePause(row)">暂停</el-button>
               <el-button link type="danger" @click="handleFinish(row)">结束</el-button>
               <el-button link type="primary" @click="openProgressDialog(row)">查看进度</el-button>
             </template>
-            <template v-else-if="row.Status === '2'">
+            <template v-else-if="row.Status === 2">
               <el-button link type="primary" @click="handleResume(row)">唤醒</el-button>
               <el-button link type="warning" @click="handleDispatch(row)">调度</el-button>
               <el-button link type="danger" @click="handleFinish(row)">结束</el-button>
@@ -133,7 +134,7 @@
                 </template>
               </el-popconfirm>
             </template>
-            <template v-else-if="row.Status === '3'">
+            <template v-else-if="row.Status === 3">
               <el-button link type="primary" @click="openProgressDialog(row)">查看进度</el-button>
               <el-popconfirm title="确定删除该任务吗？" @confirm="handleDelete(row)">
                 <template #reference>
@@ -142,6 +143,15 @@
               </el-popconfirm>
             </template>
           </template>
+            <template v-else-if="row.Status === 4">
+              <el-button link type="primary" @click="handleResume(row)">恢复</el-button>
+              <el-button link type="danger" @click="handleFinish(row)">结束</el-button>
+              <el-popconfirm title="确定删除该任务吗？" @confirm="handleDelete(row)">
+                <template #reference>
+                    <el-button link type="danger">删除</el-button>
+                  </template>
+                </el-popconfirm>
+              </template>
         </el-table-column>
       </el-table>
     </el-card>
@@ -155,8 +165,8 @@
           <el-input v-model="taskForm.Taskdescripte" type="textarea" :rows="2" placeholder="请输入任务描述" />
         </el-form-item>
         <el-form-item label="绑定工作流">
-          <el-select v-model="taskForm.Workflow_ID" placeholder="请选择工作流" clearable style="width: 100%" @change="onWorkflowChange">
-            <el-option v-for="w in workflowOptions" :key="w.Workflow_ID" :label="w.Workflowname" :value="w.Workflow_ID" />
+          <el-select v-model="taskForm.Workflow_id" placeholder="请选择工作流" clearable style="width: 100%" @change="onWorkflowChange">
+            <el-option v-for="w in workflowOptions" :key="w.Workflow_id" :label="w.Workflowname" :value="w.Workflow_ID" />
           </el-select>
         </el-form-item>
         <el-form-item v-if="selectedWorks.length > 0" label="工作子集">
@@ -171,8 +181,8 @@
           </div>
         </el-form-item>
         <el-form-item label="绑定图纸">
-          <el-select v-model="taskForm.Drawing_ID" placeholder="请选择图纸" clearable style="width: 100%">
-            <el-option v-for="d in drawingOptions" :key="d.drawingId" :label="d.drawingName" :value="d.drawingId" />
+          <el-select v-model="taskForm.Drawing_id" placeholder="请选择图纸" clearable style="width: 100%">
+            <el-option v-for="d in drawingOptions" :key="d.Drawing_id" :label="d.drawingName" :value="d.Drawing_id" />
           </el-select>
         </el-form-item>
         <el-form-item label="分配人员">
@@ -358,8 +368,8 @@ const selectedWorks = ref<WorkSubsetItem[]>([])
 const searchForm = reactive({
   keyword: '',
   status: '',
-  drawing_id: null as number | null,
-  workflow_id: null as number | null,
+  Drawing_id: null as number | null,
+  Workflow_id: null as number | null,
 })
 
 const stats = reactive({
@@ -376,8 +386,8 @@ const editingId = ref<number | null>(null)
 const taskForm = reactive({
   Taskname: '',
   Taskdescripte: '',
-  Workflow_ID: null as number | null,
-  Drawing_ID: null as number | null,
+  Workflow_id: null as number | null,
+  Drawing_id: null as number | null,
   TaskAssignment_id: null as number | null,
   Notes: '',
 })
@@ -402,20 +412,22 @@ const pieceForm = reactive({
 
 function statusType(status: string): string {
   switch (status) {
-    case '0': return 'info'
-    case '1': return 'success'
-    case '2': return 'warning'
-    case '3': return ''
+    case 0: return 'info'
+    case 1: return 'success'
+    case 2: return 'warning'
+    case 3: return ''
+    case 4: return 'danger'
     default: return 'info'
   }
 }
 
 function statusLabel(status: string): string {
   switch (status) {
-    case '0': return '就绪'
-    case '1': return '运行中'
-    case '2': return '已暂停'
-    case '3': return '已结束'
+    case 0: return '待分配'
+    case 1: return '已分配'
+    case 2: return '进行中'
+    case 3: return '已完成'
+    case 4: return '已暂停'
     default: return '未知'
   }
 }
@@ -424,10 +436,10 @@ function operateTypeLabel(type: number): string {
   switch (type) {
     case 0: return '启动任务'
     case 1: return '暂停任务'
-    case 2: return '唤醒任务'
+    case 2: return '恢复任务'
     case 3: return '结束任务'
-    case 4: return '进度记录'
-    case 5: return '任务调度'
+    case 4: return '编辑任务'
+    case 5: return '调度入流水线'
     case 6: return '删除任务'
     default: return `操作(${type})`
   }
@@ -457,8 +469,8 @@ async function fetchTaskList() {
     const params: Record<string, any> = {}
     if (searchForm.keyword) params.keyword = searchForm.keyword
     if (searchForm.status !== '' && searchForm.status !== null) params.status = searchForm.status
-    if (searchForm.drawing_id) params.drawing_id = searchForm.drawing_id
-    if (searchForm.workflow_id) params.workflow_id = searchForm.workflow_id
+    if (searchForm.Drawing_id) params.Drawing_id = searchForm.Drawing_id
+    if (searchForm.Workflow_id) params.Workflow_id = searchForm.Workflow_id
     const res = await getTaskListApi(params)
     if (res.code === 200) {
       taskList.value = res.data || []
@@ -474,13 +486,13 @@ async function fetchTaskList() {
 function calcStats() {
   const list = taskList.value
   stats.total = list.length
-  stats.running = list.filter(t => t.Status === '1').length
-  stats.paused = list.filter(t => t.Status === '2').length
-  stats.finished = list.filter(t => t.Status === '3').length
+  stats.running = list.filter(t => t.Status === 2).length
+  stats.paused = list.filter(t => t.Status === 4).length
+  stats.finished = list.filter(t => t.Status === 3).length
 }
 
-function mergeTaskRow(updated: Partial<TaskItem> & { Task_ID: number }) {
-  const index = taskList.value.findIndex(t => t.Task_ID === updated.Task_ID)
+function mergeTaskRow(updated: Partial<TaskItem> & { Task_id: number }) {
+  const index = taskList.value.findIndex(t => t.Task_id === updated.Task_id)
   if (index === -1) return
   taskList.value[index] = {
     ...taskList.value[index],
@@ -491,7 +503,7 @@ function mergeTaskRow(updated: Partial<TaskItem> & { Task_ID: number }) {
 }
 
 function setTaskStatus(taskId: number, status: string) {
-  mergeTaskRow({ Task_ID: taskId, Status: status } as TaskItem)
+  mergeTaskRow({ Task_id: taskId, Status: status } as TaskItem)
 }
 
 async function fetchDrawings() {
@@ -528,8 +540,8 @@ function handleSearch() {
 function handleReset() {
   searchForm.keyword = ''
   searchForm.status = ''
-  searchForm.drawing_id = null
-  searchForm.workflow_id = null
+  searchForm.Drawing_id = null
+  searchForm.Workflow_id = null
   fetchTaskList()
 }
 
@@ -541,10 +553,10 @@ async function onWorkflowChange(workflowId: number | null) {
     const workflowDetail = res.data?.find((w: any) => w.Workflow_ID === workflowId)
     if (workflowDetail && (workflowDetail as any).works) {
       selectedWorks.value = (workflowDetail as any).works.map((w: any) => ({
-        Work_ID: w.Work_ID,
-        Workname: w.Workname,
-        WorkDescript: w.WorkDescript || '',
-        flow_seq: w.flow_seq || 0,
+        Work_id: w.Work_id,
+        Work_name: w.Work_name,
+        Work_descript: w.Work_descript || '',
+        Flow_seq: w.flow_seq || 0,
       }))
     }
   } catch {}
@@ -574,8 +586,8 @@ function openCreateDialog() {
   editingId.value = null
   taskForm.Taskname = ''
   taskForm.Taskdescripte = ''
-  taskForm.Workflow_ID = null
-  taskForm.Drawing_ID = null
+  taskForm.Workflow_id = null
+  taskForm.Drawing_id = null
   taskForm.TaskAssignment_id = null
   taskForm.Notes = ''
   selectedWorks.value = []
@@ -584,11 +596,11 @@ function openCreateDialog() {
 
 function openEditDialog(row: TaskItem) {
   isEditing.value = true
-  editingId.value = row.Task_ID
+  editingId.value = row.Task_id
   taskForm.Taskname = row.Taskname
   taskForm.Taskdescripte = row.Taskdescripte || ''
-  taskForm.Workflow_ID = row.Workflow_ID
-  taskForm.Drawing_ID = row.Drawing_ID
+  taskForm.Workflow_id = row.Workflow_id
+  taskForm.Drawing_id = row.Drawing_id
   taskForm.TaskAssignment_id = row.TaskAssignment_id
   taskForm.Notes = row.Notes || ''
   selectedWorks.value = row.WorksSubset || []
@@ -626,10 +638,10 @@ async function handleSave() {
 
 async function handleStart(row: TaskItem) {
   try {
-    const res = await startTaskApi(row.Task_ID)
+    const res = await startTaskApi(row.Task_id)
     if (res.code === 200) {
       ElMessage.success('任务已启动')
-      mergeTaskRow({ ...res.data, Task_ID: row.Task_ID, Status: '1' })
+      mergeTaskRow({ ...res.data, Task_id: row.Task_id, Status: 2 })
       fetchTaskList()
     }
   } catch (err: any) {
@@ -639,10 +651,10 @@ async function handleStart(row: TaskItem) {
 
 async function handlePause(row: TaskItem) {
   try {
-    const res = await pauseTaskApi(row.Task_ID)
+    const res = await pauseTaskApi(row.Task_id)
     if (res.code === 200) {
       ElMessage.success('任务已暂停')
-      mergeTaskRow({ ...res.data, Task_ID: row.Task_ID, Status: '2' })
+      mergeTaskRow({ ...res.data, Task_id: row.Task_id, Status: 4 })
       fetchTaskList()
     }
   } catch (err: any) {
@@ -652,10 +664,10 @@ async function handlePause(row: TaskItem) {
 
 async function handleResume(row: TaskItem) {
   try {
-    const res = await resumeTaskApi(row.Task_ID)
+    const res = await resumeTaskApi(row.Task_id)
     if (res.code === 200) {
       ElMessage.success('任务已唤醒')
-      mergeTaskRow({ ...res.data, Task_ID: row.Task_ID, Status: '1' })
+      mergeTaskRow({ ...res.data, Task_id: row.Task_id, Status: 2 })
       fetchTaskList()
     }
   } catch (err: any) {
@@ -665,10 +677,10 @@ async function handleResume(row: TaskItem) {
 
 async function handleFinish(row: TaskItem) {
   try {
-    const res = await finishTaskApi(row.Task_ID)
+    const res = await finishTaskApi(row.Task_id)
     if (res.code === 200) {
       ElMessage.success('任务已结束')
-      mergeTaskRow({ ...res.data, Task_ID: row.Task_ID, Status: '3' })
+      mergeTaskRow({ ...res.data, Task_id: row.Task_id, Status: '3' })
       fetchTaskList()
     }
   } catch (err: any) {
@@ -678,7 +690,7 @@ async function handleFinish(row: TaskItem) {
 
 async function handleDelete(row: TaskItem) {
   try {
-    const res = await deleteTaskApi(row.Task_ID)
+    const res = await deleteTaskApi(row.Task_id)
     if (res.code === 200) {
       ElMessage.success('删除任务成功')
       fetchTaskList()
@@ -696,8 +708,8 @@ async function openProgressDialog(row: TaskItem) {
   resetPieceForm()
   try {
     const [tracingRes, worksRes] = await Promise.all([
-      getTaskTracingApi(row.Task_ID),
-      getTaskWorksApi(row.Task_ID),
+      getTaskTracingApi(row.Task_id),
+      getTaskWorksApi(row.Task_id),
     ])
     if (tracingRes.code === 200) {
       tracingList.value = tracingRes.data || []
@@ -731,13 +743,13 @@ async function handleAddPieceRecord() {
       detect_result: pieceForm.detect_result,
       operator: pieceForm.operator,
     }
-    const res = await addTaskProgressApi(currentTask.value.Task_ID, {
+    const res = await addTaskProgressApi(currentTask.value.Task_id, {
       Notes: JSON.stringify(payload),
     })
     if (res.code === 200) {
       ElMessage.success('工件记录已添加')
       resetPieceForm()
-      const tracingRes = await getTaskTracingApi(currentTask.value.Task_ID)
+      const tracingRes = await getTaskTracingApi(currentTask.value.Task_id)
       if (tracingRes.code === 200) {
         tracingList.value = tracingRes.data || []
       }
@@ -750,10 +762,10 @@ async function handleAddPieceRecord() {
 }
 
 async function handleDispatch(row: TaskItem) {
-  dispatchTaskId.value = row.Task_ID
+  dispatchTaskId.value = row.Task_id
   dispatchTaskName.value = row.Taskname
   runningTaskName.value = ''
-  const running = taskList.value.find(t => t.Status === '1')
+  const running = taskList.value.find(t => t.Status === 2)
   if (running) {
     runningTaskName.value = running.Taskname
   }
@@ -763,15 +775,15 @@ async function handleDispatch(row: TaskItem) {
 async function confirmDispatch() {
   dispatching.value = true
   try {
-    const previousRunning = taskList.value.find(t => t.Status === '1')
+    const previousRunning = taskList.value.find(t => t.Status === 2)
     const res = await dispatchTaskApi(dispatchTaskId.value)
     if (res.code === 200) {
       ElMessage.success('任务调度成功')
       dispatchVisible.value = false
-      if (previousRunning && previousRunning.Task_ID !== dispatchTaskId.value) {
-        setTaskStatus(previousRunning.Task_ID, '2')
+      if (previousRunning && previousRunning.Task_id !== dispatchTaskId.value) {
+        setTaskStatus(previousRunning.Task_id, 4)
       }
-      mergeTaskRow({ ...res.data, Task_ID: dispatchTaskId.value, Status: '1' })
+      mergeTaskRow({ ...res.data, Task_id: dispatchTaskId.value, Status: 2 })
       fetchTaskList()
     }
   } catch (err: any) {

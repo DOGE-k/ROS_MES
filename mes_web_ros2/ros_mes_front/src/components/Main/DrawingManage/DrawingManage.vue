@@ -32,13 +32,13 @@
 
     <div class="table-wrapper">
       <el-table :data="pageDrawingList" border stripe v-loading="loading" empty-text="暂无图纸数据" class="drawing-table">
-        <el-table-column prop="drawingId" label="ID" width="70" align="center" />
-        <el-table-column prop="drawingName" label="图纸名称" min-width="140" show-overflow-tooltip />
-        <el-table-column prop="drawingDescription" label="图纸描述" min-width="160" show-overflow-tooltip />
-        <el-table-column prop="drawingFile" label="文件路径" min-width="200" show-overflow-tooltip />
-        <el-table-column prop="createTime" label="创建时间" width="165" align="center" />
-        <el-table-column prop="modifyTime" label="修改时间" width="165" align="center" />
-        <el-table-column prop="notes" label="备注" min-width="140" show-overflow-tooltip />
+        <el-table-column prop="Drawing_id" label="ID" width="70" align="center" />
+        <el-table-column prop="Drawing_name" label="图纸名称" min-width="140" show-overflow-tooltip />
+        <el-table-column prop="Drawing_descript" label="图纸描述" min-width="160" show-overflow-tooltip />
+        <el-table-column prop="Drawing_file_address" label="文件路径" min-width="200" show-overflow-tooltip />
+        <el-table-column prop="Create_time" label="创建时间" width="165" align="center" />
+        <el-table-column prop="Modify_time" label="修改时间" width="165" align="center" />
+        <el-table-column prop="Notes" label="备注" min-width="140" show-overflow-tooltip />
         <el-table-column label="操作" width="280" fixed="right" align="center">
           <template #default="{ row }">
             <div class="action-btns">
@@ -91,10 +91,10 @@
     <el-dialog v-model="importVisible" title="导入 JSON 图纸数据" width="720px" destroy-on-close class="styled-dialog">
       <el-form :model="importForm" label-width="100px" class="import-form">
         <el-form-item label="图纸名称" required>
-          <el-input v-model="importForm.drawingName" placeholder="请输入图纸名称" maxlength="100" show-word-limit />
+          <el-input v-model="importForm.Drawing_name" placeholder="请输入图纸名称" maxlength="100" show-word-limit />
         </el-form-item>
         <el-form-item label="图纸描述">
-          <el-input v-model="importForm.drawingDescription" type="textarea" :rows="2" placeholder="请输入图纸描述（可选）" maxlength="500" show-word-limit />
+          <el-input v-model="importForm.Drawing_descript" type="textarea" :rows="2" placeholder="请输入图纸描述（可选）" maxlength="500" show-word-limit />
         </el-form-item>
         <el-form-item label="JSON 文件" required>
           <el-upload
@@ -159,20 +159,20 @@
     <el-dialog v-model="detailVisible" title="图纸详情" width="820px" destroy-on-close class="styled-dialog detail-dialog">
       <div v-loading="detailLoading" class="detail-body">
         <el-descriptions :column="2" border class="detail-descriptions">
-          <el-descriptions-item label="图纸ID" width="120">{{ detailData.drawingId }}</el-descriptions-item>
-          <el-descriptions-item label="图纸名称">{{ detailData.drawingName }}</el-descriptions-item>
+          <el-descriptions-item label="图纸ID" width="120">{{ detailData.Drawing_id }}</el-descriptions-item>
+          <el-descriptions-item label="图纸名称">{{ detailData.Drawing_name }}</el-descriptions-item>
           <el-descriptions-item label="图纸描述" :span="2">
-            <span class="desc-cell">{{ detailData.drawingDescription || '-' }}</span>
+            <span class="desc-cell">{{ detailData.Drawing_descript || '-' }}</span>
           </el-descriptions-item>
           <el-descriptions-item label="文件路径" :span="2">
-            <el-tag type="info" class="file-path-tag">{{ detailData.drawingFile }}</el-tag>
+            <el-tag type="info" class="file-path-tag">{{ detailData.Drawing_file_address }}</el-tag>
           </el-descriptions-item>
           <el-descriptions-item label="创建人ID">{{ detailData.creatorId }}</el-descriptions-item>
           <el-descriptions-item label="最新版本ID">{{ detailData.latestVersionId || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="创建时间">{{ detailData.createTime }}</el-descriptions-item>
-          <el-descriptions-item label="修改时间">{{ detailData.modifyTime || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="创建时间">{{ detailData.Create_time }}</el-descriptions-item>
+          <el-descriptions-item label="修改时间">{{ detailData.Modify_time || '-' }}</el-descriptions-item>
           <el-descriptions-item label="备注" :span="2">
-            <span class="desc-cell">{{ detailData.notes || '-' }}</span>
+            <span class="desc-cell">{{ detailData.Notes || '-' }}</span>
           </el-descriptions-item>
         </el-descriptions>
         <div v-if="detailJsonContent" class="detail-json-section">
@@ -210,13 +210,13 @@
     <el-dialog v-model="editVisible" title="编辑图纸信息" width="520px" destroy-on-close class="styled-dialog">
       <el-form :model="editForm" label-width="100px">
         <el-form-item label="图纸名称" required>
-          <el-input v-model="editForm.drawingName" placeholder="请输入图纸名称" maxlength="100" show-word-limit />
+          <el-input v-model="editForm.Drawing_name" placeholder="请输入图纸名称" maxlength="100" show-word-limit />
         </el-form-item>
         <el-form-item label="图纸描述">
-          <el-input v-model="editForm.drawingDescription" type="textarea" :rows="3" placeholder="请输入图纸描述" maxlength="500" show-word-limit />
+          <el-input v-model="editForm.Drawing_descript" type="textarea" :rows="3" placeholder="请输入图纸描述" maxlength="500" show-word-limit />
         </el-form-item>
         <el-form-item label="备注">
-          <el-input v-model="editForm.notes" type="textarea" :rows="3" placeholder="请输入备注信息" maxlength="500" show-word-limit />
+          <el-input v-model="editForm.Notes" type="textarea" :rows="3" placeholder="请输入备注信息" maxlength="500" show-word-limit />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -233,7 +233,7 @@ import { ElMessage } from 'element-plus';
 import type { UploadFile, UploadInstance } from 'element-plus';
 import {
   getDrawingListApi,
-  getDrawingFileContentApi,
+  getDrawing_file_addressContentApi,
   importDrawingApi,
   updateDrawingApi,
   deleteDrawingApi,
@@ -268,9 +268,9 @@ const uploadRef = ref<UploadInstance>();
 const importVisible = ref(false);
 const importing = ref(false);
 const importForm = reactive({
-  drawingId: null as number | null,
-  drawingName: '',
-  drawingDescription: '',
+  Drawing_id: null as number | null,
+  Drawing_name: '',
+  Drawing_descript: '',
 });
 const currentFile = ref<File | null>(null);
 const jsonPreview = ref('');
@@ -286,10 +286,10 @@ const detailJsonTruncated = ref(false);
 const editVisible = ref(false);
 const editing = ref(false);
 const editForm = reactive({
-  drawingId: 0,
-  drawingName: '',
-  drawingDescription: '',
-  notes: '',
+  Drawing_id: 0,
+  Drawing_name: '',
+  Drawing_descript: '',
+  Notes: '',
 });
 
 const MAX_PREVIEW_CHARS = 5000;
@@ -344,9 +344,9 @@ function handleFileRemove() {
 }
 
 function resetImportForm() {
-  importForm.drawingId = null;
-  importForm.drawingName = '';
-  importForm.drawingDescription = '';
+  importForm.Drawing_id = null;
+  importForm.Drawing_name = '';
+  importForm.Drawing_descript = '';
   currentFile.value = null;
   jsonPreview.value = '';
   jsonTruncated.value = false;
@@ -363,15 +363,15 @@ function openImportDialog() {
 function openReimportDialog(row: DrawingItem) {
   if (importing.value) return;
   resetImportForm();
-  importForm.drawingName = row.drawingName;
-  importForm.drawingDescription = row.drawingDescription || '';
-  importForm.drawingId = row.drawingId;
+  importForm.Drawing_name = row.Drawing_name;
+  importForm.Drawing_descript = row.Drawing_descript || '';
+  importForm.Drawing_id = row.Drawing_id;
   importVisible.value = true;
 }
 
 async function handleImport() {
   if (importing.value) return;
-  if (!importForm.drawingName.trim()) {
+  if (!importForm.Drawing_name.trim()) {
     ElMessage.warning('请输入图纸名称');
     return;
   }
@@ -383,11 +383,11 @@ async function handleImport() {
   importing.value = true;
   try {
     const formData = new FormData();
-    formData.append('drawing_name', importForm.drawingName.trim());
-    formData.append('drawing_description', importForm.drawingDescription.trim());
-    const drawingId = importForm.drawingId;
-    if (drawingId) {
-      formData.append('drawing_id', String(drawingId));
+    formData.append('Drawing_name', importForm.Drawing_name.trim());
+    formData.append('Drawing_descript', importForm.Drawing_descript.trim());
+    const Drawing_id = importForm.Drawing_id;
+    if (Drawing_id) {
+      formData.append('Drawing_id', String(Drawing_id));
     }
     if (currentFile.value) {
       formData.append('file', currentFile.value);
@@ -397,8 +397,8 @@ async function handleImport() {
     if (res.code === 200) {
       ElMessage.success(res.message || '导入成功');
       importVisible.value = false;
-      importForm.drawingId = null;
-      if (drawingId === null) currentPage.value = 1;
+      importForm.Drawing_id = null;
+      if (Drawing_id === null) currentPage.value = 1;
       await fetchDrawingList();
     } else {
       ElMessage.error(res.message || '导入失败');
@@ -456,7 +456,7 @@ async function openDetailDialog(row: DrawingItem) {
   Object.assign(detailData, row);
 
   try {
-    const res = await getDrawingFileContentApi(row.drawingId);
+    const res = await getDrawing_file_addressContentApi(row.Drawing_id);
     if (res.code === 200) {
       const fileData = res.data;
       detailJsonContent.value = fileData.content;
@@ -470,15 +470,15 @@ async function openDetailDialog(row: DrawingItem) {
 }
 
 function openEditDialog(row: DrawingItem) {
-  editForm.drawingId = row.drawingId;
-  editForm.drawingName = row.drawingName;
-  editForm.drawingDescription = row.drawingDescription || '';
-  editForm.notes = row.notes || '';
+  editForm.Drawing_id = row.Drawing_id;
+  editForm.Drawing_name = row.Drawing_name;
+  editForm.Drawing_descript = row.Drawing_descript || '';
+  editForm.Notes = row.Notes || '';
   editVisible.value = true;
 }
 
 async function handleEdit() {
-  if (!editForm.drawingName.trim()) {
+  if (!editForm.Drawing_name.trim()) {
     ElMessage.warning('请输入图纸名称');
     return;
   }
@@ -486,11 +486,11 @@ async function handleEdit() {
   editing.value = true;
   try {
     const formData = new FormData();
-    formData.append('drawing_name', editForm.drawingName.trim());
-    formData.append('drawing_description', editForm.drawingDescription.trim());
-    formData.append('notes', editForm.notes.trim());
+    formData.append('Drawing_name', editForm.Drawing_name.trim());
+    formData.append('Drawing_descript', editForm.Drawing_descript.trim());
+    formData.append('Notes', editForm.Notes.trim());
 
-    const res = await updateDrawingApi(editForm.drawingId, formData);
+    const res = await updateDrawingApi(editForm.Drawing_id, formData);
     if (res.code === 200) {
       ElMessage.success('更新成功');
       editVisible.value = false;
@@ -508,7 +508,7 @@ async function handleEdit() {
 
 async function handleDelete(row: DrawingItem) {
   try {
-    const res = await deleteDrawingApi(row.drawingId);
+    const res = await deleteDrawingApi(row.Drawing_id);
     if (res.code === 200) {
       ElMessage.success('删除成功');
       fetchDrawingList();
