@@ -38,6 +38,11 @@ from robot_control_backend.msg import (
     ModuleStatus,
 )
 
+# 数据库路径唯一解析：scripts/db_path.py（与 CWD / colcon install 位置无关）
+import sys as _sys
+_sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from db_path import resolve_db_path  # noqa: E402  （须在 sys.path 注入之后导入）
+
 
 def load_env_config(logger):
     """从 .env 文件加载配置"""
@@ -1177,21 +1182,23 @@ class CANBusBridge(Node):
         self.db_dirty = False
         self.db_queue = queue.Queue(maxsize=10000)
         self.db_worker_stop = threading.Event()
-        db_path = os.environ['DB_PATH']
+        db_path = resolve_db_path(self.get_logger())
         self.db_conn = sqlite3.connect(db_path, check_same_thread=False)
         self.db_conn.execute("PRAGMA journal_mode=WAL;")
         # 统一归档到 Sensor_logs（传感器日志表，包括电机在内）
+        # 结构与 sqlite_create_ros2.py 的 V2 DDL 保持一致（自增 Sensor_log_id 主键），
+        # 这样没跑建库脚本的离线机器自建出来的表也能被后端 ORM 正确读取。
         self.db_conn.executescript("""
             CREATE TABLE IF NOT EXISTS Sensor_logs (
-                Create_time DATETIME NOT NULL,
+                Sensor_log_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                Create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 Creator_id INTEGER NOT NULL,
                 Work_id INTEGER NOT NULL,
                 Sensor_id INTEGER NOT NULL,
                 Is_read INTEGER NOT NULL,
                 Data TEXT NOT NULL,
                 Del_flag BOOL DEFAULT false,
-                Notes TEXT,
-                PRIMARY KEY (Create_time, Sensor_id)
+                Notes TEXT
             );
 
             -- 事件日志表：到位/停止/故障/回零/限位/命令应答/失压/系统事件
@@ -1216,7 +1223,7 @@ class CANBusBridge(Node):
         self.db_timer = self.create_timer(1.0, self._sync_db)
         self.db_thread = threading.Thread(target=self._db_writer_loop, name='hardware-db-writer', daemon=True)
         self.db_thread.start()
-        self.get_logger().info("🗄️ CAN 数据归档库已连接（Sensor_logs + Can_event_log）")
+        self.get_logger().info(f"🗄️ CAN 数据归档库已连接（Sensor_logs + Can_event_log）：{db_path}")
 
     def _insert_sensor_log(self, module_id, device_id, payload, note):
         """写入 Sensor_logs：Is_read=1（上行），具体数据以 JSON 存入 Data 字段"""

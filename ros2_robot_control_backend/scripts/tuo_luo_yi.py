@@ -19,6 +19,11 @@ from std_msgs.msg import Header
 from robot_control_backend.msg import GyroFeedback, TuoLuoYi
 from ament_index_python.packages import get_package_share_directory
 
+# 数据库路径唯一解析：scripts/db_path.py（与 CWD / colcon install 位置无关）
+import sys as _sys
+_sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from db_path import resolve_db_path  # noqa: E402  （须在 sys.path 注入之后导入）
+
 
 def load_env_config():
     """从 .env 文件加载配置"""
@@ -62,10 +67,10 @@ class ImuAnglePublisher(Node):
         self.create_subscription(GyroFeedback, self.TOPIC_GYROSCOPE_FEEDBACK, self.imu_callback, qos_profile_sensor_data)
         self.angle_pub = self.create_publisher(TuoLuoYi, self.TOPIC_IMU_ANGLES, 10)
 
-        db_path = os.environ.get('DB_PATH', "ros_database.db")
+        db_path = resolve_db_path(self.get_logger())
         self.conn = sqlite3.connect(db_path, check_same_thread=False)
         self._create_table()
-        self.get_logger().info("✅ IMU节点数据库已连接")
+        self.get_logger().info(f"✅ IMU节点数据库已连接：{db_path}")
 
         self.get_logger().info("IMU 角度+坐标节点启动 (正运动学)")
 

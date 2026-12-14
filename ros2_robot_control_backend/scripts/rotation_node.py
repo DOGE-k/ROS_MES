@@ -26,6 +26,11 @@ from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 
 from robot_control_backend.msg import CmdAck, IntCmd, RotationCmd
 
+# 数据库路径唯一解析：scripts/db_path.py（与 CWD / colcon install 位置无关）
+import sys as _sys
+_sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from db_path import resolve_db_path  # noqa: E402  （须在 sys.path 注入之后导入）
+
 # CmdAck.ack_msg：对应下行命令的 CAN MSG 号；hardware_node 运动帧 MSG 位域=1
 ACK_MSG_MOTION = 1
 # CmdAck.result=3 表示参数越界（见 CmdAck.msg 注释）
@@ -195,8 +200,9 @@ class RotationSimple(Node):
         self.create_subscription(RotationCmd, self._feedback_topic, self._on_feedback, qos)
         self.create_subscription(IntCmd, self._zero_topic, self._on_axis_zero, qos)
 
-        self._archive = SensorLogWriter(
-            os.environ.get('DB_PATH', 'ros_database.db'), self.get_logger())
+        db_path = resolve_db_path(self.get_logger())
+        self._archive = SensorLogWriter(db_path, self.get_logger())
+        self.get_logger().info(f"🗄️ 数据库: {db_path}")
 
         self.get_logger().info(
             "✅ 旋转轴节点 V2 启动：device_id∈{1,4,7,10,13}，"

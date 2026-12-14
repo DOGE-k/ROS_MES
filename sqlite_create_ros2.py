@@ -27,9 +27,10 @@
 
 执行
 ----
-    python sqlite_create_ros2.py                # 生成仓库根目录 ros_database_v2.db（含初始数据）
+    python sqlite_create_ros2.py                # 生成仓库根目录 ros_database.db（含初始数据）
     python sqlite_create_ros2.py /path/to/x.db  # 指定其它路径
     python sqlite_create_ros2.py --no-seed      # 只建表建索引，不写初始数据
+    python sqlite_create_ros2.py --force        # 目标文件是 V1 遗留库时仍然强行建（不推荐）
 """
 
 import os
@@ -54,11 +55,12 @@ def _find_project_root(start_dir: str) -> str:
         current = parent
 
 
-# 库文件固定在仓库根目录，与 mes_web_ros2 后端 DATABASE_URL 默认值
-# （sqlite:///<PROJECT_ROOT>/ros_database_v2.db）保持一致
+# 库文件固定在仓库根目录：全项目唯一 <仓库根>/ros_database.db
+# （2026-12-14 整改：与 rob_arm.env 的 DB_PATH、deploy/ 的 TARGET_DB_PATH 统一，
+#   不再产出 ros_database_v2.db；后端 DATABASE_URL 也应指向这个文件）
 DB_PATH = os.path.join(
     os.getenv("PROJECT_ROOT") or _find_project_root(os.path.dirname(__file__)),
-    "ros_database_v2.db",
+    "ros_database.db",
 )
 
 
@@ -848,10 +850,37 @@ def seed_initial_data(conn, cursor, verbose=True):
     return created
 
 
-def create_ros2_database(db_path=DB_PATH, verbose=True, seed=True):
+# ---- V1 遗留库识别 ----
+# SQLite 表名大小写不敏感：V1 的 sensors / point_data 会被
+# CREATE TABLE IF NOT EXISTS Sensors / Point_data 当成「已存在」直接复用，
+# 于是 V2 代码去读 V1 的列（如 Sensors.Arm_id 不存在）→ 运行期全是 no such column。
+_V1_ONLY_TABLES = ("sensor_log", "device", "model")
+_V2_REQUIRED_COLUMNS = {"sensors": ("Sensor_id", "Device_id", "Arm_id")}
+
+
+def detect_v1_contamination(cursor):
+    """返回"疑似 V1 遗留库"的证据列表；空列表 = 干净（含全新空文件）"""
+    names = {
+        r[0].lower()
+        for r in cursor.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )
+    }
+    hits = [f"存在 V1 专有表 {t}" for t in _V1_ONLY_TABLES if t in names]
+    for table, required in _V2_REQUIRED_COLUMNS.items():
+        if table in names:
+            cols = {r[1] for r in cursor.execute(f'PRAGMA table_info("{table}")')}
+            missing = [c for c in required if c not in cols]
+            if missing:
+                hits.append(f"表 {table} 缺 V2 列 {missing}（旧 V1 结构）")
+    return hits
+
+
+def create_ros2_database(db_path=DB_PATH, verbose=True, seed=True, force=False):
     """按飞书 V2.0 建表并创建索引；已存在的表/索引不重建（IF NOT EXISTS，可重复执行）。
 
     seed=True（默认）时在建表后写入初始数据，见 seed_initial_data()。
+    force=False（默认）时，检测到目标文件是 V1 遗留库就拒绝建表，避免 V1/V2 混进同一张表。
     """
     db_dir = os.path.dirname(db_path)
     if db_dir and not os.path.exists(db_dir):
@@ -859,6 +888,19 @@ def create_ros2_database(db_path=DB_PATH, verbose=True, seed=True):
 
     conn = sqlite3.connect(db_path)
     cursor = conn.cursor()
+
+    # ---- 建库前守卫：拒绝往 V1 遗留库里建 V2 表 ----
+    if not force:
+        hits = detect_v1_contamination(cursor)
+        if hits:
+            conn.close()
+            raise SystemExit(
+                f"❌ 目标文件疑似 ROS1(V1) 遗留库，已中止：{db_path}\n   "
+                + "\n   ".join(hits)
+                + "\n   V1 与 V2 的 sensors/point_data 同名不同结构（表名大小写不敏感），"
+                  "混建后 V2 代码读不到 Arm_id 等列。\n"
+                  "   处理：把旧文件改名备份（或换一个路径）后重跑；确实要混用请加 --force"
+            )
 
     # 建库阶段开启外键校验，顺带验证每条 FK 的目标键（主键/唯一键）确实存在
     cursor.execute("PRAGMA foreign_keys = ON;")
@@ -915,7 +957,8 @@ def create_ros2_database(db_path=DB_PATH, verbose=True, seed=True):
 if __name__ == "__main__":
     args = [a for a in sys.argv[1:] if not a.startswith("-")]
     do_seed = "--no-seed" not in sys.argv[1:]
+    force = "--force" in sys.argv[1:]
     target = args[0] if args else DB_PATH
     print(f"按飞书《数据库设计V2.0（统一ID命名版）》建库：{os.path.abspath(target)}")
-    create_ros2_database(target, seed=do_seed)
+    create_ros2_database(target, seed=do_seed, force=force)
     print(f"\n完成，数据库位于：{os.path.abspath(target)}")

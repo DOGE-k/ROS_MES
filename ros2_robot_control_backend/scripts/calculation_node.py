@@ -31,6 +31,11 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import ExternalShutdownException
 from std_msgs.msg import String
 
+# 数据库路径唯一解析：scripts/db_path.py（与 CWD / colcon install 位置无关）
+import sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from db_path import resolve_db_path  # noqa: E402  （须在 sys.path 注入之后导入）
+
 
 # =============== 性能监控装饰器 ===============
 def timeit(func):
@@ -86,19 +91,8 @@ def update_config_from_env():
     Config.POINT_SELECT_STRATEGY  = os.environ['POINT_SELECT_STRATEGY']
     Config.DISTANCE_WEIGHT        = float(os.environ['DISTANCE_WEIGHT'])
     Config.ANGLE_WEIGHT           = float(os.environ['ANGLE_WEIGHT'])
-    Config.DB_PATH                = os.environ['DB_PATH']
-
-
-def resolve_db_path():
-    """解析数据库路径：绝对路径直接用（上级目录不存在则回退仓库根 ros_database.db），
-    相对路径相对仓库根解析，保证 data_process/calculation/kinematics 连同一个库"""
-    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
-    db_path = os.environ.get('DB_PATH', 'ros_database.db')
-    if os.path.isabs(db_path):
-        if os.path.isdir(os.path.dirname(db_path)):
-            return db_path
-        return os.path.join(repo_root, 'ros_database.db')
-    return os.path.join(repo_root, db_path)
+    # 唯一解析（不是裸 DB_PATH，避免存进一个相对值误导排查）
+    Config.DB_PATH                = resolve_db_path()
 
 
 # =============== 工具函数（修正默认参数） ===============
