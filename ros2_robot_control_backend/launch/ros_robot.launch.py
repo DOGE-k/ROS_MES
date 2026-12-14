@@ -5,16 +5,16 @@
 用法：
     ros2 launch robot_control_backend ros_robot.launch.py
 
-说明（2026-12-11 更新）：
-    1. V2 栈已合并进 scripts/，不再有 scripts_me/ 目录；module_confirme_node、
-       三轴节点等均已存在于 scripts/，不再「留在 ROS1 目录」。
-    2. 本文件按 scripts/ 实际可运行情况拉起节点。以下 5 个节点因依赖
-       仓库中尚不存在的 robot_control_runtime 包（params / telemetry），
-       启动会 ImportError，暂以注释列出，待该依赖补齐后取消注释：
-         module_confirme_node / rotation_node / swing_node /
-         telescopic_node / softstop_node
-    3. 其余 9 个节点已全部纳入 launch，无需再逐个手动 ros2 run。
-       各节点仍从 ../rob_arm.env 读取话题名与参数。
+说明（2026-12-14 更新）：
+    1. V2 栈已合并进 scripts/，不再有 scripts_me/ 目录。
+    2. 三轴节点（rotation / swing / telescopic）已按设计文档 v2.0 §5.4 改造：
+       去掉对 robot_control_runtime 的依赖，话题/限位只读 rob_arm.env，
+       超位发 CmdAck、支持 /control/axis_zero 校零、归档写 V2 表 Sensor_logs，
+       因此**已纳入 launch**（共 13 个节点）。
+    3. 以下 2 个节点仍依赖仓库中尚不存在的 robot_control_runtime 包
+       （params / telemetry），启动会 ImportError，暂以注释列出：
+         module_confirme_node / softstop_node
+    4. 各节点均从 rob_arm.env 读取话题名与参数。
 """
 
 from launch import LaunchDescription
@@ -56,11 +56,13 @@ def generate_launch_description():
             _node("sensor_average_calculator_node", "pressure_average_calculator"),
             _node("tuo_luo_yi", "imu_angle_publisher"),
 
-            # ---- 以下节点缺 robot_control_runtime 依赖，补齐后再启用 ----
+            # ---- 执行层三轴（V2.0 改造后已可独立启动：无 robot_control_runtime 依赖）----
+            _node("rotation_node", "rotation_simple_node"),
+            _node("swing_node", "swing_simple_node"),
+            _node("telescopic_node", "telescope_simple_node"),
+
+            # ---- 以下节点仍缺 robot_control_runtime 依赖，补齐后再启用 ----
             # _node("module_confirme_node", "module_confirme_node"),
-            # _node("rotation_node", "rotation_simple_node"),
-            # _node("swing_node", "swing_simple_node"),
-            # _node("telescopic_node", "telescope_simple_node"),
             # _node("softstop_node", "softstop_node"),
 
             # rosbridge_gateway.py 是后端网关脚本，由后端/独立进程启动，不作为 ROS 节点拉起。

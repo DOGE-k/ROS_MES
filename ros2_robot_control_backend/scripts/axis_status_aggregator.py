@@ -15,7 +15,8 @@
     - /control/axis_zero：人工校零，清零当前臂三轴缓存并恢复有效空闲
     - /control/softstop、/control/softstop_release：全局急停/解除
     - /hardware/{rotation,swing,telescope}_feedback：真实位置（单位：度/mm）
-    - /hardware/cmd_ack：指令应答（result != 0 时回退空闲）
+    - /hardware/cmd_ack：指令应答（result != 0 时回退空闲；轴节点回执的 module_id
+      是业务网格号，按 device_id 定位）
     - /hardware/arrive_notification：到位（angle 为 0.01°，缓存前 ÷100 转度）
     - /hardware/stop_notification、axis_fault、limit_event：停止/故障/限位/急停
 
@@ -444,6 +445,10 @@ class AxisStatusAggregator(Node):
     def _on_cmd_ack(self, msg):
         with self._lock:
             local = self._axis_from_msg(msg)
+            if not local and not (0 <= int(msg.module_id) <= 14):
+                # 轴节点回执的 module_id 是业务网格号（如 17），按 SEG 比对必然落空；
+                # 与 *_output 同理，只能按 device_id 定位（见 _local_from_device）
+                local = self._local_from_device(msg.device_id)
             if not local:
                 return
             axis = self.axes[local]

@@ -468,6 +468,8 @@ class ArmSequenceController(Node):
         """微调应用层回执：仅当指令带 request_id(>0) 时回 /control/adjust_ack。
         图纸逆解等 request_id=0 的指令不回执，保持原行为。回执失败不影响主流程。"""
         try:
+            # 字段已在 RotationCmd/SwingCmd/TelescopicCmd 定义（2026-12-14 补齐，照 ROS1）；
+            # 保留 getattr 只为兼容未重新 colcon build 的旧接口，正常恒取到真实值
             request_id = int(getattr(msg, "request_id", 0) or 0)
             if request_id <= 0:
                 return

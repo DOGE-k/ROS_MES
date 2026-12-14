@@ -29,6 +29,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/SegAssign.msg"
   "msg/SegConfirm.msg"
   "msg/ModuleStatus.msg"
+  "msg/AdjustAck.msg"
   DEPENDENCIES std_msgs
 )
 
