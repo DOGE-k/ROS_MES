@@ -1,7 +1,8 @@
-﻿import axios from "axios";
+import axios from "axios";
 import qs from "qs";
 import router from "@/router";
 import { ElMessage } from "element-plus";
+import { useUserStore } from "@/stores/user";
 
 declare module "axios" {
   export interface AxiosRequestConfig {
@@ -67,8 +68,18 @@ function formatErrorDetail(detail: unknown): string {
   return "";
 }
 
+// 代次仅在内存中与 Axios 配置关联，涵盖没有 Authorization 的旧请求。
+const epochs = new WeakMap<object, number>();
+const stale = (config: object | undefined) => {
+  const user = useUserStore();
+  return !user.matchesStorage() || (config && epochs.has(config) && epochs.get(config) !== user.loginEpoch());
+};
+
 service.interceptors.request.use(
   (config) => {
+    const user = useUserStore();
+    if (!user.matchesStorage()) return Promise.reject(new Error("登录身份已变更"));
+    epochs.set(config, user.loginEpoch());
     const url = config.url || "";
 
     if (url.includes("/login")) {
@@ -85,9 +96,10 @@ service.interceptors.request.use(
     const isWhiteApi = !isBatchApi && whiteList.some((item) => url.includes(item));
 
     if (!isWhiteApi) {
-      const token = localStorage.getItem("token");
+      const token = user.token;
 
       if (!token) {
+        user.clearUser();
         ElMessage.error("请先登录");
         router.replace("/login");
         return Promise.reject(new Error("请先登录"));
@@ -114,7 +126,7 @@ const showDedupedError = (text: string) => {
 };
 
 service.interceptors.response.use(
-  (res) => res.data,
+  (res) => stale(res.config) ? Promise.reject(new Error("登录身份已变更")) : res.data,
   (error) => {
     if (
       axios.isCancel(error) ||
@@ -124,7 +136,7 @@ service.interceptors.response.use(
     ) {
       return Promise.reject(error);
     }
-
+    if (stale(error.config)) return Promise.reject(error);
     const status = error.response?.status;
     const detail = error.response?.data?.detail;
     const message = error.response?.data?.message;
@@ -136,15 +148,14 @@ service.interceptors.response.use(
       (typeof error.message === "string" && /timeout/i.test(error.message));
 
     if (status === 401) {
+      // 仅当 401 属于当前活跃令牌（或当前已无新令牌）时才清理登录态并跳转，防止旧请求迟到 401 注销新会话；
+      // 已登录但未带认证的白名单请求收到 401 时保留当前会话，仍拒绝该请求。
       const requestToken =
         error.config?._authToken ?? extractBearerToken(error.config?.headers);
       const currentToken = localStorage.getItem("token");
-      // 仅当 401 属于当前活跃令牌（或当前已无新令牌）时才清理登录态并跳转，防止旧请求迟到 401 注销新会话。
       const shouldExpireSession = !currentToken || requestToken === currentToken;
       if (shouldExpireSession) {
-        localStorage.removeItem("token");
-        localStorage.removeItem("account");
-        localStorage.removeItem("updateTime");
+        useUserStore().clearUser();
         ElMessage.error("登录已过期，请重新登录");
         router.replace("/login");
       }

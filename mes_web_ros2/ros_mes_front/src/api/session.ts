@@ -1,3 +1,4 @@
+import { useFineTuningSessionStore } from '@/stores/fineTuningSession';
 import request from '@/utils/request';
 
 // 微调会话记录：握手成功后由后端登记，续接只读记录，不发送模块确认或运动指令。
@@ -65,19 +66,37 @@ export const SESSION_REASON_LABELS: Record<string, string> = {
 const ttlParams = (ttlSeconds: number | null) =>
   ttlSeconds === null ? {} : { ttl_seconds: ttlSeconds };
 
-export const getControlSession = (ttlSeconds: number | null) =>
-  request<any, { data: ControlSessionState }>({
+export const getControlSession = async (ttlSeconds: number | null) => {
+  const store = useFineTuningSessionStore();
+  const response = await request<any, { data: ControlSessionState }>({
     url: '/control/session',
     method: 'get',
     params: ttlParams(ttlSeconds),
   });
+  const state = response.data;
+  if (!state) throw new Error('会话响应为空');
+  if (state.session && !store.ownsSession(state.session.id)) state.session = null;
+  if (state.latest && !store.ownsSession(state.latest.id)) {
+    state.latest = null;
+    state.reason = null;
+  }
+  return response;
+};
 
-export const resumeControlSession = (sessionId: string, ttlSeconds: number | null) =>
-  request<any, { data: ControlSessionResume }>({
+export const resumeControlSession = async (sessionId: string, ttlSeconds: number | null) => {
+  if (!useFineTuningSessionStore().ownsSession(sessionId)) {
+    return { data: { valid: false, reason: 'missing', session: null } as ControlSessionResume };
+  }
+  const response = await request<any, { data: ControlSessionResume }>({
     url: `/control/session/${encodeURIComponent(sessionId)}/resume`,
     method: 'post',
     data: ttlSeconds === null ? {} : { ttl_seconds: ttlSeconds },
   });
+  if (response.data.session && response.data.session.id !== sessionId) {
+    throw new Error('会话编号不匹配');
+  }
+  return response;
+};
 
 export const closeControlSession = (sessionId: string) =>
   request<any, { data: ControlSession }>({

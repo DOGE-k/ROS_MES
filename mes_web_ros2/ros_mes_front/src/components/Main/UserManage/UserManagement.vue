@@ -1,5 +1,9 @@
 <template>
-  <div class="user-manage-container mes-page">
+  <el-alert v-if="roleError" type="error" :closable="false" title="暂时无法确认管理权限，请检查网络后重试。">
+    <el-button @click="fetchCurrentUserRole">重试</el-button>
+  </el-alert>
+  <div v-else-if="!isAdmin" v-loading="true" aria-label="正在确认管理权限" />
+  <div v-else class="user-manage-container mes-page">
     <div class="mes-page-header">
       <div>
         <h2 class="mes-page-title">用户管理</h2>
@@ -290,7 +294,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { User, Avatar, CircleCheck, Warning, UploadFilled } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -308,20 +312,29 @@ const adminCount = computed(() => tableData.value.filter(u => u.typeId === 1).le
 const normalCount = computed(() => tableData.value.filter(u => !u.isLock).length)
 const lockedCount = computed(() => tableData.value.filter(u => u.isLock).length)
 
+const roleError = ref(false)
+let disposed = false
+onBeforeUnmount(() => { disposed = true })
+
 const fetchCurrentUserRole = async () => {
+  const epoch = userStore.loginEpoch()
+  const current = () => !disposed && epoch === userStore.loginEpoch() && userStore.matchesStorage()
+  roleError.value = false
   try {
     const res = await request.get<unknown, ApiResponse<{ typeId: number }>>('/user/me')
-    if (res.code === 200 && res.data) {
-      currentUserTypeId.value = res.data.typeId || 0
-      if (currentUserTypeId.value !== 1) {
-        ElMessage.warning('无权访问用户管理页面')
-        router.replace('/HardWorkPage')
-      }
+    if (!current()) return
+    if (res.code !== 200 || !res.data) throw new Error('无效用户资料')
+    if (res.data.typeId !== 1) {
+      ElMessage.warning('无权访问用户管理页面')
+      void router.replace('/HardWorkPage')
+      return
     }
+    currentUserTypeId.value = 1
   } catch {
-    currentUserTypeId.value = 0
-    router.replace('/login')
+    if (current()) roleError.value = true
+    return
   }
+  await loadUsers()
 }
 
 const searchKeyword = ref('')
@@ -365,10 +378,7 @@ const loadUsers = async () => {
   }
 }
 
-onMounted(async () => {
-  await fetchCurrentUserRole()
-  loadUsers()
-})
+onMounted(fetchCurrentUserRole)
 
 const handleQuery = () => {
   loadUsers()

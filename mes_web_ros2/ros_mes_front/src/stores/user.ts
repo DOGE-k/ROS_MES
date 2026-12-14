@@ -1,9 +1,11 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
 import type { LoginResponse } from "@/api/types";
+import { useFineTuningSessionStore } from './fineTuningSession';
 import { useDebugSettingsStore } from './debugSettings';
 
 export const useUserStore = defineStore("user", () => {
+  const workflow = useFineTuningSessionStore();
   const debugSettings = useDebugSettingsStore();
   const account = ref(localStorage.getItem("account") || "");
   const nickname = ref(localStorage.getItem("nickname") || "");
@@ -14,6 +16,7 @@ export const useUserStore = defineStore("user", () => {
 
   // 入参为登录接口返回的 data，字段见《ROS_MES_前后端接口字段文档》5.1
   const setUserInfo = (data: LoginResponse) => {
+    workflow.resetIdentity(data.account);
     debugSettings.reset();
     account.value = data.account;
     nickname.value = data.name || data.account;
@@ -30,7 +33,8 @@ export const useUserStore = defineStore("user", () => {
     localStorage.setItem("updateTime", data.updateTime);
   };
 
-  const clearUser = () => {
+  const clearMemory = () => {
+    workflow.clearForLogout();
     debugSettings.reset();
     account.value = "";
     nickname.value = "";
@@ -38,7 +42,17 @@ export const useUserStore = defineStore("user", () => {
     token.value = "";
     avatar.value = "";
     updateTime.value = "";
+  };
 
+  // 其他标签切换身份时只清本页，不能删除另一标签刚写入的凭据。
+  const matchesStorage = () =>
+    token.value === (localStorage.getItem("token") || "") &&
+    account.value === (localStorage.getItem("account") || "");
+
+  const clearUser = () => {
+    const current = matchesStorage();
+    clearMemory();
+    if (!current) return;
     localStorage.removeItem("account");
     localStorage.removeItem("nickname");
     localStorage.removeItem("role");
@@ -63,6 +77,9 @@ export const useUserStore = defineStore("user", () => {
     avatar,
     updateTime,
     setUserInfo,
+    clearMemory,
+    matchesStorage,
+    loginEpoch: () => workflow.authEpoch,
     clearUser,
     isLogin,
     isAdmin,

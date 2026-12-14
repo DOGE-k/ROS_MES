@@ -35,6 +35,17 @@ function createRequestHarness(initialToken = null) {
   if (initialToken !== null) storage.set('token', initialToken);
   const redirects = [];
   const errors = [];
+  // 模拟 useUserStore：本标签页登录后内存令牌与 localStorage 同步，loginEpoch 固定。
+  const userStub = () => ({
+    get token() { return storage.get('token') ?? ''; },
+    matchesStorage: () => true,
+    loginEpoch: () => 1,
+    clearUser: () => {
+      storage.delete('token');
+      storage.delete('account');
+      storage.delete('updateTime');
+    },
+  });
   const module = { exports: {} };
   vm.runInNewContext(script, {
     module,
@@ -51,6 +62,7 @@ function createRequestHarness(initialToken = null) {
       if (name === 'qs') return { default: qs };
       if (name === '@/router') return { default: { replace: path => redirects.push(path) } };
       if (name === 'element-plus') return { ElMessage: { error: msg => errors.push(msg) } };
+      if (name === '@/stores/user') return { useUserStore: userStub };
       throw new Error(`Unexpected dependency: ${name}`);
     },
   });
