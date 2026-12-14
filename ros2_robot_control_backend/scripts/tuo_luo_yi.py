@@ -4,6 +4,9 @@
 IMU 角度 + 末端坐标发布节点（正运动学，不漂移）
 订阅：/hardware/gyroscope_feedback (GyroFeedback)
 发布：/hardware/imu_angles (tuo_luo_yi)
+
+V2 归档：写 `Sensor_logs`（`Is_read=1` 上行、微秒时间戳、`Sensor_id` 取 `Sensors`
+自增主键），本节点不建表；库缺表时只告警、不阻断姿态发布。
 """
 
 import rclpy
@@ -25,6 +28,11 @@ _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from db_path import resolve_db_path  # noqa: E402  （须在 sys.path 注入之后导入）
 
 
+# V2 设备号（设计 §5.1 / §6.3）
+GYRO_DEVICE_BASE = 36       # 内部号：IMU = 36 + (臂序-1) → 36~40
+ARM_DEVICE_BASE = 21        # 总线 AXIS 与 Sensors.Arm_id：21~25
+
+
 def load_env_config():
     """从 .env 文件加载配置"""
     package_share_dir = get_package_share_directory('robot_control_backend')
@@ -37,6 +45,114 @@ def load_env_config():
                     key, value = line.split('=', 1)
                     os.environ[key] = value
         print("✅ 已从 rob_arm.env 加载配置")
+
+
+# ====================== V2 归档：只 INSERT 不建表 ======================
+class SensorLogWriter:
+    """V2 归档写入：只 INSERT 不建表（与三轴节点同口径）。
+
+    `Sensor_logs.Sensor_id` 引用 `Sensors` 的自增主键（代理键，本身没有业务含义）：
+    陀螺仪在 `Sensors` 上登记为 `Device_id=36~40` + `Arm_id=21~25`，按 `Device_id`
+    反查该行再取主键写入。消息里的 `module_id` 是业务网格号（CAN SEG 0~14），只原样
+    写进 Data JSON 留痕，不参与匹配。
+    """
+
+    def __init__(self, db_path, logger):
+        self._logger = logger
+        self._conn = None
+        self._sensor_ids = {}
+        self._warned = set()
+        if not os.path.isabs(db_path):
+            logger.warning(
+                f"⚠️ DB_PATH={db_path} 为相对路径，库会落到进程工作目录；"
+                "上游应传 db_path.resolve_db_path() 解析后的绝对路径")
+        if not os.path.exists(db_path):
+            logger.warning(f"⚠️ 数据库 {db_path} 不存在，IMU 归档已禁用（不影响姿态发布）")
+            return
+        try:
+            self._conn = sqlite3.connect(db_path, check_same_thread=False)
+        except Exception as exc:
+            logger.warning(f"⚠️ 数据库连接失败（{exc}），IMU 归档已禁用")
+            return
+        if not (self._table_exists('Sensor_logs') and self._table_exists('Sensors')):
+            logger.warning(
+                "⚠️ 库中缺少 V2 表 Sensor_logs / Sensors，IMU 归档已禁用"
+                "（请用 sqlite_create_ros2.py 建 V2 库）")
+            self._conn.close()
+            self._conn = None
+
+    def _table_exists(self, name):
+        cur = self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,))
+        return cur.fetchone() is not None
+
+    def _warn_once(self, key, message):
+        if key in self._warned:
+            return
+        self._warned.add(key)
+        self._logger.warning(message)
+
+    def _sensor_id(self, device_id, arm_index):
+        """返回该臂陀螺仪在 `Sensors` 上的自增主键 `Sensor_id`。
+
+        身份 = `Device_id`(36~40) + `Arm_id`(21~25)。若收到总线臂级 21~25，按设计
+        「内部 36~40 只用于上行转发/归档映射」折算一次再查。查不到或命中多行返回 None。
+        """
+        internal_device_id = (GYRO_DEVICE_BASE + device_id - ARM_DEVICE_BASE
+                              if ARM_DEVICE_BASE <= device_id < GYRO_DEVICE_BASE
+                              else device_id)
+        key = (int(internal_device_id), int(arm_index))
+        if key in self._sensor_ids:
+            return self._sensor_ids[key]
+        rows = self._conn.execute(
+            "SELECT Sensor_id FROM Sensors"
+            " WHERE Device_id=? AND Arm_id=? AND Del_flag=0",
+            (internal_device_id, ARM_DEVICE_BASE + int(arm_index) - 1)).fetchall()
+        if len(rows) != 1:
+            return None
+        sensor_id = int(rows[0][0])
+        self._sensor_ids[key] = sensor_id
+        return sensor_id
+
+    def insert(self, module_id, device_id, arm_index, swing, rotation, x, y, z):
+        """写一条 IMU 解算结果（`Is_read=1` 上行）。"""
+        if self._conn is None:
+            return
+        try:
+            sensor_id = self._sensor_id(device_id, arm_index)
+            if sensor_id is None:
+                self._warn_once(
+                    ('sensor', int(device_id), int(arm_index)),
+                    f"⚠️ Sensors 未登记或命中多行 device={device_id} arm_index={arm_index}，"
+                    f"本次 IMU 解算（module={module_id}）不入库")
+                return
+            data_json = json.dumps({
+                "module_id": int(module_id),
+                "device_id": int(device_id),
+                "swing_angle": round(swing, 2),
+                "rotation_angle": round(rotation, 2),
+                "x": round(x, 2),
+                "y": round(y, 2),
+                "z": round(z, 2),
+            }, ensure_ascii=False)
+            self._conn.execute(
+                "INSERT INTO Sensor_logs"
+                " (Create_time, Creator_id, Work_id, Sensor_id, Is_read, Data, Del_flag, Notes)"
+                " VALUES (?, 1, 1, ?, 1, ?, 0, ?)",
+                (datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f"), sensor_id,
+                 data_json, "IMU解算的摆动角/旋转角及末端坐标"))
+            self._conn.commit()
+        except Exception as exc:
+            self._warn_once('insert', f"⚠️ Sensor_logs 写入失败：{exc}")
+
+    def close(self):
+        if self._conn is None:
+            return
+        try:
+            self._conn.close()
+        except Exception:
+            pass
+        self._conn = None
 
 
 class ImuAnglePublisher(Node):
@@ -68,92 +184,27 @@ class ImuAnglePublisher(Node):
         self.angle_pub = self.create_publisher(TuoLuoYi, self.TOPIC_IMU_ANGLES, 10)
 
         db_path = resolve_db_path(self.get_logger())
-        self.conn = sqlite3.connect(db_path, check_same_thread=False)
-        self._create_table()
-        self.get_logger().info(f"✅ IMU节点数据库已连接：{db_path}")
+        self._archive = SensorLogWriter(db_path, self.get_logger())
+        self.get_logger().info(f"🗄️ 数据库: {db_path}")
 
         self.get_logger().info("IMU 角度+坐标节点启动 (正运动学)")
 
-    def _create_table(self):
-        self.conn.execute("PRAGMA foreign_keys = OFF;")
-        self.conn.execute("""
-                          CREATE TABLE IF NOT EXISTS sensor_log
-                          (
-                              Createtime
-                              DATETIME
-                              NOT
-                              NULL,
-                              creater_id
-                              INTEGER
-                              NOT
-                              NULL,
-                              Work_ID
-                              INTEGER
-                              NOT
-                              NULL,
-                              sensor_ID
-                              INTEGER
-                              NOT
-                              NULL,
-                              isread
-                              INTEGER
-                              NOT
-                              NULL,
-                              data
-                              TEXT
-                              NOT
-                              NULL,
-                              del_flag
-                              BOOL
-                              DEFAULT
-                              false,
-                              Notes
-                              TEXT,
-                              PRIMARY
-                              KEY
-                          (
-                              Createtime,
-                              sensor_ID
-                          )
-                              )
-                          """)
-        self.conn.execute("""
-                          CREATE INDEX IF NOT EXISTS idx_sensor_logs ON sensor_log (sensor_ID, Createtime);
-                          """)
-        self.conn.commit()
-
-    def _save_record(self, module_id, device_id, arm_id, swing, rotation, x, y, z):
-        data_dict = {
-            "swing_angle": round(swing, 2),
-            "rotation_angle": round(rotation, 2),
-            "x": round(x, 2),
-            "y": round(y, 2),
-            "z": round(z, 2)
-        }
-        data_json = json.dumps(data_dict, ensure_ascii=False)
-
-        now_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
-
-        try:
-            self.conn.execute("""
-                              INSERT INTO sensor_log
-                              (Createtime, creater_id, Work_ID, sensor_ID, isread, data, del_flag, Notes)
-                              VALUES (?, 1, 1, ?, 1, ?, 0, ?)
-                              """, (now_time, device_id, data_json, "IMU解算的摆动角/旋转角及末端坐标"))
-            self.conn.commit()
-        except Exception as e:
-            self.get_logger().error(f"数据库写入失败: {e}")
-
     def shutdown_hook(self):
-        self.conn.close()
+        self._archive.close()
         self.get_logger().info("✅ IMU节点数据库连接已关闭")
 
-    def _get_arm_id(self, axis_id):
-        # 🚨 修正：按最新 CAN v2 规范，1~20 为轴（每臂4轴），21~25为臂级
-        if 21 <= axis_id <= 25:
-            return axis_id - 20
-        elif 1 <= axis_id <= 20:
-            return (axis_id - 1) // 4 + 1
+    def _get_arm_id(self, device_id):
+        """按 V2 设备号段返回臂序（1~5）；未识别返回 None。
+
+        36~40 = IMU 内部号（hardware_node 由总线 21~25 换算而来，见设计 §5.4）；
+        21~25 = 总线臂级地址（兼容旧报文）；1~15 = 轴（每臂 3 轴）。
+        """
+        if GYRO_DEVICE_BASE <= device_id <= GYRO_DEVICE_BASE + 4:
+            return device_id - GYRO_DEVICE_BASE + 1
+        if ARM_DEVICE_BASE <= device_id <= ARM_DEVICE_BASE + 4:
+            return device_id - ARM_DEVICE_BASE + 1
+        if 1 <= device_id <= 15:
+            return (device_id - 1) // 3 + 1
         return None
 
     def _ensure_state(self, module_id, arm_id):
@@ -288,7 +339,7 @@ class ImuAnglePublisher(Node):
         self.get_logger().info(
             f"✅ IMU解算: swing={swing:.2f}°, rotation={rotation:.2f}°, x={x:.2f}, y={y:.2f}, z={z:.2f}")
 
-        self._save_record(module_id, device_id, arm_id, swing, rotation, x, y, z)
+        self._archive.insert(module_id, device_id, arm_id, swing, rotation, x, y, z)
 
 
 def main(args=None):

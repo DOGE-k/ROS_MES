@@ -1201,6 +1201,8 @@ class CANBusBridge(Node):
                 Notes TEXT
             );
 
+            CREATE INDEX IF NOT EXISTS idx_sensor_logs_sensor_time ON Sensor_logs(Sensor_id, Create_time);
+
             -- 事件日志表：到位/停止/故障/回零/限位/命令应答/失压/系统事件
             CREATE TABLE IF NOT EXISTS Can_event_log (
                 Create_time DATETIME NOT NULL,
@@ -1220,19 +1222,61 @@ class CANBusBridge(Node):
             CREATE INDEX IF NOT EXISTS idx_event_device ON Can_event_log(Device_id, Event_type);
         """)
         self.db_conn.commit()
+        # Sensor_logs.Sensor_id 是外键，必须存 Sensors 自增主键（代理键），不能存 device_id；
+        # 库里没有 Sensors（未跑建库脚本）时无从反查，直接禁用 Sensor_logs 归档并告警一次。
+        self._sensor_pk_cache = {}
+        self._sensors_ready = self.db_conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='Sensors'").fetchone() is not None
+        if not self._sensors_ready:
+            self.get_logger().warning(
+                "⚠️ 库中缺少 Sensors 表，Sensor_logs 归档已禁用"
+                "（请先跑 sqlite_create_ros2.py 建 V2 库）")
         self.db_timer = self.create_timer(1.0, self._sync_db)
         self.db_thread = threading.Thread(target=self._db_writer_loop, name='hardware-db-writer', daemon=True)
         self.db_thread.start()
         self.get_logger().info(f"🗄️ CAN 数据归档库已连接（Sensor_logs + Can_event_log）：{db_path}")
 
+    def _sensor_pk(self, module_id, device_id):
+        """返回 `Sensors` 的自增主键 `Sensor_id`（代理键），供 `Sensor_logs.Sensor_id` 外键使用。
+
+        `device_id` 是协议里的 V2 实体号（轴 1~15 / 臂 21~25 / 压力 31~35 / IMU 36~40），
+        与 `Sensors.Sensor_id` 不是同一域，直接写进外键列会让归档行指向不存在的传感器。
+        这里按 `Device_id` 反查：多模块共用同一 device_id 时用 `Module_id`(=CAN SEG) 收窄，
+        仍未登记或命中多行则返回 None（该条归档丢弃，只告警一次）。
+        """
+        if not self._sensors_ready:
+            return None
+        key = (int(module_id), int(device_id))
+        if key in self._sensor_pk_cache:
+            return self._sensor_pk_cache[key]
+        rows = self.db_conn.execute(
+            "SELECT Sensor_id FROM Sensors WHERE Device_id=? AND Del_flag=0",
+            (int(device_id),)).fetchall()
+        if len(rows) > 1:
+            rows = self.db_conn.execute(
+                "SELECT Sensor_id FROM Sensors WHERE Device_id=? AND Module_id=? AND Del_flag=0",
+                (int(device_id), int(module_id))).fetchall()
+        if len(rows) != 1:
+            self._sensor_pk_cache[key] = None
+            self.get_logger().warning(
+                f"⚠️ Sensors 未登记或命中 {len(rows)} 行（module={module_id}, device={device_id}），"
+                "该条 Sensor_logs 归档跳过", throttle_duration_sec=60.0)
+            return None
+        sensor_pk = int(rows[0][0])
+        self._sensor_pk_cache[key] = sensor_pk
+        return sensor_pk
+
     def _insert_sensor_log(self, module_id, device_id, payload, note):
         """写入 Sensor_logs：Is_read=1（上行），具体数据以 JSON 存入 Data 字段"""
+        sensor_pk = self._sensor_pk(module_id, device_id)
+        if sensor_pk is None:
+            return
         createtime = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
         data_json = json.dumps(payload, ensure_ascii=False)
         self.db_conn.execute(
             "INSERT INTO Sensor_logs (Create_time, Creator_id, Work_id, Sensor_id, Is_read, Data, Del_flag, Notes)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (createtime, 1, 1, device_id, 1, data_json, 0, note))
+            (createtime, 1, 1, sensor_pk, 1, data_json, 0, note))
         self.db_dirty = True
 
     def _archive_sensor(self, module_id, device_id, value, note):

@@ -7,12 +7,14 @@
 
 功能：接收触发信号后，立即发送压力传感器开关序列（关→0.5s→开）
       并触发5秒数据采集窗口
+
+V2 归档：写 `Sensor_logs`（`Is_read=2` 下行、微秒时间戳、`Sensor_id` 取 `Sensors`
+自增主键），本节点不建表；库缺表时只告警、不阻断指令下发。
 """
 
 import rclpy
 from rclpy.node import Node
 import os
-import time
 import datetime
 import sqlite3
 import json
@@ -41,84 +43,112 @@ def load_env_config():
         print("✅ 已从 rob_arm.env 加载配置")
 
 
-# ====================== 数据库：强制建表，绝对成功 ======================
-def setup_database(logger):
-    db_path = resolve_db_path(logger)
-    if hasattr(logger, "info"):
-        logger.info(f"🗄️ 数据库: {db_path}")
-
-    conn = sqlite3.connect(db_path, check_same_thread=False)
-    cursor = conn.cursor()
-
-    # 🚨 核心：强制关闭外键约束，防止旧 Sensors 表没有 21~25 数据导致插入失败
-    cursor.execute("PRAGMA foreign_keys = OFF;")
-
-    # 严格按照真实的 ros_database.db 结构建表
-    cursor.execute("""
-                   CREATE TABLE IF NOT EXISTS sensor_log
-                   (
-                       Createtime
-                       DATETIME
-                       NOT
-                       NULL,
-                       creater_id
-                       INTEGER
-                       NOT
-                       NULL,
-                       Work_ID
-                       INTEGER
-                       NOT
-                       NULL,
-                       sensor_ID
-                       INTEGER
-                       NOT
-                       NULL,
-                       isread
-                       INTEGER
-                       NOT
-                       NULL,
-                       data
-                       TEXT
-                       NOT
-                       NULL,
-                       del_flag
-                       BOOL
-                       DEFAULT
-                       false,
-                       Notes
-                       TEXT,
-                       PRIMARY
-                       KEY
-                   (
-                       Createtime,
-                       sensor_ID
-                   )
-                       );
-                   """)
-    cursor.execute("""
-                   CREATE INDEX IF NOT EXISTS idx_sensor_logs ON sensor_log (sensor_ID, Createtime);
-                   """)
-    conn.commit()
-    logger.info("✅ 数据库表 sensor_log 已创建/已存在")
-    return conn
+# V2 设备号（设计 §5.1 / §6.3）
+PRESSURE_DEVICE_BASE = 31   # 内部号：压力 = 31 + (臂序-1) → 31~35
+ARM_DEVICE_BASE = 21        # 总线 AXIS 与 Sensors.Arm_id：21~25
 
 
-# ====================== 写入数据库 ======================
-def log_sensor_state(conn, sensor_id, state, action_desc, logger):
-    try:
-        cursor = conn.cursor()
-        data_json = json.dumps({"state": state}, ensure_ascii=False)
-        
-        now_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
-        
-        cursor.execute("""
-            INSERT INTO sensor_log (Createtime, creater_id, Work_ID, sensor_ID, isread, data, del_flag, Notes)
-            VALUES (?, 1, 1, ?, 2, ?, 0, ?)
-        """, (now_time, sensor_id, data_json, action_desc))
-        conn.commit()
-        logger.info(f"✅ 数据库写入成功：sensor_ID={sensor_id}, state={state}")
-    except Exception as e:
-        logger.error(f"❌ 数据库写入失败：{e}")
+# ====================== V2 归档：只 INSERT 不建表 ======================
+class SensorLogWriter:
+    """V2 归档写入：只 INSERT 不建表（与三轴节点同口径）。
+
+    `Sensor_logs.Sensor_id` 引用 `Sensors` 的自增主键（代理键，本身没有业务含义）：
+    压力传感器在 `Sensors` 上登记为 `Device_id=31~35` + `Arm_id=21~25`，而本节点下发的
+    `IntCmd.device_id` 是总线 AXIS 21~25。按设计「内部 31~35 只用于上行转发/归档映射」，
+    这里仅在做 Sensors 反查时把总线 21~25 折算成内部 31~35，不下发、不改报文。
+    归档失败只告警，不影响压力指令下发。
+    """
+
+    def __init__(self, db_path, logger):
+        self._logger = logger
+        self._conn = None
+        self._sensor_ids = {}
+        self._warned = set()
+        if not os.path.isabs(db_path):
+            logger.warning(
+                f"⚠️ DB_PATH={db_path} 为相对路径，库会落到进程工作目录；"
+                "上游应传 db_path.resolve_db_path() 解析后的绝对路径")
+        if not os.path.exists(db_path):
+            logger.warning(f"⚠️ 数据库 {db_path} 不存在，压力段归档已禁用（不影响指令下发）")
+            return
+        try:
+            self._conn = sqlite3.connect(db_path, check_same_thread=False)
+        except Exception as exc:
+            logger.warning(f"⚠️ 数据库连接失败（{exc}），压力段归档已禁用")
+            return
+        if not (self._table_exists('Sensor_logs') and self._table_exists('Sensors')):
+            logger.warning(
+                "⚠️ 库中缺少 V2 表 Sensor_logs / Sensors，压力段归档已禁用"
+                "（请用 sqlite_create_ros2.py 建 V2 库）")
+            self._conn.close()
+            self._conn = None
+
+    def _table_exists(self, name):
+        cur = self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,))
+        return cur.fetchone() is not None
+
+    def _warn_once(self, key, message):
+        if key in self._warned:
+            return
+        self._warned.add(key)
+        self._logger.warning(message)
+
+    def _sensor_id(self, arm_index):
+        """返回该臂压力传感器在 `Sensors` 上的自增主键 `Sensor_id`。
+
+        身份 = `Device_id`(31~35) + `Arm_id`(21~25)。查不到（未登记）或命中多行
+        （多模块共用臂号，报文无法区分）时返回 None。
+        """
+        key = int(arm_index)
+        if key in self._sensor_ids:
+            return self._sensor_ids[key]
+        device_id = PRESSURE_DEVICE_BASE + key - 1
+        arm_id = ARM_DEVICE_BASE + key - 1
+        rows = self._conn.execute(
+            "SELECT Sensor_id FROM Sensors"
+            " WHERE Device_id=? AND Arm_id=? AND Del_flag=0",
+            (device_id, arm_id)).fetchall()
+        if len(rows) != 1:
+            return None
+        sensor_id = int(rows[0][0])
+        self._sensor_ids[key] = sensor_id
+        return sensor_id
+
+    def insert(self, module_id, arm_index, position, note):
+        """写一条压力传感器开关状态（`Is_read=2` 下行）。"""
+        if self._conn is None:
+            return
+        try:
+            sensor_id = self._sensor_id(arm_index)
+            if sensor_id is None:
+                self._warn_once(
+                    ('sensor', int(arm_index)),
+                    f"⚠️ Sensors 未登记或命中多行 arm_index={arm_index}"
+                    f"（device={PRESSURE_DEVICE_BASE + arm_index - 1}），"
+                    f"本次压力状态（module={module_id}）不入库")
+                return
+            self._conn.execute(
+                "INSERT INTO Sensor_logs"
+                " (Create_time, Creator_id, Work_id, Sensor_id, Is_read, Data, Del_flag, Notes)"
+                " VALUES (?, 1, 1, ?, 2, ?, 0, ?)",
+                (datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f"), sensor_id,
+                 json.dumps({"module_id": int(module_id),
+                             "device_id": ARM_DEVICE_BASE + int(arm_index) - 1,
+                             "position": int(position)}),
+                 note))
+            self._conn.commit()
+        except Exception as exc:
+            self._warn_once('insert', f"⚠️ Sensor_logs 写入失败：{exc}")
+
+    def close(self):
+        if self._conn is None:
+            return
+        try:
+            self._conn.close()
+        except Exception:
+            pass
+        self._conn = None
 
 
 class PressureSensorControlNode(Node):
@@ -128,7 +158,9 @@ class PressureSensorControlNode(Node):
 
         # 配置参数（v2规范：臂级报文 AXIS 为 21~25）
         self.ARM_ID = int(os.environ.get('ARM_ID', '1'))
-        self.AXIS_SENSOR = 20 + self.ARM_ID
+        if not 1 <= self.ARM_ID <= 5:
+            raise ValueError(f"ARM_ID 必须为 1~5（对应 Arm_id 21~25），当前 {self.ARM_ID}")
+        self.AXIS_SENSOR = ARM_DEVICE_BASE + self.ARM_ID - 1
         self.SAMPLE_WINDOW = float(os.environ.get('PRESSURE_SAMPLE_WINDOW', '5.0'))
 
         TOPIC_ARM_CMD_VEL = os.environ.get('ROS_TOPIC_ARM_CMD_VEL', '/arm/cmd_vel')
@@ -144,7 +176,9 @@ class PressureSensorControlNode(Node):
         self.pub_sample_trigger = self.create_publisher(IntCmd, TOPIC_SAMPLE_TRIGGER, 10)
         self.create_subscription(IntCmd, TOPIC_SENSOR_CMD, self.trigger_callback, 10)
 
-        self.db_conn = setup_database(self.get_logger())
+        db_path = resolve_db_path(self.get_logger())
+        self._archive = SensorLogWriter(db_path, self.get_logger())
+        self.get_logger().info(f"🗄️ 数据库: {db_path}")
 
         self.timer_0_5s = None
         self.target_seg_id = None
@@ -166,7 +200,7 @@ class PressureSensorControlNode(Node):
         cmd1.device_id = self.AXIS_SENSOR
         cmd1.position = [0]
         self.pub_sensor_cmd.publish(cmd1)
-        log_sensor_state(self.db_conn, self.AXIS_SENSOR, 0, "关闭压力传感器", self.get_logger())
+        self._archive.insert(seg_id, self.ARM_ID, 0, "关闭压力传感器")
         self.get_logger().info(f"压力传感器指令1: seg={seg_id}, axis={self.AXIS_SENSOR}, pos=0")
 
         if self.timer_0_5s is not None:
@@ -188,7 +222,7 @@ class PressureSensorControlNode(Node):
         cmd2.device_id = self.AXIS_SENSOR
         cmd2.position = [1]
         self.pub_sensor_cmd.publish(cmd2)
-        log_sensor_state(self.db_conn, self.AXIS_SENSOR, 1, "打开压力传感器", self.get_logger())
+        self._archive.insert(seg_id, self.ARM_ID, 1, "打开压力传感器")
         self.get_logger().info(f"压力传感器指令2: seg={seg_id}, axis={self.AXIS_SENSOR}, pos=1")
 
         self.get_logger().info("✅ 压力传感器指令序列发送完成")
@@ -203,7 +237,7 @@ class PressureSensorControlNode(Node):
         self.get_logger().info(f"📡 已发送采集触发信号，开始采集 {self.SAMPLE_WINDOW} 秒数据")
 
     def shutdown_hook(self):
-        self.db_conn.close()
+        self._archive.close()
         self.get_logger().info("✅ 数据库连接已关闭")
 
 
