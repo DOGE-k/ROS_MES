@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
+import type { ControlSessionBinding } from '@/api/session';
 
 // 会话保持是前端偏好：不写入后端连接配置，避免开关一开就把现有会话作废。
 export const SESSION_TTL_OPTIONS = [
@@ -8,6 +9,86 @@ export const SESSION_TTL_OPTIONS = [
   { minutes: 60, label: '60 分钟' },
   { minutes: 0, label: '不限时' },
 ] as const;
+
+export type TabWorkflowStep = 1 | 2 | 3;
+export type TabDrawingDispatchStatus = 'idle' | 'dispatching' | 'dispatched' | 'failed';
+
+export interface TabDrawingView {
+  name: string;
+  label: string;
+  url: string;
+}
+
+export interface TabFineTuningRouteQuery {
+  [key: string]: string | number | undefined;
+  module_id?: number | string;
+  device_id?: number | string;
+  unit_id?: number | string;
+  x?: number | string;
+  y?: number | string;
+  session: string;
+  from_workbench?: string;
+  drawing_source?: string;
+  drawing_id?: number | string;
+  drawing_simulated?: string;
+  views_ready?: string;
+}
+
+export interface TabStep2State {
+  selectedDrawingKey: string;
+  drawingId: number | null;
+  drawingSource: 'database' | 'builtin_mock';
+  drawingSimulated: boolean;
+  dispatchStatus: TabDrawingDispatchStatus;
+  dispatchError: string;
+  dispatchGeneration: string | null;
+  pointCloudViews: TabDrawingView[];
+  step2Baselines: Record<string, unknown>;
+}
+
+export interface TabWorkflowState {
+  sessionId: string;
+  connectionRevision: number | null;
+  bindings: ControlSessionBinding[];
+  step: TabWorkflowStep;
+  selectedCell: { x: number; y: number } | null;
+  fineTuningQuery: TabFineTuningRouteQuery | null;
+  step2: TabStep2State;
+  fineTuningSnapshot: Record<string, unknown> | null;
+}
+
+export interface TabWorkflowUpsertPatch {
+  sessionId: string;
+  connectionRevision?: number | null;
+  bindings?: ControlSessionBinding[];
+  step?: TabWorkflowStep;
+  selectedCell?: { x: number; y: number } | null;
+  fineTuningQuery?: TabFineTuningRouteQuery | null;
+  step2?: Partial<TabStep2State>;
+  fineTuningSnapshot?: Record<string, unknown> | null;
+}
+
+export interface TabStep2DispatchFinish {
+  ok: boolean;
+  simulated?: boolean;
+  views?: TabDrawingView[];
+  error?: string;
+  baselines?: Record<string, unknown>;
+}
+
+const cloneJson = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+
+const createEmptyStep2State = (): TabStep2State => ({
+  selectedDrawingKey: '',
+  drawingId: null,
+  drawingSource: 'database',
+  drawingSimulated: false,
+  dispatchStatus: 'idle',
+  dispatchError: '',
+  dispatchGeneration: null,
+  pointCloudViews: [],
+  step2Baselines: {},
+});
 
 const SETTINGS_KEY = 'mes.finetuning.session.settings';
 const SNAPSHOT_PREFIX = 'mes.finetuning.session.snapshot.';
@@ -104,6 +185,146 @@ export const useFineTuningSessionStore = defineStore('fineTuningSession', () => 
     }
   };
 
+  // 同标签页内存活跃联调进度（独立于「会话保持」开关，不落盘，F5 刷新自然清空）。
+  const tabWorkflow = ref<TabWorkflowState | null>(null);
+
+  const upsertTabWorkflow = (patch: TabWorkflowUpsertPatch) => {
+    if (!patch.sessionId) return;
+    const prev = tabWorkflow.value && tabWorkflow.value.sessionId === patch.sessionId
+      ? tabWorkflow.value
+      : null;
+    const baseStep2 = prev ? prev.step2 : createEmptyStep2State();
+    const nextStep2: TabStep2State = patch.step2
+      ? {
+          selectedDrawingKey: patch.step2.selectedDrawingKey ?? baseStep2.selectedDrawingKey,
+          drawingId: patch.step2.drawingId !== undefined ? patch.step2.drawingId : baseStep2.drawingId,
+          drawingSource: patch.step2.drawingSource ?? baseStep2.drawingSource,
+          drawingSimulated: patch.step2.drawingSimulated !== undefined
+            ? patch.step2.drawingSimulated
+            : baseStep2.drawingSimulated,
+          dispatchStatus: patch.step2.dispatchStatus ?? baseStep2.dispatchStatus,
+          dispatchError: patch.step2.dispatchError !== undefined ? patch.step2.dispatchError : baseStep2.dispatchError,
+          dispatchGeneration: patch.step2.dispatchGeneration !== undefined
+            ? patch.step2.dispatchGeneration
+            : baseStep2.dispatchGeneration,
+          pointCloudViews: patch.step2.pointCloudViews !== undefined
+            ? cloneJson(patch.step2.pointCloudViews)
+            : baseStep2.pointCloudViews,
+          step2Baselines: patch.step2.step2Baselines !== undefined
+            ? cloneJson(patch.step2.step2Baselines)
+            : baseStep2.step2Baselines,
+        }
+      : baseStep2;
+
+    tabWorkflow.value = {
+      sessionId: patch.sessionId,
+      connectionRevision: patch.connectionRevision !== undefined
+        ? patch.connectionRevision
+        : (prev?.connectionRevision ?? null),
+      bindings: patch.bindings !== undefined
+        ? cloneJson(patch.bindings)
+        : (prev?.bindings ?? []),
+      step: patch.step ?? prev?.step ?? 1,
+      selectedCell: patch.selectedCell !== undefined
+        ? (patch.selectedCell ? { ...patch.selectedCell } : null)
+        : (prev?.selectedCell ?? null),
+      fineTuningQuery: patch.fineTuningQuery !== undefined
+        ? (patch.fineTuningQuery ? { ...patch.fineTuningQuery } : null)
+        : (prev?.fineTuningQuery ?? null),
+      step2: nextStep2,
+      fineTuningSnapshot: patch.fineTuningSnapshot !== undefined
+        ? (patch.fineTuningSnapshot ? cloneJson(patch.fineTuningSnapshot) : null)
+        : (prev?.fineTuningSnapshot ?? null),
+    };
+  };
+
+  const updateTabStep = (
+    sessionId: string,
+    step: TabWorkflowStep,
+    fineTuningQuery?: TabFineTuningRouteQuery | null,
+  ) => {
+    if (!sessionId || !tabWorkflow.value || tabWorkflow.value.sessionId !== sessionId) return;
+    tabWorkflow.value = {
+      ...tabWorkflow.value,
+      step,
+      ...(fineTuningQuery !== undefined
+        ? { fineTuningQuery: fineTuningQuery ? { ...fineTuningQuery } : null }
+        : {}),
+    };
+  };
+
+  const updateTabStep2 = (sessionId: string, patch: Partial<TabStep2State>) => {
+    if (!sessionId || !tabWorkflow.value || tabWorkflow.value.sessionId !== sessionId) return;
+    upsertTabWorkflow({ sessionId, step2: patch });
+  };
+
+  const finishTabStep2Dispatch = (
+    sessionId: string,
+    generation: string,
+    result: TabStep2DispatchFinish,
+  ) => {
+    const current = tabWorkflow.value;
+    if (!current || current.sessionId !== sessionId) return false;
+    if (current.step2.dispatchGeneration !== generation) return false;
+
+    const nextBaselines: Record<string, unknown> = result.baselines
+      ? cloneJson(result.baselines)
+      : cloneJson(current.step2.step2Baselines);
+
+    if (!result.baselines) {
+      for (const value of Object.values(nextBaselines)) {
+        if (!value || typeof value !== 'object') continue;
+        const item = value as Record<string, unknown>;
+        if (result.ok) {
+          item.confirmed = true;
+          if (item.status !== 'locked' && item.status !== 'failed') {
+            item.stableSince = null;
+            item.samples = [null, null, null];
+            item.windowMin = null;
+            item.windowMax = null;
+          }
+        } else {
+          item.status = 'failed';
+          item.values = null;
+          item.stableSince = null;
+        }
+      }
+    }
+
+    tabWorkflow.value = {
+      ...current,
+      step2: {
+        ...current.step2,
+        dispatchStatus: result.ok ? 'dispatched' : 'failed',
+        dispatchError: result.ok ? '' : (result.error || '目标图纸下发失败'),
+        drawingSimulated: result.ok ? Boolean(result.simulated) : false,
+        pointCloudViews: result.ok ? cloneJson(result.views ?? []) : current.step2.pointCloudViews,
+        step2Baselines: nextBaselines,
+      },
+    };
+    return true;
+  };
+
+  const saveTabFineTuningSnapshot = (sessionId: string, data: Record<string, unknown>) => {
+    if (!sessionId || !tabWorkflow.value || tabWorkflow.value.sessionId !== sessionId) return;
+    tabWorkflow.value = {
+      ...tabWorkflow.value,
+      fineTuningSnapshot: cloneJson(data),
+    };
+  };
+
+  const loadTabFineTuningSnapshot = <T>(sessionId: string): T | null => {
+    if (!sessionId || !tabWorkflow.value || tabWorkflow.value.sessionId !== sessionId) return null;
+    if (!tabWorkflow.value.fineTuningSnapshot) return null;
+    return cloneJson(tabWorkflow.value.fineTuningSnapshot) as T;
+  };
+
+  const clearTabWorkflow = (sessionId?: string) => {
+    if (!sessionId || tabWorkflow.value?.sessionId === sessionId) {
+      tabWorkflow.value = null;
+    }
+  };
+
   return {
     enabled,
     ttlMinutes,
@@ -113,5 +334,13 @@ export const useFineTuningSessionStore = defineStore('fineTuningSession', () => 
     saveSnapshot,
     loadSnapshot,
     clearSnapshot,
+    tabWorkflow,
+    upsertTabWorkflow,
+    updateTabStep,
+    updateTabStep2,
+    finishTabStep2Dispatch,
+    saveTabFineTuningSnapshot,
+    loadTabFineTuningSnapshot,
+    clearTabWorkflow,
   };
 });

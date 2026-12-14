@@ -13,6 +13,101 @@
 
 ---
 
+## 2026-12-14（ROS2 前端全站样式、三步工作台与 CAN 监控移植及 V2 适配加固，软件已完成）
+
+- **来源与保留范围**：基于 PR #57（提交 `2c0422fd`）保留 ROS1 全站 UI 精修（`style.css`、`DashboardPage.vue` 3×2 卡片与 ECharts、`HardWorkPage.vue` 设备树徽章、`TaskManage.vue`、`WorkflowManage.vue`、`UserManagement.vue`、`Profile.vue`）、顶栏 CAN 状态胶囊与断线弹窗（`MainPage.vue`、`canStatus.ts`、`stores/canStatus.ts`）、超位 `ElMessageBox.alert` 与 7 位故障/6 种停止字典、跨模块三步联调工作台（`ModuleManagement.vue`、`FineTuningPage.vue`）、微调实时进度条、路由准入收紧（`router/index.ts`）以及 `utils/request.ts` 超时/断联区分与 3s 同类去重。未修改后端、数据库模型与建库脚本，未新增数据库表/字段或后端持久化 JSON 字段。
+- **ROS2 V2 兼容性与安全回归修复**：
+  1. 移除 ROS2 后端不存在的 `GET /module/seg_map` 调用（`rosApi.ts`、`request.ts`、`ModuleManagement.vue`），改为按登记模块的 V2 `Module_id`（`parseSeg()`，0~14）直接解析 CAN SEG；冲突或未登记坐标不猜目标。
+  2. 恢复并加固 PR #52 的 SEG 0 与 V2 编号语义：`ModuleManagement.vue` 消除 `x*16+y` 作为 `module_id` 下发以及 `Device_ID === 0` / `targetModuleId === 0` 假值判断，修复矩阵已绑计数与跳回模块 0 路由；`ModuleManagement.vue` 与 `FineTuningPage.vue` 统一经 `controlUnits()` 归一化 `/unit/by_device` 返回的 V2 列名（`Unit_id`/`Arm_id`/`Module_id`/`Unit_descript`）且始终传 `Module_id`（SEG）而非行主键 `Module_row_id`。
+  3. 恢复 `FineTuningPage.vue` 的 SEG 0 单轴停与空/非法路由保护（`moduleId` 保持 `number | null`）、V2 臂号展示（`armIndexFromUnitId`，21~25→1~5）与失压告警归属（压力 `31~35`→臂 1~5，按 `SEG:device_id` 独立去重）。
+  4. 修复 `/api/control/can_status/ws` 鉴权对接（`canStatus.ts` 从 `localStorage` 附带 `?token=`，缺令牌时跳过建连；`stores/canStatus.ts` 收到 `1008` 鉴权拒绝时停止无限重连）。
+  5. 修复 `FineTuningPage.vue` `stepProgressInfo()` 对 ROS2 后端 ISO 8601 `started_at` 字符串的解析以正确显示已耗时；补齐 `session.ts` 的 `corrupted_bindings` 与 `module_row_id`/`arm_ids` 类型、移除 `ModuleManagement.vue` 无 `session_id` 时向 `/coordination/send` 发送 `{ bindings }` 的 422 兜底；`router/index.ts` 守卫在拦截无会话直达的同时保留登录页、SEG 0 会话与显式 SEG 活动批次恢复入口。
+- **离线验证结果**（均使用模拟消息与隔离测试替身，未连接真实 ROS2 / `rosbridge` / 真机设备）：
+  - `npm run test:finetuning`：186/186 通过（7 个文件，其中 `finetuning-debug.test.mjs` 117/117 恢复全部 5 条 PR #52 用例并新增跨模块 V2 切换用例；`can-and-overlimit.test.mjs` 6/6 全量切换 ROS2 V2 夹具并覆盖 WS 鉴权/1008/ISO `started_at`/SEG 0 绑定与路由守卫）。
+  - `npm run test:drawing`：12/12 通过（全仓前端 8 份测试共 198/198 通过）。
+  - `npx vue-tsc --noEmit -p tsconfig.app.json`：8 条既有错误（较主线 10 条减少 2 条旧串口测试错误，新增 0 条）；`-p tsconfig.node.json` 0 错误；`npx vite build` 通过（2353 modules）。
+- **??? 待验与未移植边界**：未接入真实 ROS2 节点、`rosbridge` 与物理设备，顶栏 CAN 鉴权推送、三步工作台跨模块绑定/图纸下发与真机微调进度仍待现场联调；ROS1 PR #41（`4c427411`）、#42（`1f559e21` 同轴实时位置同步）、#43（`e527e606` 既有 8 条 TS 错误修复）、#44（`d82fe4e4` 同标签页离页自动恢复）与 #54（`a7f230af` 图纸 3D 离线预览）继续留在[移植清单](ROS2_移植清单.md)待移植。
+
+---
+
+## 2026-12-13（ROS2 文档检查入口复核，已完成）
+
+- [本线入口](../AGENTS.md)补齐回到仓库根执行检查和人工核对的步骤。[清单](ROS2_移植清单.md)同步提交标记规则，前端待办与硬件验证状态保持不变。
+- 从本线目录验证命令。检查器选择和目录联接使用独立 Git 夹具验证，未操作真机。实际 fork 运行仍待验，见[实施方案](../../docs/ROS_MES_AI文档自动维护实施方案.md)第 6 至 7 节。
+
+---
+
+## 2026-12-13（ROS2 移植清单检查说明，第 2 阶段试行）
+
+- [移植清单](ROS2_移植清单.md)第 5 节接入[仓库级检查说明](../../docs/ROS_MES_AI文档自动维护实施方案.md)，未改待办和已完成表。临时仓库与历史 PR 回放验证了分区和分线登记，#47 的旧错区可检出，#51 的部分完成项仍保留。
+- ??? 真实 fork 的工作流执行待验证。未改业务或数据库，未运行应用或连接设备。
+
+---
+
+## 2026-12-13（ROS2 文档维护 V1.1 第 0、1 阶段，已完成）
+
+- [本线入口](../AGENTS.md)明确文档核查、关联设计稿和验收边界，补充 V2 模型、启动对齐与根目录两份独立建库脚本的区别。未指定唯一建库入口，未开库。
+- [移植清单](ROS2_移植清单.md)按状态列分区，补齐部分完成图例、来源号位置和无需移植的登记方法。手工比对基线，18 条待办原样保留，其中 6 条 🔄 仍有前端或日志工作，旧 🟨 行继续跟踪 V2 流程。检查入口与链接，未启用自动校验。
+- ??? 本线微调页仍渲染 CAN 横幅，全站顶栏和弹窗待移植。[告警设计稿](设备告警事件前端可见化设计.md)留在原位，按[首次清点](../../docs/ROS_MES_AI文档自动维护实施方案.md)独立跟踪。现场状态未验证。
+
+---
+
+## 2026-12-12（ROS2 默认模块局部停与五臂失压归属，软件已完成）
+
+- 基线 `9af23ad9` 的隔离 FastAPI 请求复现了默认模块停机 422 和按模块清锁拒绝 0 的校验问题。停机与按模块清锁现均接受 SEG 0～14。发送异常仍留锁，生效记录按环境和目标隔离，清除不改变全局急停代次或待核实批次。侧栏、已登记坐标入口、微调页区分零值和未选择，使用 V2 臂号计算停机轴号。
+- 按 [ROS2 失压消息](../../ros2_robot_control_backend/msg/VacuumLoss.msg) 模拟五臂。修前压力 31～35 被归为 `unknown`，首轴失压仍会发送第二轴。修后按连接协议验证报文，用 SEG 和压力设备号匹配批次。首轴前阻断，已下发后转待核实并阻断后续下发。告警按 SEG 与传感器分别去重。详见[接口文档](ROS_MES_前后端接口字段文档.md)及[对接状态清单](后端与ROS接口对接状态清单.md)。
+- 离线验证使用隔离 SQLite、模拟消息和传输替身。Python 3.12.7 下 `unittest` 396 项、`pytest` 398 项通过，新增专项 8 项及 37 个子测试通过。Node 24 下微调 179 项、图纸 12 项通过，Vite 打包通过。`npm run build` 在基线与本次均因其他 5 个文件的同一组 10 条类型错误失败，保留原构建待办。
+- ??? 未接真实 ROS 或设备。默认种子地址 `0x00` 未对应 1～8 网格，侧栏可直接按登记模块选择，不推导现场坐标。固件锁存与恢复、真实失压联锁和其余前端 V2 适配仍见[移植清单](ROS2_移植清单.md)。
+
+## 2026-12-12（ROS2 PR #45 / #47 联合审核加固，已完成）
+
+- **Track A（PR #47 数据库与日志加固）**：收紧 `app/db/database.py` 的 `NullPool` 与 WAL/synchronous/busy_timeout PRAGMA 判定为仅文件型 SQLite（排除内存及共享内存 URI）；`app/core/request_log.py` 增加 `sanitize_query()` 对敏感 query 参数（`token`/`password`/`session_id` 等）脱敏与超长截断；`tools/check_schema_drift.py` 改为只读 URI 检查不修改库文件；补充 `tests/test_pr47_hardening.py`，明确 `sqlite_create_v2.py` 与 `sqlite_create_ros2.py` 共存边界。
+- **Track B（PR #45 控制安全、CAN 状态与回归修复）**：`control.py` 为 `/can_status/ws` 补齐登录态鉴权（复用 `get_current_user`、支持 `Authorization` 与 `token` query）并在握手/访问日志前清空 ASGI `query_string` 防令牌泄漏；`can_status.py`、`rosbridge.py`、`finetuning_batch.py` 加固控制联锁/看门狗/拒绝回执翻译与异步落库边界并修复相关回归测试。
+- **Track C（PR #45 会话管理、多模块绑定与作业图纸契约修复）**：`control_session.py` 修复 `_mark_conflicts` 同 SEG 作用域判定（不同模块复用 `Arm_id=21~25` 互不误作废，仅显式 `seg=None` 才按全局 `arm_ids` 交集匹配）；非空 `Bindings_json` 损坏/空数组显式拒绝（仅 `None` 兼容旧行回退主绑定，`snapshot()` 安全返回 `bindings: []` 不崩溃）；统一 `bindings[]` 8 字段契约并修复 `append()` 在模块表缺行时的 `device_id` 兜底；`module.py` 按物理臂（1~5）归一化去重与 ROS2 规范化（`21~25`）防同请求别名重复握手；`coordination.py` 规范 `_drawing_targets` 双路径校验（单模块必填 `unit_row_id`，会话模式显式 `unit_row_id=None`）并同步更新《ROS_MES_前后端接口字段文档》。
+- **三路联合验证**：在 `fix/ros2-pr45-pr47-integrated` 合并全部改动后，后端 `unittest`、`pytest`、`sqlite_create_v2.py` 临时库建库及 `check_schema_drift.py` 只读零漂移检查全量通过（仅软件/模拟验证，未做真机确认）。
+
+---
+
+## 2026-12-09（微调运动期间数据库访问异步化，已完成）
+
+- 任务二第 6 小项：ROS2 `finetuning_batch.py` 将运动期间的批次读取/检查/状态写回、每轴微调记录写入与结果回填移到工作线程，急停或中止代次变化立即检查，常规检查间隔为 0.25 秒。
+- 批次记录在执行中丢失时停止后续下发并进入待核实处理；状态写回找不到记录时记录错误并跳过。模拟延迟数据库测试确认事件循环仍能运行，另有空记录回归测试。
+
+## 2026-12-09（微调按轴超时看门狗，已完成）
+
+- 任务二第 5 小项：ROS2 `finetuning_batch.py` 增加按轴启动、停滞和最大运动时长检测。旋转与摆动为 6/8/30 秒，伸缩为 10/12/180 秒；有效位置变化刷新停滞期限，持续前进仍受最大期限限制。
+- 使用模拟时钟测试启动超时、停滞超时、伸缩慢速进展和最大时限，并覆盖默认值及环境配置覆盖。详见《ROS_MES_前后端接口字段文档》2.4 节。
+
+## 2026-12-09（微调拒绝回执中文提示，已完成）
+
+- 任务二第 4 小项：在 ROS2 `finetuning_batch.py` 移植 ROS1 `rejection_message()` 及 ACK 结果码、超位方向翻译，模拟 `cmd_ack` 会在批次消息中显示轴名称、中文原因、归属不确定提示和原始码值，并停止后续轴下发。
+- 新增模拟反馈测试覆盖轴忙、未绑定/基准无效、上限/下限/未知超位明细、轴故障、急停锁存及未知拒绝码。详细语义见《ROS_MES_前后端接口字段文档》2.4 节。
+
+## 2026-12-09（作业级多模块图纸下发，已完成）
+
+- 任务二第 3 小项：`POST /coordination/send` 接受有效 `session_id`，从会话绑定快照读取全部模块及机械臂，将完整清单随图纸业务数据一次提交给 ROS dispatch；无效或连接版本不一致的会话拒绝下发。
+- 新增模拟测试：两个模块的 `Module_id=0` 与 `Module_id=3` 均包含在一次 dispatch；结束会话后返回 409 且不 dispatch。仅模拟验证，未做真机确认。
+- 详细请求与响应字段见《ROS_MES_前后端接口字段文档》2.3 节。
+
+## 2026-12-09（跨模块逐台绑定会话，已完成）
+
+- 任务二第 2 小项：ROS2 `module.py` 接受已有 `session_id`，确认新模块后将机械臂并入同一会话；`control_session.py` 将各模块绑定保存到现有 `Control_sessions.Bindings_json`，同模块追加机械臂时合并列表。
+- 会话状态查询和 `/resume` 快照返回完整 `bindings`，旧会话没有绑定 JSON 时按原有顶层字段生成单模块快照；V2 `Module_id=0` 按有效值处理。
+- 未修改数据库结构和前端。测试覆盖 `Module_id=0` 与第二模块写入、重开数据库会话查询及 `/resume` 恢复。
+
+---
+
+## 2026-12-08（招志锋：V2 数据库与日志底层 + 建库脚本 + 用户/微调接口字段名统一，已完成）
+
+- **数据库连接（对照 ROS1 `f1d2367`）**：`app/db/database.py` 文件型 SQLite 改用 `NullPool`（避免运行中替换 `.db` 时新旧 inode 混用），连接事件统一开启 `PRAGMA journal_mode=WAL / synchronous=NORMAL / busy_timeout=30000`。
+- **建库脚本（新建）**：仓库根目录新增 `sqlite_create_v2.py`，一键生成 `ros_database_v2.db`（23 张表 + 默认管理员 `admin/123456` + V2 初始设备 `Module_id=0`、`Arm_id=21~25`、`Device_id` 轴 1~15 / 压力 31~35 / 陀螺 36~40 + `Control_safety` 双行）。表结构由 `app/db/models.py` 建表，与 `tools/check_schema_drift.py` 天然零漂移；不触碰 ROS1 的 `sqlite_create.py` 与 `ros_database.db`。
+- **日志完整度（对照 ROS1 `f1d2367`）**：`app/core/logging_setup.py` 取消 `RouterFormatter` 的 34 字符路径截断、新增操作员 `OPERATOR_NAME` ContextVar；`app/core/request_log.py` + `app/api/deps.py` 从 Authorization 头解析操作员名并绑定到日志上下文（只记用户名，不记 Token）；`app/api/endpoints/finetuning.py` 补齐保存配置/校零的 `INFO/WARNING` 业务日志；新增 `tests/test_logging_completeness.py`（控制侧两条用例待核心控制后端合并后启用）。
+- **用户/微调接口字段名统一**：`login.py`、`register.py`、`user.py`、`crud/finetuning.py`、`api/endpoints/finetuning.py` 中对 `User`/`FineTuning`/`FineTuning_config` 的 ORM 属性访问，由旧 synonym（`Username`/`User_ID`/`Type_ID`/`del_flag`/`unit_id` 等）改为 V2 列名（`User_name`/`User_id`/`Type_id`/`Del_flag`/`Arm_id` 等），共 101 处；返回前端的 camelCase 键与 Pydantic 入参不变，接口契约未动。
+- **验证**：`cd mes_web_ros2/ros_mes_hou && python -m unittest discover -s tests` → 326 项通过；`tools/check_schema_drift.py` 对新库零漂移。
+- **未包含**：控制侧（`module.py`、`control.py`、`coordination.py`、`ros/control_session.py`、`ros/finetuning_batch.py`）的日志与批次保护，等彭思锦合并核心控制后端后补；任务状态五态、前端页面不在本次范围。
+
+---
+
 ## 2026-12-04（修复仪表盘微调表名大小写识别，已完成）
 
 - 合并 PR #39 后顺手修复 `ros_mes_hou/app/api/endpoints/dashboard.py` 中 `get_recent_fine_tuning_count()` 硬编码检查小写 `"fine_tuning"` 表名的问题：改为优先使用 `models.FineTuning.__tablename__`（`"Fine_tuning"`）并兼容旧 `"fine_tuning"` 表名，避免 SQLite 区分大小写导致首页今日微调次数恒为 0。

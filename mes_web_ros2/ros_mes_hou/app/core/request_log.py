@@ -19,8 +19,17 @@ from __future__ import annotations
 import logging
 import os
 import time
+from urllib.parse import unquote
 
-from app.core.logging_setup import REQUEST_KIND, bind_request_id, new_request_id, reset_request_id
+from app.core.auth_context import resolve_operator_from_authorization
+from app.core.logging_setup import (
+    REQUEST_KIND,
+    bind_operator_name,
+    bind_request_id,
+    new_request_id,
+    reset_operator_name,
+    reset_request_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +48,41 @@ QUIET_PREFIXES = (
 
 # 只读且不轮询的 GET 也按 INFO 记录，方便看页面到底调了哪些接口
 _READ_METHODS = ("GET", "HEAD", "OPTIONS")
+
+# query 参数不再整体原样落盘：日志会长期保留，口令/令牌一律打码，超长值摘要化。
+SENSITIVE_QUERY_KEYS = frozenset({
+    "password", "passwd", "pwd", "token", "access_token", "refresh_token",
+    "secret", "api_key", "apikey", "authorization", "auth", "session",
+    "session_id", "cookie", "key",
+})
+_MAX_QUERY_VALUE_CHARS = 64
+_MAX_QUERY_PAIRS = 20
+
+
+def sanitize_query(query: str) -> str:
+    """把 query 串摘要化：敏感键打码、超长值截断、最多保留前 N 个参数。
+
+    请求路径本身保留完整（含 UUID），排障仍能定位到具体对象；只有参数值做脱敏。
+    """
+    if not query:
+        return ""
+    pairs = []
+    for pair in query.split("&")[:_MAX_QUERY_PAIRS]:
+        if not pair:
+            continue
+        key, sep, value = pair.partition("=")
+        key_name = unquote(key).strip().lower()
+        if key_name in SENSITIVE_QUERY_KEYS:
+            pairs.append(f"{key}=***" if sep else key)
+            continue
+        if not sep:
+            pairs.append(key)
+            continue
+        safe_value = "".join(ch if ch.isprintable() else "?" for ch in value[:_MAX_QUERY_VALUE_CHARS])
+        if len(value) > _MAX_QUERY_VALUE_CHARS:
+            safe_value += "…"
+        pairs.append(f"{key}={safe_value}")
+    return "&".join(pairs)
 
 
 def _polling_visible() -> bool:
@@ -80,10 +124,12 @@ class RequestLogMiddleware:
         incoming = headers.get(b"x-request-id", b"").decode("latin-1").strip()
         request_id = incoming[:16] or new_request_id()
         token = bind_request_id(request_id)
+        auth_header = headers.get(b"authorization", b"").decode("latin-1", "ignore")
+        operator_token = bind_operator_name(resolve_operator_from_authorization(auth_header))
 
         method = scope.get("method", "?")
         path = scope.get("path", "?")
-        query = (scope.get("query_string") or b"").decode("latin-1")
+        query = sanitize_query((scope.get("query_string") or b"").decode("latin-1"))
         target = f"{path}?{query}" if query else path
         quiet = (method in _READ_METHODS and target.startswith(self.quiet_prefixes)
                  and not _polling_visible())
@@ -109,6 +155,7 @@ class RequestLogMiddleware:
             elapsed = (time.perf_counter() - started) * 1000
             self._emit(method, target, status_code["value"], elapsed, quiet, request_id)
         finally:
+            reset_operator_name(operator_token)
             reset_request_id(token)
 
     def _emit(self, method, target, status, elapsed, quiet, request_id):

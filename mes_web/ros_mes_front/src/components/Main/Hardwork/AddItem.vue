@@ -38,7 +38,8 @@
 
 <script setup lang="ts">
 import { reactive, ref } from "vue";
-import { ElMessageBox, FormInstance, FormRules } from "element-plus";
+import { ElMessageBox } from "element-plus";
+import type { FormInstance, FormRules } from "element-plus";
 import { computed } from "vue";
 import request from "@/utils/request";
 
@@ -81,6 +82,11 @@ interface Hardware {
   createTime: string;
 }
 
+interface HardwareWriteResponse {
+  code: number;
+  msg?: string;
+}
+
 const addForm = reactive<Hardware>({
   id: 0,
   deviceName: "",
@@ -114,8 +120,9 @@ const form: FormRules = {
 
 const onClick = async () => {
   loading.value = true;
+  let res: HardwareWriteResponse;
     try{
-      var res = await request.put("/hardware", {
+      res = await request.put<unknown, HardwareWriteResponse>("/hardware", {
       id: form.id,
       deviceName: form.deviceName,  
       type: form.type,
@@ -133,9 +140,9 @@ const onClick = async () => {
       ElMessageBox.alert("添加成功", "提示", {
         confirmButtonText: "确定",
       });
-      res = await request.get("/hardware");
+      const updated = await request.get<unknown, { data: Hardware[] }>("/hardware");
       emit("update:addDialogVisible", false);
-      emit("update:hardworks", res.data);
+      emit("update:hardworks", updated.data);
     } else {
       ElMessageBox.alert("添加失败," + res.msg, "提示", {
         confirmButtonText: "确定"

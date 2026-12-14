@@ -1,56 +1,79 @@
 # ROS2 移植清单
 
-**用途**：ROS1 线（`../mes_web/`）新增或修改的功能，ROS2 线（本目录）尚未同步时登记在此。做 ROS2 时按本清单逐条移植，移植完勾掉。
+本清单登记 `mes_web/` 的全部变化，跟踪 ROS2 剩余工作，保留已完成及无需移植的依据。ROS2 专项与 ROS1 来源分开标明。
 
 **维护规则**
 
-1. **全量登记（硬约束）**：在 ROS1 线（`mes_web/`）做的**任何改动——不论是功能新增、字段/接口/页面行为变更，还是缺陷修复、防呆加固、配置/脚本/工程优化等非功能改动**——均须立即在本清单加一行，交由 ROS2 侧跟进移植。
-2. 移植完成后，把状态改为 `✅` 并填完成日期，不要删除该行——留作历史。
-3. 每行必须写清 **ROS1 的提交号**（工作区未提交时先标「工作区未提交」，提交后补齐），方便直接 `git show` 查看原始改动。
+1. **全量登记（硬约束）**覆盖 ROS1 线的全部改动，包括功能、修复、字段、接口、页面、配置、脚本、工程、测试及文档。同一事项沿用一条记录，单纯登记或补号不再触发新登记。
+2. **按状态列分区**时，以「一、待移植」的首列为准，不能凭功能名或正文的「后端已完成」移走整行。全部完成后将该行移入「二、已完成」，功能列标 ✅，日期填完成日，在说明保留原登记日、完成范围、验证证据和移植提交，来源列保留 ROS1 提交号。只完成一部分时，剩余工作、依赖和待验项留在「一」，已完成部分可在「二」单列并注明边界。不删除历史。纯文档等无需移植的事项直接在「二」标 ➖，写日期、来源和理由。
+3. **保留来源**时，待办的「ROS1 位置」或「移植要点」可写 ROS1 来源号，已完成表写在「ROS1 提交」列。未提交先标「工作区未提交」，来源提交后单独补号，按整个 PR 核对。ROS2 专项说明来源性质，不虚构 ROS1 提交号。
 
 **状态图例**
 
 | 标记 | 含义 |
 |---|---|
 | ⬜ | 未开始 |
-| 🔄 | 进行中 |
+| 🔄 | 进行中，保留未完成范围 |
+| 🟨 | 历史部分完成标记，仍有待办 |
 | ⚠️ | 有阻塞（缺 ROS 侧支持 / 缺 V2 库字段） |
 | ✅ | 已完成 |
-| ➖ | 不适用（ROS2 下语义不同，无需移植） |
+| ➖ | 无需移植，注明原因（如仅整理文档） |
 
 ---
 
-## 一、待移植（⬜ / 🔄 / ⚠️）
+## 一、待移植（⬜ / 🔄 / 🟨 / ⚠️）
 
 | 状态 | 日期 | 功能 | ROS1 位置 | 移植要点 |
 |---|---|---|---|---|
-| ⬜ | 2026-11-30 | 全局 CAN 连接状态常驻监听、顶栏胶囊与断线全站弹窗 | `mes_web/ros_mes_hou/app/ros/can_status.py`、`rosbridge.py`、`control.py`；`mes_web/ros_mes_front/src/stores/canStatus.ts`、`MainPage.vue`、`FineTuningPage.vue` | ROS1 提交 `0c489f4`；ROS2 线 `rosbridge.py` 与前端同步迁移，替换顶栏旧串口测试按钮 |
-| ⬜ | 2026-11-30 | 超位与拒绝回执（`cmd_ack`）中文化、居中弹窗与完整故障/停止字典 | `mes_web/ros_mes_hou/app/ros/finetuning_batch.py`；`mes_web/ros_mes_front/src/components/Main/ModulePage/FineTuningPage.vue` | ROS1 提交 `0c489f4`；移植 `rejection_message()`、`ElMessageBox.alert` 超位弹窗及 7 位故障码/6 种停止原因翻译 |
-| ⬜ | 2026-11-30 | 跨模块逐台绑定、作业级图纸下发与三步式联调微调工作台 | `mes_web/ros_mes_hou/app/api/endpoints/module.py`、`coordination.py`、`control_session.py`、`models.py`；`mes_web/ros_mes_front/src/components/Main/ModulePage/ModuleManagement.vue`、`FineTuningPage.vue` | ROS1 提交 `0c489f4`；注意 ROS2 线 `ROS_MODULE_SEG_MAP` 为 `{}`（模块号即 SEG），移植时无需照搬 ROS1 的业务号→SEG 静态表；`control_sessions.bindings_json` 需与 V2 数据库评审对齐 |
-| ⬜ | 2026-11-30 | 按轴自适应进展看门狗（旋转/摆动 6/8/30s、伸缩 10/12/180s）与前端实时进度条 | `mes_web/ros_mes_hou/app/ros/finetuning_batch.py`；`mes_web/ros_mes_front/src/components/Main/ModulePage/FineTuningPage.vue` | ROS1 提交 `0c489f4`（2026-12-01 将伸缩总上限由 120s 调整为 180s/3 分钟）；与 ROS 版本无关，可直接按 ROS1 逻辑移植 |
-| ⬜ | 2026-11-30 | 全站 UI 精修（仪表盘 3×2 + ECharts、设备树徽章、任务/工作流/用户/个人中心统一排版） | `mes_web/ros_mes_front/src/style.css`、`DashboardPage.vue`、`HardWorkPage.vue`、`TaskManage.vue`、`WorkflowManage.vue`、`UserManagement.vue`、`Profile.vue` | ROS1 提交 `0c489f4`；纯前端视觉与布局升级，可直接移植 |
-| ⬜ | 2026-12-01 | 三步工作台绑定准入收紧、会话恢复显式报错与彻底收口微调页旧版 0/5 弹窗 | `mes_web/ros_mes_front/src/components/Main/ModulePage/ModuleManagement.vue`、`FineTuningPage.vue`、`src/router/index.ts` | ROS1 提交 `f1d2367`；移植三步工作台时一并合入：关闭会话保持不显示旧会话横幅、「直接进入微调」先 `/resume` 校验、路由守卫拦截无 `session` 直达、微调页恢复失败显式提示并重定向回 `/ModuleManagement` |
-| ⬜ | 2026-12-01 | 后端 SQLite `NullPool` 防连接池 inode 分裂 + 微调批次空记录保护与未预期异常堆栈落盘 | `mes_web/ros_mes_hou/app/db/database.py`、`app/ros/finetuning_batch.py`、`tests/test_finetuning_batch.py` | ROS1 提交 `f1d2367`；与 ROS 版本无关，可直接移植：① 文件型 SQLite（非 `:memory:`）改用 `NullPool`，避免后端运行中替换 `.db` 导致新旧 inode 混用（200/404 闪烁、`Could not refresh`/`ObjectDeletedError`）；② `_check()` 与 `_save()` 补 `row is None` 保护，`_execute()` 对非 `Halt` 异常打完整 `logger.exception` 堆栈并输出中文提示 |
-| ⬜ | 2026-12-01 | 机械臂运动期防后端事件循环阻塞（SQLite WAL + 批次异步落库与检查节流）+ 前端超时提示区分与去重 | `mes_web/ros_mes_hou/app/db/database.py`、`app/ros/finetuning_batch.py`；`mes_web/ros_mes_front/src/utils/request.ts` | ROS1 提交 `f1d2367`；与 ROS 版本无关，可直接移植：① 文件型 SQLite 连接启用 `WAL / synchronous=NORMAL / busy_timeout=30000`；② `BatchManager._execute()` 全部 DB 读写改为 `asyncio.to_thread` 且 `_check()` 结合 `_state_epoch` 按 `0.25s` 节流；③ `request.ts` 区分请求超时与服务未启动并对 3s 内同类错误去重防刷屏 |
-| ⬜ | 2026-12-01 | 后端业务日志完整度增强：取消请求路径截断 + 补齐绑定/会话/图纸/校零/批次拦截日志 | `mes_web/ros_mes_hou/app/core/logging_setup.py`、`request_log.py`、`app/api/deps.py`、`endpoints/module.py`、`control.py`、`coordination.py`、`finetuning.py`、`app/ros/control_session.py`、`finetuning_batch.py`、`tests/test_logging_completeness.py` | ROS1 提交 `f1d2367`；与 ROS 版本无关，可直接移植：① `RouterFormatter` 取消 34 字符截断以完整打印 UUID 与 query；② 中间件补充操作员 `ContextVar`（不打 Token）；③ 逐台绑定、会话创建/续接/结束/失效、作业级图纸下发、保存/校零及批次拦截补齐结构化 `INFO/WARNING` 日志，同时保持高频轮询默认 `DEBUG` 降噪 |
-| ⬜ | 2026-12-01 | 伸缩轴自适应看门狗总上限调整为 3 分钟（120s → 180s） | `mes_web/ros_mes_hou/app/ros/finetuning_batch.py`、`tests/test_finetuning_batch.py` | 工作区未提交（随本次提交入库）；`DEFAULT_MOTION_LIMITS["telescopic"].max_timeout = 180.0`，移植看门狗时直接按 180s 落库 |
-| 🟨 | 2026-12-03 | **ROS2 数据库模型 V2.0 改造（模型已对齐，网页流程待跟进）** | `ros_mes_hou/app/db/models.py`、`schema.py`、相关调用与测试 | 按用户提供 Excel 落地23表230字段，移除V2护栏；配置外键改存行主键，ROS2模块号直接作为SEG，臂号支持21~25；数据库文档已生成。任务五态仅对齐列类型/默认值，网页及任务业务流程未改；跨模块绑定工作台等清单项仍待独立移植。历史V1数据未迁移。 |
-| ⬜ | 2026-11-30 | **【大一练手待办】编写 ROS2 专用自建库脚本（对应 ROS1 `sqlite_create.py`）** | 参考仓库根 `sqlite_create.py`（ROS1 版已于 2026-11-30 对齐 22 ORM 表 + `can_event_log`） | **代码暂未动**；新建 ROS2 专用建库脚本（如 `sqlite_create_v2.py` 指向 `ros_database_v2.db`，勿改动 ROS1 的 `sqlite_create.py`）：按 V2.0 定稿表结构建全量表（业务表 + 5 张 MES 专用表 + `Can_event_log`）、插入默认管理员与 V2.0 编号规则初始设备（`Module_id=0`、`Arm_id=21~25`、`Device_id` 1~15/31~35/36~40），并用隔离临时库跑 `tools/check_schema_drift.py` 验证零漂移 |
+| ⬜ | 2026-12-13 | 图纸管理 3D 离线预览 | `mes_web/ros_mes_hou/app/services/drawing_preview.py`、图纸端点与配置、`ros_mes_front/src/components/Main/DrawingManage/`、本地网格、依赖与测试 | ROS1 提交 `a7f230af0b15328ac51d5c4ad376f2179d432c28`。ROS2 移植时需注意 `PREVIEW_ARM_TIP_ZERO_CM` 对齐 ROS2 `rob_arm.env` 的 `10.0`。按 V2 图纸和臂号独立适配，复核零位、行程、坐标及吸盘端点，保持鉴权只读与无下发。见[校准记录](../../mes_web/docs/图纸管理3D预览功能设计方案.md)。 |
+| 🔄 | 2026-12-01 | 控制侧结构化业务日志补齐（请求路径/脱敏/操作员上下文与微调校零日志已完成） | `mes_web/ros_mes_hou/app/api/endpoints/module.py`、`control.py`、`coordination.py`、`app/ros/control_session.py`、`finetuning_batch.py`、`tests/test_logging_completeness.py` | ROS1 提交 `f1d2367`；补齐逐台绑定、会话创建/续接/结束/失效、作业级图纸下发及批次拦截的结构化 `INFO/WARNING` 日志与测试覆盖，同时保持高频轮询默认 `DEBUG` 降噪 |
+| 🟨 | 2026-12-03 | **ROS2 数据库模型 V2.0 改造（模型已对齐，网页流程待跟进）** | `ros_mes_hou/app/db/models.py`、`schema.py`、相关调用与测试 | 按用户提供 Excel 落地23表230字段，移除V2护栏；配置外键改存行主键，ROS2模块号直接作为SEG，臂号支持21~25；数据库文档已生成。任务五态仅对齐列类型/默认值，网页及任务业务流程未改；历史V1数据未迁移。 |
+| ⬜ | 2026-12-08 | **微调总量按已完成且未标记未动的轴累计，支持跨模块累计与固定实测原点** | [ROS1 微调页](../../mes_web/ros_mes_front/src/components/Main/ModulePage/FineTuningPage.vue)、[ROS1 工作台](../../mes_web/ros_mes_front/src/components/Main/ModulePage/ModuleManagement.vue)、[ROS1 回归测试](../../mes_web/ros_mes_front/tests/finetuning-debug.test.mjs) | ROS1 提交 `4c4274118f58415b69dac84aec0929b81c3f3a83`。移植范围为前端累计逻辑、浏览器会话缓存和回归测试。见下方「1.1 微调总量移植说明」 |
+| ⬜ | 2026-12-09 | 修复前端在完整锁定依赖下的类型构建 | `mes_web/ros_mes_front/src/` 下的 `DrawingManage.vue`、`Hardwork/AddItem.vue`、`UserManagement.vue`、`router/routes.ts` | ROS1 提交 `e527e6060217e84fa51cb169d49ac77bfb8fa23a`。在 ROS2 独立锁定依赖下复核对应的上传组件公开接口、响应体类型和路由记录类型（2026-12-14 移除旧串口测试后剩余 8 条既有 `vue-tsc` 错误待修）。 |
+| ⬜ | 2026-12-09 | 微调进度条与同轴实时位置同步 | [ROS1 微调页](../../mes_web/ros_mes_front/src/components/Main/ModulePage/FineTuningPage.vue)、[ROS1 回归测试](../../mes_web/ros_mes_front/tests/finetuning-debug.test.mjs) | ROS1 提交 `1f559e212838a59ddd9e33231235eee058e05ba9`。基础实时进度条已于 2026-12-14 移植；仍待移植同轴实时位置同步逻辑，核对批次、SEG、臂和轴归属以及坐标系，保留每秒批次轮询、等待起步和待核实历史采样。 |
+| ⬜ | 2026-12-09 | 联调与微调页面离页自动恢复原步骤（同标签页内存工作流 + `/resume` 返回核对） | `mes_web/ros_mes_front/src/stores/fineTuningSession.ts`、`src/components/Main/ModulePage/ModuleManagement.vue`、`FineTuningPage.vue`、`FineTuningSessionSettings.vue`、`MainPage.vue`、`tests/workbench-nav-restore.test.mjs` | ROS1 提交 `d82fe4e4557fa20eed41960df8a48613028863ff`；纯前端改动，无后端/数据库字段变更。三步工作台基础版已于 2026-12-14 移植，仍待补齐同标签页内存 `tabWorkflow`（不套 `<keep-alive>`，保持 F5 会话保持默认关闭）；切侧边栏/浏览器后退返回时先调用 `POST /control/session/{id}/resume` 校验，按步骤自动恢复 02（含选图、下发四态、在途防重复下发与 `step2Baselines` 重置 `stableSince`）或 03（保留微调总量与实测总量），网络异常保留现场并支持重试核对，同 `revision` 事件不误清、`superseded` 清理旧孤儿快照且不跨会话迁移累计。 |
+| ⬜ | 2026-12-12 | **ROS2 建库脚本收口（`sqlite_create_ros2.py` 与 `sqlite_create_v2.py` 统一入口）** | 仓库根 `sqlite_create_ros2.py`、`sqlite_create_v2.py` | 当前两脚本并存：`sqlite_create_ros2.py` 手写 DDL 丢了 `Drawings` 复合外键 `fk_drawing_latest_version` 与 21 个 `ix_*` 索引、且多出 ORM 未声明的 `Control_sessions` 外键；`sqlite_create_v2.py` 由 `create_all` 建表与 ORM 一致并已完成安全加固。待拍板收口为单一入口并清理冗余脚本 |
+| ⬜ | 2026-12-12 | **`check_schema_drift.py` 补齐索引/外键比对 + 明确运行期 `PRAGMA foreign_keys` 策略** | `mes_web_ros2/ros_mes_hou/app/db/schema.py`、`tools/check_schema_drift.py`、`app/db/database.py` | 现有 `_plan()` 只比列不比索引和外键，无法发现索引/外键漂移；且运行期 SQLite `PRAGMA foreign_keys` 默认为 OFF（不拦截无效外键写入）。需补全索引/外键漂移检测并评估开启 `foreign_keys=ON` 的兼容影响 |
+| ⬜ | 2026-12-12 | **微调/模块等端点补齐 `get_current_user` 鉴权与真实操作员入库** | `mes_web_ros2/ros_mes_hou/app/api/endpoints/finetuning.py`、`module.py`、`ros.py`、`sensors_api.py` | 主线既有安全缺口：`finetuning.py` 等接口无登录鉴权且两处硬编码 `creater_id=1`，审计无法追溯真实操作员；需统一补鉴权、落库真实 `current_user.User_id` 并同步前端/测试 |
+| ⬜ | 2026-12-12 | **ROS2 前端全面适配 V2 模块/臂/轴编号与新版接口** | `mes_web_ros2/ros_mes_front/src/api/deviceEncoding.ts`、`ModuleManagement.vue`、`FineTuningPage.vue`；`mes_web_ros2/ros_mes_hou/app/api/endpoints/device_api.py`、`unit_api.py` | 局部停、三步工作台、CAN 鉴权 WS、多模块 `bindings[]`、SEG 0 与 V2 `Unit_id`/`Arm_id`（21~25）前端适配已在软件侧落地。仍需核对无网格坐标模块的入口、其余业务页 V2 字段与传感器遥测，并纳入真机联调 |
+| ⚠️ | 2026-12-12 | **【验证边界】PR #45/#47 后端与 2026-12-14 ROS2 前端全链路真实 ROS/真机现场联调待验证** | `mes_web_ros2/ros_mes_hou/app/ros/`、`app/api/endpoints/`；`mes_web_ros2/ros_mes_front/src/`（`canStatus.ts`、`ModuleManagement.vue`、`FineTuningPage.vue`、`MainPage.vue`） | 后端安全加固与前端三步工作台/CAN 监控/局部停/失压归属均仅完成离线软件回归。现场仍需验证 SEG 0 与 14 定向停机、固件锁存与恢复、五臂失压和跨模块隔离，以及 CAN 鉴权 WS 推送、逐台绑定、作业级图纸下发、看门狗进度条与拒收提示。未接入真实 ROS2 节点、`rosbridge` 或设备 |
+
+### 1.1 微调总量移植说明（2026-12-08）
+
+- 移植 `recordTuningTotals()` 的逐轴判据 `step.status === 'completed' && step.outcome !== 'no_motion'`，同步三轴「微调总量」提示。按批次 ID 和轴去重，未达到条件时移除对应增量。若一轴完成而另一轴待核实，已完成且未标记未动的轴继续计入。待核实轴撤销未动后仍排除。[ROS2 微调页](../ros_mes_front/src/components/Main/ModulePage/FineTuningPage.vue)
+- 调试实测原点独立于 `totals.sent`。首笔有效 `start_position` 优先，缺失时使用本臂提交前的有效、未过期编码器位置。原点确认后用于后续批次和续接，首笔始终无法确认时显示 `—`。图纸模式使用锁定的图纸基准。
+- 浏览器会话账本沿用 `tuningTotals` 和 `schemaVersion: 2`，键包含模块、SEG 和机械臂。工作台成功下发新图纸后，各已绑定臂按同一新基准周期交接，跨模块及同模块多臂往返保留各自累计。旧空账本可补齐版本，缺失或无法核实的旧累计显示 `—`，保留有效实测基准。关闭会话保持时，新账本只用于当次交接。[ROS2 工作台](../ros_mes_front/src/components/Main/ModulePage/ModuleManagement.vue)
+- 重下图纸时用 `excludedBatchIds` 排除各臂旧批次，避免活动查询、轮询或撤销未动把无法归属到新周期的增量加回。
+- 回归覆盖 A/B 模块重号臂往返及续接、重下图纸排除旧批次、首笔无后端起点的中断、已完成和待核实轴的累积判定。限位示例中 `20° / 22°` 在撤销未动后保持，调试示例从 `100°` 走到 `102°` 中断，再继续到 `107°`，实测总量为 `+7°`。ROS1 已通过前端夹具验证，真机待测。[ROS2 回归测试](../ros_mes_front/tests/finetuning-debug.test.mjs)
+- 在 `mes_web_ros2/ros_mes_front` 执行 `npm run test:finetuning` 和 `npm run build`。全部验收通过后按规则 2 移入「二、已完成」，保留原登记日和 ROS1 提交号，填写完成日期和验证证据。
 
 **登记模板**（新行照这个格式追加，不要另创列）：
 
 ```markdown
-| ⬜ | YYYY-MM-DD | 功能一句话 | `mes_web/ros_mes_hou/app/...`、`mes_web/ros_mes_front/src/...` | 改哪里、为什么需要单独处理、依赖 ROS 侧还是 V2 库的什么 |
+| ⬜ | YYYY-MM-DD | 功能一句话 | `mes_web/ros_mes_hou/app/...`、`mes_web/ros_mes_front/src/...` | ROS1 提交：工作区未提交。写明剩余工作、依赖和验收条件 |
 ```
 
-ROS1 提交号填在「二、已完成」对应的行里；若该功能已提交，也可在「移植要点」开头直接写 `ROS1 提交 abc1234`。
+已有行的来源如「ROS1 提交 `0c489f4`」可沿用，移入已完成区时带上来源，勿将 ROS2 实施号当作 ROS1 提交号。
 
 ---
 
-## 二、已完成（✅）
+## 二、已完成（✅ / ➖）
 
 | 日期 | 功能 | ROS1 提交 | 说明 |
 |---|---|---|---|
+| 2026-12-14 | ✅ 全局 CAN 连接状态前端：顶栏胶囊与断线全站弹窗（软件） | `0c489f4` | 原登记 2026-11-30。基于 PR #57（`2c0422fd`）移植 `canStatus.ts`、`stores/canStatus.ts`、`MainPage.vue` 顶栏状态胶囊/详情/断线弹窗并替换旧串口测试按钮；补齐 ROS2 `/api/control/can_status/ws?token=` 鉴权参数、缺令牌跳过建连与 `1008` 拒绝停连。`can-and-overlimit.test.mjs` 6/6、`vite build` 通过；真实 ROS2/CAN 现场待验。 |
+| 2026-12-14 | ✅ 超位与拒绝回执（`cmd_ack`）前端居中弹窗与故障/停止字典展示（软件） | `0c489f4` | 原登记 2026-11-30。基于 PR #57 移植 `ElMessageBox.alert` 超位弹窗、7 位故障码与 6 种停止原因中文翻译；保留 ROS2 失压传感器 `31~35`→臂 1~5 与按 SEG 独立去重。离线单测 186/186 通过；真实设备待验。 |
+| 2026-12-14 | ✅ 跨模块三步式联调微调工作台前端（软件，不含 `d82fe4e` 离页自动恢复） | `0c489f4` | 原登记 2026-11-30。基于 PR #57 移植三步工作台、逐台绑定与作业级图纸下发界面；移除 ROS1 `/module/seg_map`、恢复 SEG 0、`parseSeg()`、`controlUnits()` 与 V2 `Unit_id`/`Arm_id`（21~25）适配并按 SEG 查询机械臂。同标签页切页自动恢复（`d82fe4e`）仍留在上方独立待办行。离线单测 186/186、`vite build` 通过；真实设备待验。 |
+| 2026-12-14 | ✅ 微调前端基础实时进度条（软件，不含 `1f559e21` 同轴实时同步） | `0c489f4` | 原登记 2026-11-30。基于 PR #57 移植 `stepProgressInfo` 实时阶段与进度条，并兼容 ROS2 后端 ISO 8601 `started_at` 字符串解析。同轴实时位置同步（`1f559e21`）仍留在上方独立待办行。离线单测通过；真实设备待验。 |
+| 2026-12-14 | ✅ 全站 UI 精修（仪表盘 3×2 + ECharts、设备树徽章、任务/工作流/用户/个人中心统一排版） | `0c489f4` | 原登记 2026-11-30。基于 PR #57 完成 `style.css`、`DashboardPage.vue`、`HardWorkPage.vue`、`TaskManage.vue`、`WorkflowManage.vue`、`UserManagement.vue`、`Profile.vue` 纯前端布局与样式升级；`vue-tsc` 零新增错误、`vite build` 通过。 |
+| 2026-12-14 | ✅ 三步工作台绑定准入收紧、会话恢复显式报错与彻底收口微调页旧版 0/5 弹窗（软件） | `f1d2367` | 原登记 2026-12-01。基于 PR #57 落地关闭会话保持隐藏旧横幅、「直接进入微调」先 `/resume` 校验、`router/index.ts` 准入守卫（保留登录、SEG 0 会话与显式 SEG 活动批次恢复）及微调页恢复失败显式提示并跳转 `/ModuleManagement`。`d82fe4e` 离页自动恢复留在上方独立待办行。离线单测通过。 |
+| 2026-12-14 | ✅ 前端请求超时与断联提示区分及 3s 同类去重（软件） | `f1d2367` | 原登记 2026-12-01。基于 PR #57 落地 `utils/request.ts` 超时/断联区分与 3s 同类错误去重，移除 ROS2 不存在的 `/module/seg_map` 鉴权特例。`control-auth.test.mjs` 4/4 与全量前端测试通过。 |
+| 2026-12-13 | ➖ ROS1 检查入口与多行提交标记 | `65eb594cbfa5a90e597b74baef972ef720c8b7d6` | [ROS1 规则](../../mes_web/AGENTS.md)仅补充运行和标记说明，ROS2 入口已单独更新，无业务功能需移植。 |
+| 2026-12-13 | ➖ ROS1 文档维护 V1.1 第 0、1 阶段 | `12a0fff834b3c2d3462c6a30ee91b75ec82a8b7d` | [ROS1 规则](../../mes_web/AGENTS.md)和记录更新，ROS2 入口已单独核对，无业务功能需要移植。 |
+| 2026-12-13 | ➖ ROS1 图纸管理 3D 预览设计稿入库 | `12a0fff834b3c2d3462c6a30ee91b75ec82a8b7d` | [设计稿](../../mes_web/docs/图纸管理3D预览功能设计方案.md)尚未实施，本次无功能移植。后续如实施，按实际改动另行登记。 |
+| 2026-12-13 | ➖ 归档 ROS1 设备告警设计稿 | `12a0fff834b3c2d3462c6a30ee91b75ec82a8b7d` | [原稿](../../mes_web/docs/archive/设备告警事件前端可见化设计.md)归档并校正 ROS1 现行 CAN 与告警卡片说明。无功能变更，无需移植。ROS2 同名文档保留原位，原有 CAN 前端待办不变。 |
+| 2026-12-12 | ✅ 【上真机前 P0】`SEG 0` 局部停 422 修复（软件） | ➖ ROS2 专项 | `stop_holds.py` 与 `control.py` 统一停机和清锁的 SEG 0～14 校验，15 保留。侧栏、已登记坐标入口及微调页保留 0，按臂号定位轴。隔离 API 验证读取、拦截、清除、失败留锁、权限和目标隔离，现场待验。 |
+| 2026-12-12 | ✅ 【上真机前 P0】失压传感器编号归属修复（软件） | ➖ ROS2 专项 | `normalizer.py` 与 `finetuning_batch.py` 使用 ROS2 契约，将压力 31～35 分别对应机械臂 21～25。按发布格式模拟验证五臂、同 SEG 中止、跨臂与跨 SEG 隔离，真实报文及设备保护待验。 |
 | 2026-11-24 | **前后端分线（`mes_web` / `mes_web_ros2`）** | 本次 | 整目录复制 186 文件；端口 8000/5173 → 8001/5174；独立库 `ros_database_v2.db`；`ROS_VERSION=2`；`vite.config.ts` 支持 `VITE_DEV_PORT` |
 | 2026-11-24 | 数据库结构自动对齐 `ensure_schema()` | `d4d23f0` | 从 `models.py` 推导，两条线代码相同 |
 | 2026-11-24 | 数据库表结构文档 + 防漂移测试 | `d4d23f0` | `docs/ROS_MES_数据库表结构.md` 已随目录复制 |
@@ -59,6 +82,15 @@ ROS1 提交号填在「二、已完成」对应的行里；若该功能已提交
 | 2026-11-24 | **飞书接入模块**（云文档读取 + 多维表格镜像同步 + 知识库整体导出） | 未提交（工作区） | `app/integrations/feishu/`（client/fields/docs/sync/cli）、`tools/feishu_oauth.py`、`tests/test_feishu_integration.py`、`docs/飞书接入权限自查.md`、`docs/lark-cli安装与授权.md` 全部同步，含 `cli.py` 的 `mirror` 子命令（ROS1 522 行 / ROS2 522 行）。与 ROS 版本无关，纯标准库，不涉及 `models.py`；ROS2 线 18/18 测试通过。**剩余**：`.env` 里填飞书凭据后实测真实调用。`tools/lark_mcp_bundle/` 为可选官方 MCP 配置，按需再复制 |
 | 2026-11-24 | 飞书镜像库路径不再写死 ROS1 库名 | 未提交（工作区） | `app/integrations/feishu/sync.py` 的 `default_sqlite_path()`：原来兜底 `os.getcwd()/ros_database.db`，配置不可用时会静默写进 ROS1 的库。改为取不到 `DATABASE_URL` 就报错并提示用 `--db`。两条线同步改，`sync.py` 两边完全一致 |
 | 2026-11-30 | 清理未启用的飞书接入模块 | 未提交（工作区） | 两条线同步移除 `app/integrations/`、`tools/feishu_oauth.py`、`tools/lark_mcp_bundle/`、`tests/test_feishu_integration.py`、`.env.example`、两份飞书文档及 ROS1 线 3 个废弃 `_selftest_*.py` |
+| 2026-12-12 | 后端 SQLite `NullPool` 防连接池 inode 分裂 + 微调批次空记录保护与未预期异常堆栈落盘 | `f1d2367` | ROS2 提交 `e079837` / `49bfb9b`（Track A）+ `0574b96` / `fdaf8c3`（Track B）；① `app/db/database.py` 仅对文件型 SQLite 启用 `NullPool`（排除 `:memory:` 及共享内存 URI），避免运行中替换 `.db` 导致新旧 inode 混用；② `app/ros/finetuning_batch.py` 的 `_check()`/`_save()` 补 `row is None` 保护，`_execute()` 对非 `Halt` 异常打完整 `logger.exception` 堆栈并输出中文提示 |
+| 2026-12-12 | 伸缩轴自适应看门狗总上限调整为 3 分钟（120s → 180s） | `2f86daa` | ROS2 提交 `0574b96` / `fdaf8c3`；`mes_web_ros2/ros_mes_hou/app/ros/finetuning_batch.py` 已落地 `DEFAULT_MOTION_LIMITS["telescopic"].max_timeout = 180.0` 并补齐回归测试 |
+| 2026-12-12 | **【大一练手待办】编写 ROS2 专用自建库脚本（对应 ROS1 `sqlite_create.py`）** | `0c489f4`（参考 ROS1） | ROS2 提交 `e079837` / `49bfb9b` / `7d85070`；仓库根 `sqlite_create_v2.py` → `ros_database_v2.db` 已落地并加固（强制 `ROS_VERSION=2`、23 表 + 默认管理员/支持 `MES_ADMIN_PASSWORD` + V2 初始设备 `Module_id=0` / `Arm_id=21~25`、`--force` 临时库原子替换与 WAL/SHM 清理、隔离临时库 `check_schema_drift.py` 列层面零漂移）；与 `sqlite_create_ros2.py` 的统一入口收口事宜已另登待办 |
+| 2026-12-12 | 全局 CAN 连接状态后端常驻监听与鉴权推送（前端待移植） | `0c489f4` | ROS2 提交 `0574b96` / `fdaf8c3`（Track B）；后端 `can_status.py`、`rosbridge.py`、`control.py` 已移植并加固（含 `/can_status/ws` 登录态鉴权、握手日志前清空 ASGI `query_string` 与状态刷新）；前端顶栏胶囊与断线弹窗留在待办表，真实 ROS/真机现场联调待验证 |
+| 2026-12-12 | 超位与拒绝回执（`cmd_ack`）后端中文化翻译（前端待移植） | `0c489f4` | ROS2 提交 `0574b96` / `fdaf8c3`（Track B）；后端 `finetuning_batch.py` 已移植并加固 `rejection_message()` 与拒绝回执中文提示；前端弹窗与字典展示留在待办表，真实 ROS/真机现场联调待验证 |
+| 2026-12-12 | 跨模块逐台绑定、控制会话与作业级图纸下发后端（前端待移植） | `0c489f4` | ROS2 提交 `192279d` / `051ba25`（Track C）；后端 `module.py`（物理臂归一化去重与 ROS2 `21~25` 规范化）、`control_session.py`（同 SEG 冲突判定、损坏 `Bindings_json` 显式拒绝、统一 8 键 `bindings[]` 契约）、`coordination.py`（单模块/会话双路径作业级图纸下发）已完成并加固；前端三步工作台留在待办表，真实 ROS/真机现场联调待验证 |
+| 2026-12-12 | 按轴自适应进展看门狗后端（旋转/摆动 6/8/30s、伸缩 10/12/180s；前端进度条待移植） | `0c489f4` | ROS2 提交 `0574b96` / `fdaf8c3`（Track B）；后端 `finetuning_batch.py` 已落地并加固按轴自适应看门狗与回归测试；前端实时进度条留在待办表，真实 ROS/真机现场联调待验证 |
+| 2026-12-12 | 机械臂运动期防后端事件循环阻塞（SQLite WAL + 批次异步落库与检查节流；前端 `request.ts` 待移植） | `f1d2367` | ROS2 提交 `e079837` / `49bfb9b`（Track A）+ `0574b96` / `fdaf8c3`（Track B）；① `app/db/database.py` 仅对文件型 SQLite 启用 `WAL / synchronous=NORMAL / busy_timeout=30000`；② `BatchManager._execute()` 全部 DB 读写改走 `asyncio.to_thread` 且 `_check()` 结合 `_state_epoch` 按 `0.25s` 节流；前端 `request.ts` 超时/断联提示去重留在待办表，真实 ROS/真机现场联调待验证 |
+| 2026-12-12 | 后端请求日志取消截断、query 脱敏、操作员上下文与微调保存/校零日志（控制侧日志待补） | `f1d2367` | ROS2 提交 `e079837` / `49bfb9b`（Track A）；已完成 `RouterFormatter` 取消 34 字符截断、`request_log.py` query 敏感参数脱敏与超长截断、操作员 `ContextVar`（下沉 `app/core/auth_context.py` 解开分层倒置）、`finetuning.py` 保存/校零日志与 `test_logging_completeness`；绑定/会话/图纸/批次拦截等控制侧业务日志留在待办表 |
 
 ---
 
@@ -154,15 +186,15 @@ ROS1 提交号填在「二、已完成」对应的行里；若该功能已提交
 
 ## 五、清单本身的同步
 
-本清单是**手动维护**的，没有自动化校验。为防止遗漏，登记义务写在三个入口：
+本清单由开发者或负责改动的 AI 维护。仓库根的 [只读脚本](../../tools/check_docs.py)辅助核对新增结构问题、来源号和登记遗漏。PR 试行只提醒文档问题，功能对应关系和剩余验收仍须按三个入口复核。
 
-- 仓库级 [`../AGENTS.md`](../AGENTS.md)「改完必须做的两件事」——AI/新人进仓库最先读到的位置。
-- ROS1 线 [`../../mes_web/AGENTS.md`](../../mes_web/AGENTS.md)「与 ROS2 线的关系」一节。
+- 仓库级 [`../../AGENTS.md`](../../AGENTS.md)「交付前的文档核查」。
+- ROS1 线 [`../../mes_web/AGENTS.md`](../../mes_web/AGENTS.md)「文档维护」一节。
 - 本目录 [`../AGENTS.md`](../AGENTS.md)「文档维护」一节。
 
-建议在 ROS1 线提交时，commit message 末尾加 `[需移植ROS2]` 标记，方便 `git log --grep` 检索。
+ROS1 来源提交的首行标题末尾或完整说明末尾加 `[需移植ROS2]` 标记，单独补号的提交无需再加。
 
 ```bash
-# 查所有需要移植的提交
+# 查带标记的 ROS1 来源，是否需要功能移植以清单为准
 git log --grep="\[需移植ROS2\]" --oneline
 ```

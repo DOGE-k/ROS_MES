@@ -12,6 +12,10 @@ const { descriptor } = parse(fs.readFileSync(new URL('../src/components/Main/Loc
 const script = ts.transpileModule(descriptor.scriptSetup.content, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
+const encoding = {};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync(new URL('../src/api/deviceEncoding.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText, { exports: encoding });
 
 function setup(t, options = {}) {
   const mounted = [], timers = [], messages = [], emits = [];
@@ -39,7 +43,7 @@ Object.assign(module.exports, {
       if (name === '@/api/rosApi') return {
         async getDeviceListApi() {
           calls.moduleReads++;
-          return { data: options.modules || [{ Device_ID: 17, Moduledescript: '一号模块' }, { Device_ID: 18 }] };
+          return { data: options.modules || [{ Device_ID: 14, Moduledescript: '一号模块' }, { Device_ID: 1 }] };
         },
         async getUnitsByDeviceApi(deviceId) {
           calls.unitReads.push(deviceId);
@@ -48,13 +52,10 @@ Object.assign(module.exports, {
       };
       if (name === '@/api/session') return {
         async getControlSession() {
-          return { data: { session: options.session === undefined ? { module_id: 17 } : options.session, latest: null, reason: null } };
+          return { data: { session: options.session === undefined ? { module_id: 14 } : options.session, latest: null, reason: null } };
         },
       };
-      if (name === '@/api/deviceEncoding') return {
-        armIndexFromUnitId: unitId => (Number(unitId) === 64 ? 2 : 1),
-        axisDeviceId: (armIndex, parameter) => (armIndex - 1) * 3 + { rotation: 1, swing: 2, telescopic: 3 }[parameter],
-      };
+      if (name === '@/api/deviceEncoding') return encoding;
       if (name === '@/api/localStop') return {
         async getLocalStopHolds() {
           calls.holdReads++;
@@ -64,7 +65,7 @@ Object.assign(module.exports, {
         async requestLocalStop(payload) {
           calls.stops.push(payload);
           if (options.stopError) throw options.stopError;
-          return { code: 200, message: '模块 17 局部停指令已发送；设备是否停止待确认', data: { id: 1, module_id: payload.module_id } };
+          return { code: 200, message: '模块 14 局部停指令已发送；设备是否停止待确认', data: { id: 1, module_id: payload.module_id } };
         },
         async clearLocalStopHolds(moduleId) {
           calls.clearModule.push(moduleId);
@@ -85,8 +86,8 @@ test('opening the panel preselects the fine-tuning session module and its arms',
 
   assert.equal(h.page.visible.value, true);
   assert.equal(h.page.modules.value.length, 2);
-  assert.equal(h.page.moduleId.value, 17);
-  assert.deepEqual(h.calls.unitReads, [17]);
+  assert.equal(h.page.moduleId.value, 14);
+  assert.deepEqual(h.calls.unitReads, [14]);
   assert.equal(h.page.units.value.length, 2);
   assert.equal(h.page.unitId.value, 32);
   // 轮询到的记录数回传给侧栏徽标
@@ -101,7 +102,7 @@ test('module stop posts scope=module with the polled connection revision', async
 
   assert.equal(h.calls.stops.length, 1);
   assert.equal(h.calls.stops[0].scope, 'module');
-  assert.equal(h.calls.stops[0].module_id, 17);
+  assert.equal(h.calls.stops[0].module_id, 14);
   assert.equal(h.calls.stops[0].connection_revision, 0);
   assert.equal(h.calls.stops[0].device_id, undefined);
   assert.equal(h.messages[0][0], 'warning');
@@ -120,7 +121,7 @@ test('arm stop posts scope=arm with the arm index instead of an axis number', as
   await h.page.sendStop();
 
   assert.equal(h.calls.stops[0].scope, 'arm');
-  assert.equal(h.calls.stops[0].module_id, 17);
+  assert.equal(h.calls.stops[0].module_id, 14);
   // device_id 传臂号 1~5，不是 V2 轴号
   assert.equal(h.calls.stops[0].device_id, 2);
 });
@@ -136,8 +137,39 @@ test('without a module or arm the panel refuses to send', async t => {
   assert.equal(h.calls.stops.length, 0);
 });
 
+test('SEG 0 from session survives selection, module/arm stops and clearing', async t => {
+  const h = setup(t, {
+    modules: [{ Device_ID: 14 }, { Device_ID: 0 }, {}, { Device_ID: null }, { Device_ID: 15 }, { Device_ID: -1 }],
+    session: { module_id: 0 },
+    units: [{ Module_id: 0, Arm_id: 25, Unit_id: 1 }, { Module_id: 14, Arm_id: 22, Unit_id: 2 },
+      { Module_id: 0, Arm_id: 32 }, { Module_id: 0, Arm_id: 23, Del_flag: true }],
+  });
+  await h.page.open();
+  assert.deepEqual(Array.from(h.page.modules.value, item => item.id), [14, 0]);
+  assert.equal(h.page.moduleId.value, 0);
+  assert.deepEqual(h.calls.unitReads, [0]);
+  assert.equal(h.page.unitId.value, 25);
+  assert.equal(h.page.units.value.length, 1);
+  await h.page.sendStop();
+  h.page.scope.value = 'arm';
+  await h.page.sendStop();
+  assert.deepEqual(h.calls.stops.map(p => [p.module_id, p.scope, p.device_id]), [[0, 'module', undefined], [0, 'arm', 5]]);
+  await h.page.clearHold({ module_id: 0, scope: 'module' });
+  assert.deepEqual(h.calls.clearModule, [0]);
+});
+
+test('no selection or malformed target never means SEG 0', async t => {
+  const h = setup(t, { modules: [{ Device_ID: 0 }, { Device_ID: 1 }], session: {} });
+  await h.page.open();
+  assert.equal(h.page.moduleId.value, null);
+  await h.page.sendStop();
+  await h.page.clearHold({ module_id: null, scope: 'module' });
+  assert.deepEqual(h.calls.stops, []);
+  assert.deepEqual(h.calls.clearModule, []);
+});
+
 test('holds are reported to the sidebar and cleared by module', async t => {
-  const held = { id: 9, mode: 'real', scope: 'module', module_id: 17, device_id: null, state: 'sent',
+  const held = { id: 9, mode: 'real', scope: 'module', module_id: 14, device_id: null, state: 'sent',
     message: null, created_at: '2026-11-11 20:30:00', cleared_at: null, cleared_reason: null, active: true };
   const h = setup(t, { holds: [held] });
   h.mount();
@@ -148,7 +180,7 @@ test('holds are reported to the sidebar and cleared by module', async t => {
 
   await h.page.clearHold(held);
 
-  assert.deepEqual(h.calls.clearModule, [17]);
+  assert.deepEqual(h.calls.clearModule, [14]);
   assert.equal(h.page.holds.value.length, 0);
   assert.deepEqual(h.emits.at(-1), { event: 'count', value: 0 });
   assert.equal(h.messages.at(-1)[0], 'success');

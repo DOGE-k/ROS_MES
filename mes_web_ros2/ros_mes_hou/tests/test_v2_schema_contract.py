@@ -9,6 +9,7 @@ from unittest.mock import patch
 from sqlalchemy import create_engine, event, inspect, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
 
 from app.core.device_catalog import get_device_config
 from app.crud.finetuning import save_fine_tuning_config
@@ -66,7 +67,8 @@ class V2ContractTest(unittest.TestCase):
 
 class V2ForeignKeyWritesTest(unittest.TestCase):
     def setUp(self):
-        self.engine = create_engine('sqlite://')
+        # 批次读写会切至工作线程，所有会话必须看到同一个隔离库及外键约束。
+        self.engine = create_engine('sqlite://', connect_args={'check_same_thread': False}, poolclass=StaticPool)
         @event.listens_for(self.engine, 'connect')
         def enable_fk(connection, _):
             connection.execute('PRAGMA foreign_keys=ON')

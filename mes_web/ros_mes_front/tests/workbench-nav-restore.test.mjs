@@ -1,0 +1,1202 @@
+import fs from 'node:fs';
+import vm from 'node:vm';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { parse } from '@vue/compiler-sfc';
+import ts from 'typescript';
+import * as vue from 'vue';
+import * as pinia from 'pinia';
+
+function evaluate(source, dependencies, globals = {}, bindings = '') {
+  const script = ts.transpileModule(source.replaceAll('import.meta.env', '({})'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText;
+  const module = { exports: {} };
+  vm.runInNewContext(script + '\n' + bindings, {
+    module,
+    exports: module.exports,
+    ...globals,
+    require(name) {
+      if (name in dependencies) return dependencies[name];
+      throw new Error(`Unexpected dependency: ${name}`);
+    },
+  });
+  return module.exports;
+}
+
+const read = (path) => fs.readFileSync(new URL(path, import.meta.url), 'utf8');
+
+const workbenchDescriptor = parse(read('../src/components/Main/ModulePage/ModuleManagement.vue')).descriptor;
+const fineTuningDescriptor = parse(read('../src/components/Main/ModulePage/FineTuningPage.vue')).descriptor;
+const encoding = evaluate(read('../src/api/deviceEncoding.ts'), {});
+const feedbackState = evaluate(read('../src/api/feedbackState.ts'), {});
+const drawingBaseline = evaluate(read('../src/api/drawingBaseline.ts'), {});
+const tuningTotals = evaluate(read('../src/api/tuningTotals.ts'), {});
+const debugModule = evaluate(read('../src/stores/debugSettings.ts'), { vue, pinia });
+
+const WORKBENCH_BINDINGS = `Object.assign(module.exports, {
+  activeStep, connectionRevision, drawingMode, skipDrawingMode,
+  selectedCell, inputX, inputY, currentModuleId, currentDeviceId,
+  heldSession, sessionAdopted, sessionBusy, activeSessionId, sessionBindings, totalBoundArms,
+  selectedUnitId, bindingBusy, handleBindSingleArm,
+  drawingOptions, selectedDrawingKey, drawingBusy, drawingDispatchStatus, drawingDispatchError,
+  drawingDispatched, drawingSimulated, pointCloudViews, step2WsConnected, step2Baselines, step2ArmRows,
+  sessionVerifyError, sessionVerifyBusy, retrySessionVerification,
+  goStep1, goStep2, handleDispatchDrawing, enterFineTuningForArm, enterFineTuningStep,
+  adoptHeldSession, handleResumeSessionDirect, handleCloseSession, handleConnectionChanged, loadInitialData,
+});`;
+
+const FINETUNING_BINDINGS = `Object.assign(module.exports, {
+  isReady, busy, initConfig, initDialogVisible,
+  armList, armProfiles, armIdList, selectedArmRowId, pointCloudViews,
+  confirmInitConfig, handleArmSwitch, switchToBoundArm, confirmAdjustments,
+  batchState, applyBatch, applyFeedback, openDrawingDialog,
+  confirmedSeg, confirmedUnitIds, feedbackMarks,
+  displayAxisTotal, displayAxisActualTotal, tuningTotals,
+  drawingBaselines, activeDrawingBaseline,
+  activeSession, resumedFromSession, sessionVerifyError, sessionVerifyBusy,
+  retrySessionVerification, tryResumeSession, goBack, goToWorkbenchStep, endSession, connectionChanged,
+});
+Object.defineProperty(module.exports, 'isDebugMode', { get: () => isDebugMode.value });`;
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
+function memoryStorage(seed = {}) {
+  const map = new Map(Object.entries(seed).map(([k, v]) => [k, String(v)]));
+  return {
+    getItem: (key) => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => { map.set(key, String(value)); },
+    removeItem: (key) => { map.delete(key); },
+    key: (index) => Array.from(map.keys())[index] ?? null,
+    clear: () => map.clear(),
+    get length() { return map.size; },
+    dump: () => Object.fromEntries(map),
+  };
+}
+
+function makeSession(overrides = {}) {
+  const bindings = overrides.bindings ?? [
+    { module_id: 17, device_id: 17, x: 1, y: 1, seg: 0, unit_ids: [32] },
+  ];
+  const primary = bindings[0];
+  return {
+    id: 'sess-1',
+    module_id: primary.module_id,
+    device_id: primary.device_id,
+    x: primary.x,
+    y: primary.y,
+    seg: primary.seg,
+    unit_ids: [...primary.unit_ids],
+    bindings,
+    connection_revision: 1,
+    creator_id: 1,
+    created_at: '2026-12-09T00:00:00Z',
+    last_active_at: '2026-12-09T00:00:00Z',
+    expires_at: null,
+    invalidated_at: null,
+    invalid_reason: null,
+    ...overrides,
+  };
+}
+
+function completedRelativeBatch(payload, startPosition) {
+  const params = ['rotation', 'swing', 'telescopic'];
+  return {
+    id: payload.request_id,
+    request_id: payload.request_id,
+    module_id: payload.module_id,
+    unit_id: payload.unit_id,
+    seg: payload.module_id === 17 ? 0 : 1,
+    status: 'completed',
+    message: 'completed',
+    target_locked: false,
+    steps: payload.adjustments.map((item) => ({
+      ...item,
+      device_id: (payload.unit_id / 32 - 1) * 3 + params.indexOf(item.parameter_name) + 1,
+      status: 'completed',
+      start_position: startPosition,
+      expected_position: startPosition + item.position,
+    })),
+  };
+}
+
+/**
+ * 模拟同一个浏览器标签页内的共享 Pinia 容器、Storage、后端状态与挂载/卸载周期。
+ * - 切侧边栏 = 卸载当前页面，再挂载目标页面（复用同一 Pinia 容器）
+ * - F5 刷新 = 新建 Pinia 容器（保留 localStorage / sessionStorage）
+ */
+function createTabEnv(t, options = {}) {
+  const container = options.container || pinia.createPinia();
+  pinia.setActivePinia(container);
+
+  const localStore = options.localStorage || memoryStorage(
+    options.sessionHoldEnabled
+      ? { 'mes.finetuning.session.settings': JSON.stringify({ enabled: true, ttlMinutes: 30 }) }
+      : {},
+  );
+  const snapshotStore = options.sessionStorage || memoryStorage(options.initialSnapshots || {});
+
+  const sessionModule = evaluate(
+    read('../src/stores/fineTuningSession.ts'),
+    { vue, pinia },
+    { localStorage: localStore, sessionStorage: snapshotStore },
+  );
+  const sessionStore = sessionModule.useFineTuningSessionStore(container);
+  const debugSettings = debugModule.useDebugSettingsStore(container);
+  debugSettings.skipDrawingBinding = Boolean(options.skipDrawingBinding);
+
+  let now = 1000;
+  let currentRevision = options.revision ?? 1;
+  let currentDrawingMode = options.drawingMode ?? 'real';
+  let activeBackendSession = options.initialSession ?? null;
+  let resumeBehavior = options.resumeBehavior ?? null; // (id) => { valid, reason, session } | throws
+  let coordinateBehavior = options.coordinateBehavior ?? null;
+  let createModuleBehavior = options.createModuleBehavior ?? null;
+
+  const calls = {
+    getControlSession: 0,
+    resumeControlSession: [],
+    closeControlSession: [],
+    createModule: [],
+    sendCoordination: [],
+    submitFineTuningBatch: [],
+    step2Sockets: [],
+    ftSockets: [],
+  };
+
+  const drawings = options.drawings ?? [
+    { drawingId: 7, drawingName: '图纸 A', drawingSource: 'database' },
+    { drawingId: 9, drawingName: '图纸 B', drawingSource: 'database' },
+  ];
+
+  const unitsByDevice = options.unitsByDevice ?? {
+    17: [{ id: 1, Unit_ID: 32 }, { id: 2, Unit_ID: 64 }],
+    18: [{ id: 3, Unit_ID: 32 }, { id: 4, Unit_ID: 64 }],
+  };
+
+  const sessionApi = {
+    SESSION_REASON_LABELS: {
+      closed: '已结束',
+      superseded: '已被新的握手取代',
+      connection_changed: '连接设置已变更',
+      expired: '已超过保持时长',
+      missing: '没有可续接的记录',
+    },
+    async getControlSession() {
+      calls.getControlSession += 1;
+      return { data: { session: activeBackendSession, latest: activeBackendSession, reason: null } };
+    },
+    async resumeControlSession(id) {
+      calls.resumeControlSession.push(id);
+      if (resumeBehavior) {
+        return { data: await resumeBehavior(id) };
+      }
+      if (activeBackendSession && activeBackendSession.id === id) {
+        return { data: { valid: true, reason: null, session: activeBackendSession } };
+      }
+      return { data: { valid: false, reason: 'missing', session: null } };
+    },
+    async closeControlSession(id) {
+      calls.closeControlSession.push(id);
+      if (activeBackendSession?.id === id) activeBackendSession = null;
+      return { data: { id } };
+    },
+  };
+
+  const mountWorkbench = async (initialQuery = {}) => {
+    const routeQuery = { ...initialQuery };
+    const navigations = [];
+    const replacements = [];
+    const warnings = [];
+    const errors = [];
+    const messages = [];
+    const mounted = [];
+    const unmounted = [];
+    const timers = new Map();
+    const windowEvents = new Map();
+    let timerSeq = 0;
+
+    class Step2Socket {
+      static OPEN = 1;
+      constructor(url) {
+        this.url = url;
+        this.readyState = 1;
+        this.closed = false;
+        calls.step2Sockets.push(this);
+      }
+      close() {
+        this.closed = true;
+        this.readyState = 3;
+        this.onclose?.();
+      }
+      receive(data) {
+        this.onmessage?.({ data: JSON.stringify(data) });
+      }
+    }
+
+    const scope = vue.effectScope();
+    let didUnmount = false;
+    const unmount = () => {
+      if (didUnmount) return;
+      didUnmount = true;
+      while (unmounted.length) unmounted.pop()();
+      scope.stop();
+    };
+    t.after(unmount);
+
+    const page = scope.run(() =>
+      evaluate(
+        workbenchDescriptor.scriptSetup.content,
+        {
+          vue: {
+            ...vue,
+            onMounted: (cb) => mounted.push(cb),
+            onBeforeUnmount: (cb) => unmounted.push(cb),
+          },
+          'vue-router': {
+            useRoute: () => ({ query: routeQuery }),
+            useRouter: () => ({
+              push: (to) => { navigations.push(to); },
+              replace: (to) => {
+                replacements.push(to);
+                if (to && typeof to === 'object' && to.path === '/ModuleManagement') {
+                  Object.keys(routeQuery).forEach((k) => delete routeQuery[k]);
+                  Object.assign(routeQuery, to.query || {});
+                }
+              },
+            }),
+          },
+          'element-plus': {
+            ElMessageBox: { confirm: async () => {} },
+            ElMessage: {
+              success: (text) => messages.push(['success', text]),
+              info: (text) => messages.push(['info', text]),
+              warning: (text) => warnings.push(text),
+              error: (text) => errors.push(text),
+            },
+          },
+          '@/api/rosApi': {
+            getDeviceListApi: async () => [
+              { Device_ID: 17, DeviceAddress: '17' },
+              { Device_ID: 18, DeviceAddress: '18' },
+            ],
+            getModuleSegMap: async () => ({ data: { mapping: { '17': 0, '18': 1 } } }),
+            getUnitsByDeviceApi: async (deviceId) => ({ data: unitsByDevice[deviceId] || [] }),
+            createModule: async (payload) => {
+              calls.createModule.push(payload);
+              if (createModuleBehavior) return createModuleBehavior(payload);
+              const existingBindings = activeBackendSession && payload.session_id === activeBackendSession.id
+                ? activeBackendSession.bindings.map((b) => ({ ...b, unit_ids: [...b.unit_ids] }))
+                : [];
+              const found = existingBindings.find((b) => b.module_id === payload.module_id);
+              const seg = payload.module_id === 17 ? 0 : 1;
+              if (found) {
+                for (const uid of payload.unit_ids) {
+                  if (!found.unit_ids.includes(uid)) found.unit_ids.push(uid);
+                }
+              } else {
+                existingBindings.push({
+                  module_id: payload.module_id,
+                  device_id: payload.device_id,
+                  x: payload.x,
+                  y: payload.y,
+                  seg,
+                  unit_ids: [...payload.unit_ids],
+                });
+              }
+              const sessionId = payload.session_id || 'sess-1';
+              activeBackendSession = makeSession({
+                id: sessionId,
+                connection_revision: currentRevision,
+                bindings: existingBindings,
+              });
+              return {
+                code: 200,
+                data: {
+                  session_id: activeBackendSession.id,
+                  seg,
+                  connection_revision: currentRevision,
+                  session: activeBackendSession,
+                },
+              };
+            },
+            getFineTuningDrawingOptions: async () => ({ data: drawings }),
+            sendCoordination: async (payload) => {
+              calls.sendCoordination.push(payload);
+              if (coordinateBehavior) return coordinateBehavior(payload);
+              return {
+                code: 200,
+                simulated: false,
+                views: {
+                  top: '/api/coordination/views/top',
+                  front: '/api/coordination/views/front',
+                  side: '/api/coordination/views/side',
+                },
+              };
+            },
+          },
+          '@/api/connectionSettings': {
+            getConnectionSettings: async () => ({
+              data: { revision: currentRevision, drawing_mode: currentDrawingMode },
+            }),
+          },
+          '@/api/deviceEncoding': encoding,
+          '@/api/drawingBaseline': drawingBaseline,
+          '@/api/tuningTotals': tuningTotals,
+          '@/api/session': sessionApi,
+          '@/stores/debugSettings': debugModule,
+          '@/stores/fineTuningSession': sessionModule,
+        },
+        {
+          window: {
+            location: { protocol: 'http:', host: 'localhost' },
+            addEventListener: (name, cb) => windowEvents.set(name, cb),
+            removeEventListener: (name) => windowEvents.delete(name),
+          },
+          performance: { now: () => now },
+          setInterval: (cb) => {
+            const id = ++timerSeq;
+            timers.set(id, cb);
+            return id;
+          },
+          clearInterval: (id) => timers.delete(id),
+          WebSocket: Step2Socket,
+          console: { warn() {}, error() {}, log() {} },
+        },
+        WORKBENCH_BINDINGS,
+      ),
+    );
+
+    // 触发 onMounted（其内部调用 void loadInitialData()），并等待其异步队列完成
+    mounted.forEach((cb) => cb());
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+
+    return {
+      page,
+      routeQuery,
+      navigations,
+      replacements,
+      warnings,
+      errors,
+      messages,
+      timers,
+      windowEvents,
+      unmount,
+      tickTimers(ms) {
+        now += ms;
+        timers.forEach((cb) => cb());
+      },
+    };
+  };
+
+  const mountFineTuning = async (initialQuery = {}) => {
+    const routeQuery = { ...initialQuery };
+    const navigations = [];
+    const warnings = [];
+    const errors = [];
+    const messages = [];
+    const mounted = [];
+    const unmounted = [];
+    const timers = new Map();
+    const timeouts = new Map();
+    const windowEvents = new Map();
+    let timerSeq = 0;
+    let timeoutSeq = 0;
+
+    class FtSocket {
+      constructor(url) {
+        this.url = url;
+        this.closed = false;
+        calls.ftSockets.push(this);
+      }
+      close() {
+        this.closed = true;
+        this.onclose?.();
+      }
+      receive(data) {
+        this.onmessage?.({ data: JSON.stringify(data) });
+      }
+    }
+
+    const scope = vue.effectScope();
+    let didUnmount = false;
+    const unmount = () => {
+      if (didUnmount) return;
+      didUnmount = true;
+      while (unmounted.length) unmounted.pop()();
+      scope.stop();
+    };
+    t.after(unmount);
+
+    const page = scope.run(() =>
+      evaluate(
+        fineTuningDescriptor.scriptSetup.content,
+        {
+          vue: {
+            ...vue,
+            onMounted: (cb) => mounted.push(cb),
+            onBeforeUnmount: (cb) => unmounted.push(cb),
+          },
+          'vue-router': {
+            useRoute: () => ({ query: routeQuery }),
+            useRouter: () => ({
+              push: (to) => navigations.push(to),
+              replace: (to) => navigations.push(to),
+            }),
+          },
+          'element-plus': {
+            ElMessageBox: { confirm: async () => {}, alert: async () => {} },
+            ElMessage: {
+              success: (text) => messages.push(['success', text]),
+              info: (text) => messages.push(['info', text]),
+              warning: (text) => warnings.push(text),
+              error: (text) => errors.push(text),
+            },
+          },
+          '@element-plus/icons-vue': { ArrowLeft: {} },
+          '@/api/rosApi': {
+            getUnitsByDeviceApi: async (deviceId) => ({ data: unitsByDevice[deviceId] || [] }),
+            getFineTuningDrawingOptions: async () => ({ data: drawings }),
+            getSensorsByUnitApi: async (rowId) => ({
+              data: [{ id: 100 + rowId, sensor_ID: rowId * 32 + 17, Unit_address: 0 }],
+            }),
+            createModule: async (payload) => {
+              calls.createModule.push(payload);
+              return { code: 200, data: { seg: 0, confirmations: payload.unit_ids.map((uid) => ({ unit_id: uid, confirmed: true })) } };
+            },
+            sendCoordination: async (payload) => {
+              calls.sendCoordination.push(payload);
+              return { code: 200, views: { front: '/api/coordination/views/front' } };
+            },
+            submitFineTuningBatch: async (payload) => {
+              calls.submitFineTuningBatch.push(payload);
+              const startPos = Number(page.armList.device[0].current || 0);
+              return { code: 200, data: completedRelativeBatch(payload, startPos) };
+            },
+            getFineTuningBatch: async () => ({ data: null }),
+            getFineTuningBatchByRequest: async () => ({ data: null }),
+            getActiveFineTuningBatch: async () => ({ data: null }),
+            interruptFineTuningBatch: async () => ({ data: null }),
+            acknowledgeFineTuningBatch: async () => ({ data: null }),
+            markFineTuningAxisOutcome: async () => ({ data: null }),
+            saveFineTuningConfig: async () => ({ code: 200 }),
+          },
+          '@/api/connectionSettings': {
+            getConnectionSettings: async () => ({
+              data: {
+                revision: currentRevision,
+                drawing_mode: debugSettings.skipDrawingBinding ? 'skip' : currentDrawingMode,
+                finetuning_preflight_enabled: true,
+              },
+            }),
+          },
+          '@/api/noRosDebug': { noRosDebug: false },
+          '@/api/session': sessionApi,
+          '@/api/localStop': {
+            requestLocalStop: async () => ({ code: 200, data: {} }),
+            getLocalStopHolds: async () => ({ data: { holds: [] } }),
+            clearLocalStopHolds: async () => ({ data: { cleared: 0 } }),
+          },
+          '@/stores/fineTuningSession': sessionModule,
+          '@/stores/debugSettings': debugModule,
+          '@/api/deviceEncoding': encoding,
+          '@/api/feedbackState': feedbackState,
+          '@/api/drawingBaseline': drawingBaseline,
+          '@/api/tuningTotals': tuningTotals,
+        },
+        {
+          window: {
+            location: { protocol: 'http:', host: 'localhost' },
+            addEventListener: (name, cb) => windowEvents.set(name, cb),
+            removeEventListener: (name) => windowEvents.delete(name),
+          },
+          performance: { now: () => now },
+          setInterval: (cb) => {
+            const id = ++timerSeq;
+            timers.set(id, cb);
+            return id;
+          },
+          clearInterval: (id) => timers.delete(id),
+          setTimeout: (cb, delay = 0) => {
+            const id = ++timeoutSeq;
+            timeouts.set(id, { cb, due: now + delay });
+            return id;
+          },
+          clearTimeout: (id) => timeouts.delete(id),
+          localStorage: localStore,
+          sessionStorage: snapshotStore,
+          WebSocket: FtSocket,
+          console: { warn() {}, error() {}, log() {} },
+        },
+        FINETUNING_BINDINGS,
+      ),
+    );
+
+    await mounted[0]();
+
+    return {
+      page,
+      routeQuery,
+      navigations,
+      warnings,
+      errors,
+      messages,
+      timers,
+      windowEvents,
+      unmount,
+      tickTimers(ms) {
+        now += ms;
+        timers.forEach((cb) => cb());
+      },
+    };
+  };
+
+  return {
+    container,
+    localStore,
+    snapshotStore,
+    sessionStore,
+    debugSettings,
+    calls,
+    mountWorkbench,
+    mountFineTuning,
+    getNow: () => now,
+    advanceNow: (ms) => { now += ms; },
+    setRevision: (rev) => { currentRevision = rev; },
+    setDrawingMode: (mode) => { currentDrawingMode = mode; },
+    setBackendSession: (s) => { activeBackendSession = s; },
+    setResumeBehavior: (fn) => { resumeBehavior = fn; },
+    setCoordinateBehavior: (fn) => { coordinateBehavior = fn; },
+    setCreateModuleBehavior: (fn) => { createModuleBehavior = fn; },
+  };
+}
+
+function sendStep2TriAxis(socket, seg, arm, positions) {
+  const kinds = ['rotation_axis_encoder', 'swing_axis_encoder', 'telescope_axis_encoder'];
+  positions.forEach((position, idx) => {
+    socket.receive({
+      module_id: seg,
+      module_id_space: 'seg',
+      device_id: (arm - 1) * 3 + idx + 1,
+      data_type: kinds[idx],
+      position,
+    });
+  });
+}
+
+function sendFtTriAxis(page, seg, arm, positions, revision = 1) {
+  const kinds = ['rotation_axis_encoder', 'swing_axis_encoder', 'telescope_axis_encoder'];
+  positions.forEach((position, idx) => {
+    page.applyFeedback({
+      module_id: seg,
+      module_id_space: 'seg',
+      device_id: (arm - 1) * 3 + idx + 1,
+      data_type: kinds[idx],
+      position,
+      connection_revision: revision,
+    });
+  });
+}
+
+// =====================================================================
+// 场景 1：02 下发图纸前离页（切侧边栏）再回来（会话保持关 & 开）
+// =====================================================================
+for (const sessionHoldEnabled of [false, true]) {
+  test(`step 02 before dispatch restores step 2, bindings and selected drawing after sidebar leave (sessionHold=${sessionHoldEnabled})`, async (t) => {
+    const env = createTabEnv(t, { sessionHoldEnabled });
+    const wb1 = await env.mountWorkbench();
+
+    // 01 绑定模块 17 臂 32
+    wb1.page.selectedUnitId.value = 32;
+    await wb1.page.handleBindSingleArm();
+    assert.equal(wb1.page.activeSessionId.value, 'sess-1');
+    assert.equal(wb1.page.totalBoundArms.value, 1);
+
+    // 进入 02 并选定图纸 B（不点下发）
+    await wb1.page.goStep2();
+    wb1.page.selectedDrawingKey.value = 'database:9';
+    await vue.nextTick();
+    assert.equal(wb1.page.activeStep.value, 2);
+    assert.equal(wb1.page.drawingDispatched.value, false);
+    assert.equal(wb1.routeQuery.step, '2');
+    assert.equal(wb1.routeQuery.session, 'sess-1');
+
+    // 切侧边栏离页：卸载组件，WS 与定时器必须关闭
+    const ws1 = env.calls.step2Sockets.at(-1);
+    wb1.unmount();
+    assert.equal(ws1.closed, true);
+    assert.equal(wb1.timers.size, 0);
+
+    // 再次点击侧边栏进入 /ModuleManagement（无 query）
+    const getCallsBeforeReturn = env.calls.getControlSession;
+    const wb2 = await env.mountWorkbench({});
+    assert.deepEqual(env.calls.resumeControlSession, ['sess-1']);
+    assert.equal(env.calls.getControlSession, getCallsBeforeReturn);
+    assert.equal(wb2.page.activeStep.value, 2);
+    assert.equal(wb2.page.activeSessionId.value, 'sess-1');
+    assert.equal(wb2.page.sessionBindings.value.length, 1);
+    assert.deepEqual(Array.from(wb2.page.sessionBindings.value[0].unit_ids), [32]);
+    assert.equal(wb2.page.selectedDrawingKey.value, 'database:9');
+    assert.equal(wb2.page.drawingDispatched.value, false);
+    assert.equal(wb2.page.drawingDispatchStatus.value, 'idle');
+    assert.equal(wb2.page.sessionAdopted.value, true);
+    // 零额外下发与握手
+    assert.equal(env.calls.sendCoordination.length, 0);
+    assert.equal(env.calls.createModule.length, 1);
+  });
+}
+
+// =====================================================================
+// 场景 2：02 下发图纸成功后、从未进过 03 就离页再回来（会话保持关 & 开）
+// =====================================================================
+for (const sessionHoldEnabled of [false, true]) {
+  test(`step 02 after dispatch (never entered step 03) restores dispatched status without counting away gap toward 10s lock (sessionHold=${sessionHoldEnabled})`, async (t) => {
+    const env = createTabEnv(t, { sessionHoldEnabled });
+    const wb1 = await env.mountWorkbench();
+
+    wb1.page.selectedUnitId.value = 32;
+    await wb1.page.handleBindSingleArm();
+    await wb1.page.goStep2();
+    wb1.page.selectedDrawingKey.value = 'database:7';
+    await wb1.page.handleDispatchDrawing();
+    assert.equal(env.calls.sendCoordination.length, 1);
+    assert.equal(wb1.page.drawingDispatched.value, true);
+    assert.equal(wb1.page.pointCloudViews.value.length, 3);
+
+    // 观察到运动 + 连续静止 5 秒（尚未锁定）
+    const ws1 = env.calls.step2Sockets.at(-1);
+    sendStep2TriAxis(ws1, 0, 1, [10, 4, 8]);
+    sendStep2TriAxis(ws1, 0, 1, [47.25, 6, 9]);
+    for (let s = 0; s < 5; s += 1) {
+      env.advanceNow(1000);
+      sendStep2TriAxis(ws1, 0, 1, [47.25, 6, 9]);
+      wb1.tickTimers(0);
+    }
+    const baselineBeforeLeave = wb1.page.step2Baselines['17:32'];
+    assert.equal(baselineBeforeLeave.status, 'settling');
+    assert.equal(baselineBeforeLeave.motionObserved, true);
+    assert.notEqual(baselineBeforeLeave.stableSince, null);
+
+    // 从未进过 03，直接离页并经过 20 秒无反馈时间
+    wb1.unmount();
+    assert.equal(ws1.closed, true);
+    env.advanceNow(20000);
+
+    // 切回 /ModuleManagement
+    const wb2 = await env.mountWorkbench({});
+    assert.equal(env.calls.resumeControlSession.at(-1), 'sess-1');
+    assert.equal(wb2.page.activeStep.value, 2);
+    assert.equal(wb2.page.drawingDispatched.value, true);
+    assert.equal(wb2.page.drawingDispatchStatus.value, 'dispatched');
+    assert.equal(wb2.page.selectedDrawingKey.value, 'database:7');
+    assert.equal(wb2.page.pointCloudViews.value.length, 3);
+    assert.equal(env.calls.sendCoordination.length, 1); // 零重复下发
+
+    // 关键：离页无反馈间隔绝不计入 10 秒静止锁定时长，stableSince 已重置为 null
+    const restoredBaseline = wb2.page.step2Baselines['17:32'];
+    assert.equal(restoredBaseline.confirmed, true);
+    assert.equal(restoredBaseline.motionObserved, true);
+    assert.equal(restoredBaseline.status, 'settling');
+    assert.equal(restoredBaseline.stableSince, null);
+
+    // 回来后重新开启 WS，只经过 6 秒绝不能秒锁
+    const ws2 = env.calls.step2Sockets.at(-1);
+    assert.notEqual(ws2, ws1);
+    assert.equal(ws2.closed, false);
+    sendStep2TriAxis(ws2, 0, 1, [47.25, 6, 9]);
+    for (let s = 0; s < 6; s += 1) {
+      env.advanceNow(1000);
+      sendStep2TriAxis(ws2, 0, 1, [47.25, 6, 9]);
+      wb2.tickTimers(0);
+    }
+    assert.equal(wb2.page.step2Baselines['17:32'].status, 'settling');
+
+    // 再继续 4 秒（凑满回来后的完整 10 秒）后锁定
+    for (let s = 0; s < 4; s += 1) {
+      env.advanceNow(1000);
+      sendStep2TriAxis(ws2, 0, 1, [47.25, 6, 9]);
+      wb2.tickTimers(0);
+    }
+    assert.equal(wb2.page.step2Baselines['17:32'].status, 'locked');
+    assert.deepEqual(Array.from(wb2.page.step2Baselines['17:32'].values), [47.25, 6, 9]);
+
+    // 锁定后再次离页并回来，已锁定基准完整保留
+    wb2.unmount();
+    const wb3 = await env.mountWorkbench({});
+    assert.equal(wb3.page.activeStep.value, 2);
+    assert.equal(wb3.page.step2Baselines['17:32'].status, 'locked');
+    assert.deepEqual(Array.from(wb3.page.step2Baselines['17:32'].values), [47.25, 6, 9]);
+    assert.equal(env.calls.sendCoordination.length, 1);
+  });
+}
+
+// =====================================================================
+// 场景 3：02 下发进行中（in-flight）离页再回来（会话保持关 & 开）
+// =====================================================================
+for (const sessionHoldEnabled of [false, true]) {
+  test(`step 02 in-flight dispatch blocks duplicate dispatch on return and reflects completion (sessionHold=${sessionHoldEnabled})`, async (t) => {
+    const inflight = deferred();
+    const env = createTabEnv(t, {
+      sessionHoldEnabled,
+      coordinateBehavior: () => inflight.promise,
+    });
+    const wb1 = await env.mountWorkbench();
+
+    wb1.page.selectedUnitId.value = 32;
+    await wb1.page.handleBindSingleArm();
+    await wb1.page.goStep2();
+    wb1.page.selectedDrawingKey.value = 'database:7';
+
+    const dispatchPromise = wb1.page.handleDispatchDrawing();
+    assert.equal(wb1.page.drawingDispatchStatus.value, 'dispatching');
+    assert.equal(wb1.page.drawingBusy.value, true);
+    assert.equal(env.calls.sendCoordination.length, 1);
+
+    // 下发尚未返回就离页
+    wb1.unmount();
+
+    // 请求仍在途中时回来
+    const wb2 = await env.mountWorkbench({});
+    assert.equal(wb2.page.activeStep.value, 2);
+    assert.equal(wb2.page.drawingDispatchStatus.value, 'dispatching');
+    assert.equal(wb2.page.drawingBusy.value, true);
+    assert.equal(wb2.page.drawingDispatched.value, false);
+
+    // 试图重复下发或强行进 03 均被阻止
+    await wb2.page.handleDispatchDrawing();
+    wb2.page.enterFineTuningStep();
+    assert.equal(env.calls.sendCoordination.length, 1);
+    assert.equal(wb2.navigations.length, 0);
+
+    // 原异步请求完成，回来的页面实例自动切为已下发
+    inflight.resolve({
+      code: 200,
+      simulated: false,
+      views: { top: '/api/coordination/views/top', front: '/api/coordination/views/front', side: '/api/coordination/views/side' },
+    });
+    await dispatchPromise;
+    await vue.nextTick();
+    assert.equal(wb2.page.drawingDispatchStatus.value, 'dispatched');
+    assert.equal(wb2.page.drawingDispatched.value, true);
+    assert.equal(wb2.page.drawingBusy.value, false);
+    assert.equal(wb2.page.pointCloudViews.value.length, 3);
+    assert.equal(wb2.page.step2Baselines['17:32'].confirmed, true);
+    assert.equal(env.calls.sendCoordination.length, 1);
+  });
+
+  test(`step 02 in-flight dispatch settling while away updates tab state before return (sessionHold=${sessionHoldEnabled})`, async (t) => {
+    const inflight = deferred();
+    const env = createTabEnv(t, {
+      sessionHoldEnabled,
+      coordinateBehavior: () => inflight.promise,
+    });
+    const wb1 = await env.mountWorkbench();
+    wb1.page.selectedUnitId.value = 32;
+    await wb1.page.handleBindSingleArm();
+    await wb1.page.goStep2();
+    wb1.page.selectedDrawingKey.value = 'database:7';
+
+    const dispatchPromise = wb1.page.handleDispatchDrawing();
+    wb1.unmount();
+
+    // 在用户仍在其他页面时，请求失败
+    inflight.reject({ response: { data: { detail: 'ROS 节点无响应' } } });
+    await dispatchPromise;
+
+    const wb2 = await env.mountWorkbench({});
+    assert.equal(wb2.page.activeStep.value, 2);
+    assert.equal(wb2.page.drawingDispatchStatus.value, 'failed');
+    assert.equal(wb2.page.drawingDispatched.value, false);
+    assert.match(wb2.page.drawingDispatchError.value, /ROS 节点无响应/);
+    assert.equal(wb2.page.step2Baselines['17:32'].status, 'failed');
+  });
+}
+
+// =====================================================================
+// 场景 4：03 姿态微调（含微调总量与实测总量）切侧边栏再回来（会话保持关 & 开）
+// =====================================================================
+for (const sessionHoldEnabled of [false, true]) {
+  test(`step 03 preserves requested and actual tuning totals across sidebar leave and return (sessionHold=${sessionHoldEnabled})`, async (t) => {
+    const env = createTabEnv(t, { sessionHoldEnabled });
+    const wb1 = await env.mountWorkbench();
+
+    wb1.page.selectedUnitId.value = 32;
+    await wb1.page.handleBindSingleArm();
+    await wb1.page.goStep2();
+    wb1.page.selectedDrawingKey.value = 'database:7';
+    await wb1.page.handleDispatchDrawing();
+
+    // 在 02 锁定基准后进入 03
+    const ws1 = env.calls.step2Sockets.at(-1);
+    sendStep2TriAxis(ws1, 0, 1, [10, 4, 8]);
+    sendStep2TriAxis(ws1, 0, 1, [47.25, 6, 9]);
+    for (let s = 0; s < 10; s += 1) {
+      env.advanceNow(1000);
+      sendStep2TriAxis(ws1, 0, 1, [47.25, 6, 9]);
+      wb1.tickTimers(0);
+    }
+    assert.equal(wb1.page.step2Baselines['17:32'].status, 'locked');
+
+    wb1.page.enterFineTuningForArm(17, 32);
+    const navToFt = wb1.navigations.at(-1);
+    assert.equal(navToFt.name, 'FineTuningPage');
+    wb1.unmount();
+
+    // 挂载 03 微调页并执行一次 +10° 微调
+    const ft1 = await env.mountFineTuning(navToFt.query);
+    sendFtTriAxis(ft1.page, 0, 1, [47.25, 6, 9]);
+    ft1.page.armList.device[0].adjust = 10;
+    await ft1.page.confirmAdjustments();
+    sendFtTriAxis(ft1.page, 0, 1, [57.10, 6, 9]);
+    assert.equal(ft1.page.displayAxisTotal(0), '+10.00°');
+    assert.equal(ft1.page.displayAxisActualTotal(0), '+9.85°');
+
+    // 切侧边栏离页（卸载 03，未点 goBack / goToWorkbenchStep）
+    const ftSocket1 = env.calls.ftSockets.at(-1);
+    ft1.unmount();
+    assert.equal(ftSocket1.closed, true);
+
+    if (!sessionHoldEnabled) {
+      // 关闭会话保持时，sessionStorage 不留微调累计（维持 F5 语义）
+      const rawStorage = env.snapshotStore.getItem('mes.finetuning.session.snapshot.sess-1');
+      if (rawStorage) {
+        assert.equal(JSON.parse(rawStorage).tuningTotals, undefined);
+      }
+    }
+
+    // 点侧边栏回到 /ModuleManagement → /resume 校验通过并自动跳回 03
+    const wbReturn = await env.mountWorkbench({});
+    const autoBackToFt = wbReturn.replacements.find((item) => item?.name === 'FineTuningPage');
+    assert.ok(autoBackToFt, 'should auto-redirect back to FineTuningPage');
+    assert.equal(autoBackToFt.query.session, 'sess-1');
+    assert.equal(Number(autoBackToFt.query.module_id), 17);
+    assert.equal(Number(autoBackToFt.query.unit_id), 32);
+    wbReturn.unmount();
+
+    // 挂载返回后的 03 微调页：微调总量与实测总量均不归零、不变 —，零额外指令
+    const ft2 = await env.mountFineTuning(autoBackToFt.query);
+    assert.equal(ft2.page.displayAxisTotal(0), '+10.00°');
+    assert.equal(ft2.page.displayAxisActualTotal(0), '+9.85°');
+    assert.equal(env.calls.sendCoordination.length, 1);
+    assert.equal(env.calls.submitFineTuningBatch.length, 1);
+    assert.equal(env.calls.createModule.length, 1);
+
+    // 显式点击步骤条返回 02，不应被弹回 03
+    ft2.page.goToWorkbenchStep(2);
+    const backToStep2 = ft2.navigations.at(-1);
+    assert.equal(backToStep2.path, '/ModuleManagement');
+    assert.equal(backToStep2.query.step, '2');
+    ft2.unmount();
+
+    const wbStep2 = await env.mountWorkbench(backToStep2.query);
+    assert.equal(wbStep2.page.activeStep.value, 2);
+    assert.equal(wbStep2.replacements.some((item) => item?.name === 'FineTuningPage'), false);
+    assert.equal(wbStep2.page.drawingDispatched.value, true);
+  });
+}
+
+// =====================================================================
+// 场景 5：异常与边界（网络报错、失效/关闭、同 revision 去重、superseded、跳图纸模式）
+// =====================================================================
+for (const sessionHoldEnabled of [false, true]) {
+  test(`temporary /resume network failure preserves workbench state, blocks dispatch and recovers on retry (sessionHold=${sessionHoldEnabled})`, async (t) => {
+    const env = createTabEnv(t, { sessionHoldEnabled });
+    const wb1 = await env.mountWorkbench();
+
+    wb1.page.selectedUnitId.value = 32;
+    await wb1.page.handleBindSingleArm();
+    await wb1.page.goStep2();
+    wb1.page.selectedDrawingKey.value = 'database:7';
+    await wb1.page.handleDispatchDrawing();
+    wb1.unmount();
+
+    // 模拟临时 503 网络错误
+    env.setResumeBehavior(() => {
+      throw { response: { status: 503, data: { detail: '后端服务暂时不可用' } } };
+    });
+
+    const wb2 = await env.mountWorkbench({});
+    assert.match(wb2.page.sessionVerifyError.value, /会话核对失败/);
+    assert.equal(wb2.page.activeStep.value, 2);
+    assert.equal(wb2.page.activeSessionId.value, 'sess-1');
+    assert.equal(wb2.page.drawingDispatched.value, true);
+    assert.ok(env.sessionStore.tabWorkflow);
+
+    // 核对未通过前，阻止再次下发图纸与进入微调
+    await wb2.page.handleDispatchDrawing();
+    wb2.page.enterFineTuningStep();
+    assert.equal(env.calls.sendCoordination.length, 1);
+    assert.equal(wb2.navigations.length, 0);
+
+    // 恢复后端后点击「重试核对」
+    env.setResumeBehavior(null);
+    await wb2.page.retrySessionVerification();
+    assert.equal(wb2.page.sessionVerifyError.value, '');
+    assert.equal(wb2.page.activeStep.value, 2);
+    assert.equal(wb2.page.drawingDispatched.value, true);
+    assert.equal(env.calls.sendCoordination.length, 1);
+  });
+
+  test(`temporary /resume failure on direct browser-back to step 03 keeps local state until retry succeeds (sessionHold=${sessionHoldEnabled})`, async (t) => {
+    const env = createTabEnv(t, { sessionHoldEnabled, drawingMode: 'skip', skipDrawingBinding: true });
+    const wb1 = await env.mountWorkbench();
+    wb1.page.selectedUnitId.value = 32;
+    await wb1.page.handleBindSingleArm();
+    wb1.page.enterFineTuningStep();
+    const ftQuery = wb1.navigations.at(-1).query;
+    wb1.unmount();
+
+    const ft1 = await env.mountFineTuning(ftQuery);
+    sendFtTriAxis(ft1.page, 0, 1, [100, 20, 30]);
+    ft1.page.armList.device[0].adjust = 5;
+    await ft1.page.confirmAdjustments();
+    sendFtTriAxis(ft1.page, 0, 1, [105, 20, 30]);
+    assert.equal(ft1.page.displayAxisTotal(0), '+5.00°');
+    ft1.unmount();
+
+    // 浏览器后退直达 03 时 /resume 临时报错
+    env.setResumeBehavior(() => { throw new Error('network timeout'); });
+    const ft2 = await env.mountFineTuning(ftQuery);
+    assert.match(ft2.page.sessionVerifyError.value, /会话核对失败/);
+    assert.equal(ft2.navigations.length, 0); // 不强退回 01
+    assert.equal(ft2.page.isReady.value, false);
+    assert.ok(env.sessionStore.tabWorkflow);
+
+    // 核对通过前暂禁微调
+    ft2.page.armList.device[0].adjust = 2;
+    await ft2.page.confirmAdjustments();
+    assert.equal(env.calls.submitFineTuningBatch.length, 1);
+
+    // 重试核对通过，恢复微调累计
+    env.setResumeBehavior(null);
+    await ft2.page.retrySessionVerification();
+    assert.equal(ft2.page.sessionVerifyError.value, '');
+    assert.equal(ft2.page.isReady.value, true);
+    assert.equal(ft2.page.displayAxisTotal(0), '+5.00°');
+    assert.equal(ft2.page.displayAxisActualTotal(0), '+5.00°');
+  });
+
+  test(`explicit close and /resume valid=false clear workflow with explicit reason and return to step 01 (sessionHold=${sessionHoldEnabled})`, async (t) => {
+    // 1) /resume 返回 expired
+    const envExpired = createTabEnv(t, { sessionHoldEnabled });
+    const wb1 = await envExpired.mountWorkbench();
+    wb1.page.selectedUnitId.value = 32;
+    await wb1.page.handleBindSingleArm();
+    await wb1.page.goStep2();
+    wb1.unmount();
+
+    envExpired.setResumeBehavior(() => ({ valid: false, reason: 'expired', session: null }));
+    const wb2 = await envExpired.mountWorkbench({});
+    assert.equal(wb2.page.activeStep.value, 1);
+    assert.equal(wb2.page.activeSessionId.value, null);
+    assert.equal(wb2.page.sessionBindings.value.length, 0);
+    assert.equal(envExpired.sessionStore.tabWorkflow, null);
+    assert.ok(wb2.warnings.some((w) => w.includes('已超过保持时长')));
+
+    // 2) /resume 返回 connection_changed
+    const envConn = createTabEnv(t, { sessionHoldEnabled });
+    const wbC1 = await envConn.mountWorkbench();
+    wbC1.page.selectedUnitId.value = 32;
+    await wbC1.page.handleBindSingleArm();
+    await wbC1.page.goStep2();
+    wbC1.unmount();
+
+    envConn.setResumeBehavior(() => ({ valid: false, reason: 'connection_changed', session: null }));
+    const wbC2 = await envConn.mountWorkbench({});
+    assert.equal(wbC2.page.activeStep.value, 1);
+    assert.equal(envConn.sessionStore.tabWorkflow, null);
+    assert.ok(wbC2.warnings.some((w) => w.includes('连接设置已变更')));
+
+    // 3) 主动点击结束会话
+    const envClose = createTabEnv(t, { sessionHoldEnabled });
+    const wbE1 = await envClose.mountWorkbench();
+    wbE1.page.selectedUnitId.value = 32;
+    await wbE1.page.handleBindSingleArm();
+    await wbE1.page.goStep2();
+    await wbE1.page.handleCloseSession();
+    assert.equal(wbE1.page.activeStep.value, 1);
+    assert.equal(envClose.sessionStore.tabWorkflow, null);
+    wbE1.unmount();
+
+    const wbE2 = await envClose.mountWorkbench({});
+    assert.equal(wbE2.page.activeStep.value, 1);
+    assert.equal(wbE2.page.activeSessionId.value, null);
+    assert.equal(envClose.calls.resumeControlSession.length, 0);
+  });
+
+  test(`ros-connection-changed ignores duplicate revision and only resets on real revision change (sessionHold=${sessionHoldEnabled})`, async (t) => {
+    const env = createTabEnv(t, { sessionHoldEnabled, revision: 3 });
+    const wb = await env.mountWorkbench();
+    wb.page.selectedUnitId.value = 32;
+    await wb.page.handleBindSingleArm();
+    await wb.page.goStep2();
+    wb.page.selectedDrawingKey.value = 'database:7';
+    await wb.page.handleDispatchDrawing();
+
+    // 同 revision=3 重复事件：绝不误清现场
+    wb.windowEvents.get('ros-connection-changed')({
+      detail: { revision: 3, drawing_mode: 'real' },
+    });
+    assert.equal(wb.page.activeStep.value, 2);
+    assert.equal(wb.page.activeSessionId.value, 'sess-1');
+    assert.equal(wb.page.drawingDispatched.value, true);
+    assert.ok(env.sessionStore.tabWorkflow);
+
+    // 真实 revision=4 变更：清空现场回 01
+    wb.windowEvents.get('ros-connection-changed')({
+      detail: { revision: 4, drawing_mode: 'real' },
+    });
+    assert.equal(wb.page.activeStep.value, 1);
+    assert.equal(wb.page.activeSessionId.value, null);
+    assert.equal(wb.page.drawingDispatched.value, false);
+    assert.equal(env.sessionStore.tabWorkflow, null);
+    assert.ok(wb.warnings.some((w) => w.includes('连接设置已变更')));
+  });
+
+  test(`skip-drawing mode restores step 03 and never wipes valid session on inapplicable ?step=2 (sessionHold=${sessionHoldEnabled})`, async (t) => {
+    const env = createTabEnv(t, { sessionHoldEnabled, drawingMode: 'skip', skipDrawingBinding: true });
+    const wb1 = await env.mountWorkbench();
+    wb1.page.selectedUnitId.value = 32;
+    await wb1.page.handleBindSingleArm();
+    wb1.page.enterFineTuningStep();
+    const ftQuery = wb1.navigations.at(-1).query;
+    wb1.unmount();
+
+    // 进入 03 并完成一次微调后离页
+    const ft1 = await env.mountFineTuning(ftQuery);
+    sendFtTriAxis(ft1.page, 0, 1, [50, 10, 20]);
+    ft1.page.armList.device[0].adjust = 3;
+    await ft1.page.confirmAdjustments();
+    sendFtTriAxis(ft1.page, 0, 1, [53, 10, 20]);
+    assert.equal(ft1.page.displayAxisTotal(0), '+3.00°');
+    ft1.unmount();
+
+    // 1) 从侧边栏回到 /ModuleManagement → 自动回到 03（保留微调累计）
+    const wbBack = await env.mountWorkbench({});
+    const autoFt = wbBack.replacements.find((item) => item?.name === 'FineTuningPage');
+    assert.ok(autoFt);
+    wbBack.unmount();
+
+    const ft2 = await env.mountFineTuning(autoFt.query);
+    assert.equal(ft2.page.displayAxisTotal(0), '+3.00°');
+    assert.equal(ft2.page.displayAxisActualTotal(0), '+3.00°');
+    ft2.unmount();
+
+    // 2) 显式访问不适用的 ?step=2&session=sess-1 → 明确提示，但保留有效绑定会话，不静默抹平
+    const wbStep2 = await env.mountWorkbench({ step: '2', session: 'sess-1' });
+    assert.equal(wbStep2.page.activeStep.value, 1);
+    assert.equal(wbStep2.page.activeSessionId.value, 'sess-1');
+    assert.equal(wbStep2.page.totalBoundArms.value, 1);
+    assert.ok(wbStep2.warnings.some((w) => w.includes('跳过图纸模式')));
+  });
+}
+
+test('rebinding with session hold enabled clears superseded orphan snapshot and never migrates tuningTotals', async (t) => {
+  const oldSession = makeSession({ id: 'sess-old', connection_revision: 1 });
+  const env = createTabEnv(t, {
+    sessionHoldEnabled: true,
+    initialSession: oldSession,
+    initialSnapshots: {
+      'mes.finetuning.session.snapshot.sess-old': JSON.stringify({
+        tuningTotals: {
+          '17:0:32': { schemaVersion: 2, generation: 'wb-old', origins: [null, null, null], sent: { 'b1:rotation': 12 } },
+        },
+      }),
+    },
+    createModuleBehavior: async (payload) => {
+      const nextSession = makeSession({
+        id: 'sess-new',
+        connection_revision: 1,
+        bindings: [{ module_id: payload.module_id, device_id: payload.device_id, x: payload.x, y: payload.y, seg: 0, unit_ids: [...payload.unit_ids] }],
+      });
+      env.setBackendSession(nextSession);
+      return {
+        code: 200,
+        data: { session_id: 'sess-new', seg: 0, connection_revision: 1, session: nextSession },
+      };
+    },
+  });
+
+  const wb = await env.mountWorkbench();
+  assert.equal(wb.page.heldSession.value.id, 'sess-old');
+  assert.ok(env.snapshotStore.getItem('mes.finetuning.session.snapshot.sess-old'));
+
+  // 用户在 01 直接重新绑定，触发后端创建 sess-new 取代 sess-old
+  wb.page.selectedUnitId.value = 32;
+  await wb.page.handleBindSingleArm();
+
+  assert.equal(wb.page.activeSessionId.value, 'sess-new');
+  // 旧孤儿快照被清理，新会话绝不继承旧 tuningTotals
+  assert.equal(env.snapshotStore.getItem('mes.finetuning.session.snapshot.sess-old'), null);
+  assert.equal(env.sessionStore.tabWorkflow.sessionId, 'sess-new');
+  assert.equal(env.sessionStore.tabWorkflow.fineTuningSnapshot, null);
+  assert.ok(wb.messages.some(([level, text]) => level === 'info' && text.includes('新周期')));
+});
+
+test('FineTuningPage ignores duplicate ros-connection-changed with same revision and resets on new revision', async (t) => {
+  const env = createTabEnv(t, { sessionHoldEnabled: false, revision: 5, drawingMode: 'skip', skipDrawingBinding: true });
+  const wb = await env.mountWorkbench();
+  wb.page.selectedUnitId.value = 32;
+  await wb.page.handleBindSingleArm();
+  wb.page.enterFineTuningStep();
+  const ftQuery = wb.navigations.at(-1).query;
+  wb.unmount();
+
+  const ft = await env.mountFineTuning(ftQuery);
+  sendFtTriAxis(ft.page, 0, 1, [80, 10, 20], 5);
+  ft.page.armList.device[0].adjust = 4;
+  await ft.page.confirmAdjustments();
+  assert.equal(ft.page.displayAxisTotal(0), '+4.00°');
+
+  // 同 revision=5 重复事件：保留会话与累计
+  ft.windowEvents.get('ros-connection-changed')({
+    detail: { revision: 5, drawing_mode: 'skip', finetuning_preflight_enabled: true },
+  });
+  assert.equal(ft.page.activeSession.value.id, 'sess-1');
+  assert.equal(ft.page.displayAxisTotal(0), '+4.00°');
+  assert.ok(env.sessionStore.tabWorkflow);
+
+  // 真实 revision=6 变更：清空会话与 tabWorkflow
+  ft.windowEvents.get('ros-connection-changed')({
+    detail: { revision: 6, drawing_mode: 'skip', finetuning_preflight_enabled: true },
+  });
+  assert.equal(ft.page.activeSession.value, null);
+  assert.equal(env.sessionStore.tabWorkflow, null);
+});
+
+test('MainPage does not wrap router-view in keep-alive and F5 reload with session hold off starts fresh at step 01', async (t) => {
+  const mainPageSource = read('../src/components/Main/MainPage.vue');
+  assert.equal(/<keep-alive\b/i.test(mainPageSource), false);
+
+  // 同标签页先走到 02
+  const envBeforeF5 = createTabEnv(t, { sessionHoldEnabled: false });
+  const wb1 = await envBeforeF5.mountWorkbench();
+  wb1.page.selectedUnitId.value = 32;
+  await wb1.page.handleBindSingleArm();
+  await wb1.page.goStep2();
+  wb1.unmount();
+
+  // 模拟 F5 整页刷新：全新 Pinia 容器，共享 localStorage 与 sessionStorage
+  const envAfterF5 = createTabEnv(t, {
+    sessionHoldEnabled: false,
+    localStorage: envBeforeF5.localStore,
+    sessionStorage: envBeforeF5.snapshotStore,
+    initialSession: makeSession({ id: 'sess-1' }),
+  });
+  assert.equal(envAfterF5.sessionStore.enabled, false);
+  assert.equal(envAfterF5.sessionStore.tabWorkflow, null);
+  const wbAfterF5 = await envAfterF5.mountWorkbench({});
+  assert.equal(wbAfterF5.page.activeStep.value, 1);
+  assert.equal(wbAfterF5.page.heldSession.value, null);
+  assert.equal(envAfterF5.calls.getControlSession, 0);
+  assert.equal(envAfterF5.calls.resumeControlSession.length, 0);
+});

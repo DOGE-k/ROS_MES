@@ -11,6 +11,90 @@
 
 ---
 
+## 2026-12-13（图纸管理 3D 离线预览，已完成本地软件验收）
+
+- [图纸端点](../ros_mes_hou/app/api/endpoints/drawing.py)新增登录只读 GET `/api/drawing/{drawing_id}/preview-3d`，使用[预览配置](../ros_mes_hou/app/core/config.py)和[独立计算服务](../ros_mes_hou/app/services/drawing_preview.py)完成坐标校验、PCA、落位、模块切分、五臂选点、三轴逆解和显示抽稀。新增 NumPy，未改表、原图、ROS、微调或三视图。字段见[接口文档 §9.2.1](ROS_MES_前后端接口字段文档.md#921-图纸管理-3d-离线预览)。
+- [图纸列表](../ros_mes_front/src/components/Main/DrawingManage/DrawingManage.vue)按需加载[预览弹窗](../ros_mes_front/src/components/Main/DrawingManage/Drawing3DPreviewDialog.vue)。更新前端 API、类型、依赖和锁文件，新增 Three.js 场景、四片[机械臂网格及零位矩阵](../ros_mes_front/public/sim/arm_meshes.json)、托盘分带、点云和托举点标注。支持聚焦、视角与图层切换、局部增补、手动调角、平滑归零和恢复逆解。关闭时回收 WebGL 资源。参考包只提取网格和首臂标定数据，[设计稿](图纸管理3D预览功能设计方案.md)原位标记实施状态与算法差异。
+- Windows，独立 Python 3.12.7 环境和测试库，后端 `python -m unittest discover -s tests -p test_drawing_preview_3d.py` 13 项、`python -m unittest discover -s tests` 354 项、`python -m pytest tests -q` 356 项均通过。Node 24.14，`npm run test:drawing` 17 项、`npm run test:finetuning` 219 项及 `npm run build` 通过。Vite 提示主包和懒加载 3D 分块超过 500 kB，后者 gzip 约 146 kB。
+- 仅在本机回环地址挂载图纸列表、真实预览路由和认证，页面外壳 CAN、局部停、急停状态用只读替身。Chrome 在 1536×864 与 1366×768 下交替打开两张真图副本共 7 次，模型请求 1 次。正常预览无外部请求、写请求、控制台错误或 WebGL 警告，另测空点云如期返回 422。手动增加 (2,1) 后原 5 个编号投影不动，重复与越界均拒绝。
+- `ace6685…` 800 点，模块 17 第 3 臂可达。`772de5e…` 29,346 点，模块 19 含 1 个远点，模块 113 含其余 29,345 点，2 臂可达。按逆解数值驱动网格，取吸盘上表面中心对比 `target_cm`，3 个可达点最大水平误差 0.000819 cm，最大高度误差 0.000800 cm。另测 42,000 点合成夹具，显示 30,000 点，9 模块 45 臂最大水平误差 0.001827 cm。[前端专项](../ros_mes_front/tests/drawing-preview.test.mjs)另覆盖 192 组关节组合。
+- 未做现场部署、ROS 或真机测试。浏览器需支持 WebGL 2 和 gzip 流解压。现有 ROS 对接清单及库表文档无协议、表结构变化。ROS2 按[待移植清单](../../mes_web_ros2/docs/ROS2_移植清单.md)独立跟进。
+
+---
+
+## 2026-12-13（ROS1 文档检查入口和多行提交说明，已完成）
+
+- [本线入口](../AGENTS.md)补上从本目录返回仓库根运行检查的步骤。ROS1 标记可放在首行标题末尾或完整说明末尾，正文中间的标记仍提醒。
+- 临时 Git 仓库验证带正文及联合作者尾注的提交，并在本线目录按步骤执行检查。纯指引调整，无业务移植或现场验收。详见[实施方案](../../docs/ROS_MES_AI文档自动维护实施方案.md)第 5 至 7 节。
+
+---
+
+## 2026-12-13（ROS1 文档维护 V1.1 第 0、1 阶段，已完成）
+
+- [本线入口](../AGENTS.md)补充修改前快照、现行文档与设计稿核对、全量登记和交付简报。两线清点和后续试运行条件见[实施方案](../../docs/ROS_MES_AI文档自动维护实施方案.md)。
+- 手工核对现行章节、相对链接及移植登记。未启用脚本、CI 或 Git hook。
+
+---
+
+## 2026-12-13（图纸管理 3D 预览，设计稿入库，功能未做）
+
+- 保留[原设计稿](图纸管理3D预览功能设计方案.md)，移除参考包路径中的个人目录。核对原稿章节及引用，未实现页面、接口或离线计算，未运行方案中的验收步骤。实际开发前仍须按仓库规则确认范围和字段审核。
+
+---
+
+## 2026-12-13（归档 ROS1 设备告警事件前端可见化设计，已完成）
+
+- [原设计稿](archive/设备告警事件前端可见化设计.md)已移入历史目录。见 2026-11-23 的四类告警实现记录及 2026-11-30 的全局 CAN 状态改造记录。轴故障、限位和失压仍在微调页查看，CAN 状态由全站顶栏和弹窗展示。
+- 同步修订[接口字段文档](ROS_MES_前后端接口字段文档.md)第 3 节与[对接状态清单](后端与ROS接口对接状态清单.md)第 3 节。对照 `hardware_node.py`、`rosbridge.py`、`MainPage.vue`、`canStatus.ts` 和 `FineTuningPage.vue` 核对重报、恢复和卡片去重。仅核源码和文档引用，未改业务代码。
+- ??? 部署版本、故障位、动作码、限位枚举、失压单位及真机表现仍待现场核验，见对接清单。
+
+---
+
+## 2026-12-09（ROS1 联调与微调页面离页自动恢复原步骤，已完成）
+
+- **背景**：在「02 下发图纸」（下发前、下发中、下发成功后且从未进 03）或「03 姿态微调」操作期间，切侧边栏到其他页面再返回「机械臂联调与微调」（或浏览器后退），工作台会退回「01 逐台绑定」并丢失已绑清单、图纸下发状态与微调累计。本次为纯前端改动，不新增数据库表/字段、不改动后端接口、不给 `MainPage.vue` 套 `<keep-alive>`，且保持「微调会话保持」默认关闭及 F5 整页刷新原有语义。
+- **1. 同标签页内存活跃工作流状态（`mes_web/ros_mes_front/src/stores/fineTuningSession.ts`）**：
+  - 在 Pinia 内存新增 `tabWorkflow`（不写 `localStorage`/`sessionStorage`，F5 自然清空），独立于「会话保持」开关维护当前标签页的 `sessionId`、`connectionRevision`、`bindings`、离开前步骤（`1 | 2 | 3`）、微调页 `fineTuningQuery`、步骤 02 自身进度（选图、下发四态 `idle/dispatching/dispatched/failed`、失败提示、点云三视图、`step2Baselines`）以及同会话同标签页的微调页内存快照（保护 `tuningTotals`、`drawingBaselines`、`armProfiles` 与当前选中臂）。
+  - `FineTuningSessionSettings.vue` 结束会话与 `MainPage.vue` 退出登录时同步清理 `tabWorkflow`。
+- **2. 统一返回校验、步骤恢复与防呆边界（`ModuleManagement.vue`、`FineTuningPage.vue`）**：
+  - 返回工作台或浏览器后退回微调页时，统一先调用既有 `POST /control/session/{id}/resume` 校验并滑动有效期，恢复过程零指令下发；
+  - 核对通过后：离开前在 03 自动带原模块/臂参数回 03 并保留微调总量与实测总量；离开前在 02 自动回 02、恢复选图/下发状态/三视图与 `step2Baselines`（未锁定基准通过 `restoreDrawingBaseline` 重置 `stableSince` 与采样窗口，确保离页无反馈间隔不计入 10 秒静止锁定）；在途下发（`dispatching`）离页返回时提示待确认并阻止重复下发，且原异步请求在卸载后完成/失败可回写同标签页状态；
+  - `/resume` 临时网络或 5xx 故障时不清空本地现场、不强退 01，展示「会话核对失败」与「重试核对」按钮并在核对通过前暂禁下发/微调；
+  - 仅在主动结束会话、`/resume` 明确 `valid: false` 或 `ros-connection-changed` 发生真实 `revision` 变更（同 `revision` 重复事件不误清）时清空现场回 01；开启会话保持重绑触发旧会话 `superseded` 时明确提示新周期、清理旧孤儿 `sessionStorage` 快照且绝不跨会话迁移 `tuningTotals`；跳图纸模式（`drawing_mode === 'skip'`）下有效会话不静默抹平回 01。
+  - 工作台步骤 1/2 切换且有活跃会话时通过 `router.replace` 同步 URL query；微调页「返回绑定」与步骤条显式回 01/02 时更新目标步骤避免回弹。
+- **3. 验证与移植登记**：
+  - 新增 `tests/workbench-nav-restore.test.mjs`（23 项，均同时覆盖会话保持关/开），并纳入 `npm run test:finetuning`。
+  - 实跑结果：`npm run test:finetuning` **219/219**、`npm run test:drawing` **12/12**、`node --test tests/can-and-overlimit.test.mjs tests/workbench-nav-restore.test.mjs` **29/29**、`npm run build`（`vue-tsc` + `vite build`）0 报错通过、`git diff --check` 通过。均使用本地前端夹具验证，真机联调待现场复测。已同步更新[接口字段文档 2.8](ROS_MES_前后端接口字段文档.md) 与 [ROS2 移植清单](../../mes_web_ros2/docs/ROS2_移植清单.md)。
+
+---
+
+## 2026-12-09（ROS1 微调进度跟随同轴实时反馈，已完成）
+
+- 复现 J3 伸缩轴时，上方编码器读数已到 `10.47 mm`，下方仍在显示每秒批次查询返回的 `12.98 / 1.33 mm` 和 `22%`。
+- 已发送步骤采用当前模块、臂、轴和批次的有效位置帧。图纸模式显示绝对位置，调试模式以本批 `start_position` 为原点。当前位置与百分比来自同一帧，目标取批次 `expected_position`。等待起步仅显示等待状态。转为待核实后，保留冻结目标与可信历史采样，停止更新该步骤的实时进度。完成与人工结论依据批次响应。
+- 与 #41 的跨模块累计和固定实测原点逻辑一起验证。ROS2 移植内容已登记。[接口字段文档](ROS_MES_前后端接口字段文档.md) · [ROS2 移植清单](../../mes_web_ros2/docs/ROS2_移植清单.md)
+- 并入 #43 的主线 `f39d4ae` 后，用 `npm.cmd ci --offline` 重装相同锁定依赖。完整 `npm.cmd run build`、微调回归 196/196、图纸回归 12/12、定向夹具 11/11 和 `git diff --check` 通过。夹具复核 `10.47 / 1.33 mm` 对应 `39%`、等待起步、待核实历史采样及限位累计 `20°` 和实测 `22°`。
+- 首轮隔离 Chrome 以 10 Hz 注入 13 帧，位置逐帧同步，期间批次查询 1 次。两轮均使用本地模拟，现场真机待测。
+
+---
+
+## 2026-12-09（ROS1 前端在完整锁定依赖下通过类型构建，已完成）
+
+- 图纸导入用 `on-change` 已取到的 JSON 文件校验和提交。工件旧弹窗区分表单类型导入和请求返回体，用户管理复用现有的类型化查询。路由在记录定义处声明 `RouteRecordRaw[]`，沿用原路由配置及守卫。
+- `npm.cmd ci --offline` 安装锁定依赖后，完整 `npm.cmd run build`、微调回归 192/192、图纸回归 12/12、路由冒烟 6/6 和 `git diff --check` 通过。Vite 报告既有的分块体积提示。验证使用本地夹具和内存路由，真机待测。[ROS2 移植清单](../../mes_web_ros2/docs/ROS2_移植清单.md)
+
+---
+
+## 2026-12-08（ROS1 微调总量按已完成且未标记未动的轴累计，已完成）
+
+- 同一基准周期内，按批次 ID 和轴累计已完成且未标记未动的增量。原累计 `20°` 时再下发 `+5°`，若实际走 `2°` 后中断，微调总量保持 `20°`，实际微调总量显示 `22°`，撤销未动也维持该结果。
+- 调试模式首笔动作优先用后端有效起点，缺失时用提交前留存的有效、未过期的本臂编码器位置。首笔从 `100°` 走到 `102°` 后中断，第二笔以 `102°` 起步到 `107°`，实际微调总量依次显示 `+2°` 和 `+7°`。起点无法确认时保持 `—`，续接保留已确定的原点。
+- 工作台成功下发新图纸后，按模块、SEG、机械臂及图纸基准周期交接 `schemaVersion: 2` 的账本。模块 A 进入微调后切到模块 B，B 首笔完成 `+5°` 即显示 `+5°`，来回切换并续接时，各模块多臂分别保留累计。重下图纸会排除旧批次，同周期重复进入保留当前数据。没有可确认的历史累计时显示 `—`，含旧增量的快照仍保留有效实测原点。
+- 变更限 ROS1 前端展示、会话缓存和回归测试。已登记 ROS2 移植待办。[接口字段文档 2.4.3](ROS_MES_前后端接口字段文档.md) · [ROS2 移植清单](../../mes_web_ros2/docs/ROS2_移植清单.md)
+- 自动化验证通过，`npm.cmd run test:finetuning` 192/192，`npm.cmd run test:drawing` 12/12，`npm.cmd run build` 和 `git diff --check` 通过。Vite 提示部分构建分块超过 500 kB。验证使用前端夹具，真实 ROS 和真机联调待验证。
+
+---
+
 ## 2026-12-01（ROS1 伸缩轴自适应看门狗总上限调整为 3 分钟，已完成）
 
 - **改动**：`mes_web/ros_mes_hou/app/ros/finetuning_batch.py` 中 `DEFAULT_MOTION_LIMITS["telescopic"].max_timeout` 由 `120.0s`（2 分钟）上调至 `180.0s`（3 分钟），适配现场长行程慢速伸缩运动；同步更新 `tests/test_finetuning_batch.py` 默认阈值断言，并登记至 `mes_web_ros2/docs/ROS2_移植清单.md`（同步补齐此前已推送 ROS1 条目的提交号 `0c489f4` / `f1d2367`）。
@@ -276,7 +360,7 @@
 
 ## 2026-11-23（设备告警事件前端可见化 + can_fault 通道接通，已完成）
 
-- 设计依据见[设备告警事件前端可见化设计](设备告警事件前端可见化设计.md)。
+- 设计依据见[设备告警事件前端可见化设计（已归档）](archive/设备告警事件前端可见化设计.md)。
 - 核查结论：`axis_fault`/`limit_event`/`vacuum_loss_event` 后端早已归一化并订阅，前端无分支；`can_fault` 三端全缺（全仓 0 命中）。三类事件不是"没写分支所以忽略"，而是在 `applyFeedback` 的 `module_id_space !== 'seg'` 与 `module_id !== confirmedSeg` 过滤处被提前 return，`vacuum_loss_event` 走臂级编号（21~25）必然被丢弃。
 - 后端新增 `can_fault`（3 处）：[profile.py](../ros_mes_hou/app/ros/profile.py) 加 `feedback_can_fault` 话题（可用 `ROS_TOPIC_FEEDBACK_CAN_FAULT` 覆盖）；[rosbridge.py](../ros_mes_hou/app/ros/rosbridge.py) 加入 `feedback_topics` 订阅列表；[normalizer.py](../ros_mes_hou/app/ros/normalizer.py) 加独立分支——`std_msgs/String` 的 `data` 内嵌 JSON，与数值事件不同构，不能套 `event_fields`；解析 `state`/`message`/`detail`/`channel`/`timestamp`，解析失败或缺失保留 None 不猜字段，并显式清空 `position`/`position_valid` 防止异常帧污染实测值。`module_id_space=system`（不复用 `mixed`，避免与 `cmd_ack` 归属语义混淆）。
 - 前端调整过滤顺序（关键）：[FineTuningPage.vue](../ros_mes_front/src/components/Main/ModulePage/FineTuningPage.vue) 把告警判断提到 `cmd_ack` 同层、seg 与 unitId 过滤之前。副作用是**其他臂的故障也能看到**，这是有意为之——别的臂出故障操作员同样需要知道。

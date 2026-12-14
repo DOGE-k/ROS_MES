@@ -1,3 +1,4 @@
+import type { RouteRecordRaw } from "vue-router";
 import LoginPage from "../components/Login/LoginPage.vue";
 import MainPage from "../components/Main/MainPage.vue";
 import DashboardPage from "../components/Main/Dashboard/DashboardPage.vue";
@@ -11,7 +12,7 @@ import UserManagement from "../components/Main/UserManage/UserManagement.vue";
 import Profile from '../components/Main/UserManage/Profile.vue'
 import RosTestPage from "../components/Main/RosTestPage.vue";
 import WorkflowManage from "../components/Main/WorkflowManage/WorkflowManage.vue";
-const routes = [
+const routes: RouteRecordRaw[] = [
   {
     path: '/login',
     name: 'Login',

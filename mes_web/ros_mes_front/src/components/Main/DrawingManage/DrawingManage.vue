@@ -39,7 +39,7 @@
         <el-table-column prop="createTime" label="创建时间" width="165" align="center" />
         <el-table-column prop="modifyTime" label="修改时间" width="165" align="center" />
         <el-table-column prop="notes" label="备注" min-width="140" show-overflow-tooltip />
-        <el-table-column label="操作" width="280" fixed="right" align="center">
+        <el-table-column label="操作" width="348" fixed="right" align="center">
           <template #default="{ row }">
             <div class="action-btns">
               <el-button link type="primary" size="small" @click="openDetailDialog(row)">
@@ -48,6 +48,12 @@
                   <circle cx="12" cy="12" r="3" />
                 </svg>
                 查看
+              </el-button>
+              <el-button link type="primary" size="small" @click="openPreviewDialog(row)">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" style="margin-right:3px">
+                  <path d="M12 2 2 7v10l10 5 10-5V7L12 2Zm0 20V12M2 7l10 5 10-5"/>
+                </svg>
+                3D 预览
               </el-button>
               <el-button link type="success" size="small" @click="openEditDialog(row)">
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" style="margin-right:3px">
@@ -224,11 +230,17 @@
         <el-button type="primary" @click="handleEdit" :loading="editing">保存</el-button>
       </template>
     </el-dialog>
+    <Drawing3DPreviewDialog
+      v-if="previewDrawingId !== null"
+      :drawing-id="previewDrawingId"
+      :drawing-name="previewDrawingName"
+      @closed="previewDrawingId = null"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted, computed, watch } from 'vue';
+import { ref, reactive, onMounted, computed, watch, defineAsyncComponent } from 'vue';
 import { ElMessage } from 'element-plus';
 import type { UploadFile, UploadInstance } from 'element-plus';
 import {
@@ -239,6 +251,14 @@ import {
   deleteDrawingApi,
 } from '@/api/rosApi';
 import type { DrawingItem } from '@/api/types';
+
+const Drawing3DPreviewDialog = defineAsyncComponent(() => import('./Drawing3DPreviewDialog.vue'));
+const previewDrawingId = ref<number | null>(null);
+const previewDrawingName = ref('');
+function openPreviewDialog(row: DrawingItem) {
+  previewDrawingName.value = row.drawingName;
+  previewDrawingId.value = row.drawingId;
+}
 
 const loading = ref(false);
 const drawingList = ref<DrawingItem[]>([]);
@@ -375,7 +395,8 @@ async function handleImport() {
     ElMessage.warning('请输入图纸名称');
     return;
   }
-  if (!currentFile.value && !uploadRef.value?.uploadFiles?.length) {
+  const file = currentFile.value;
+  if (!file) {
     ElMessage.warning('请选择 JSON 文件');
     return;
   }
@@ -389,9 +410,7 @@ async function handleImport() {
     if (drawingId) {
       formData.append('drawing_id', String(drawingId));
     }
-    if (currentFile.value) {
-      formData.append('file', currentFile.value);
-    }
+    formData.append('file', file);
 
     const res = await importDrawingApi(formData);
     if (res.code === 200) {

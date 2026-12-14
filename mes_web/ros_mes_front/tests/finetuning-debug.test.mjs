@@ -28,17 +28,18 @@ const debugModule = evaluate(read('../src/stores/debugSettings.ts'), { vue, pini
 const encoding = evaluate(read('../src/api/deviceEncoding.ts'), {});
 const feedbackState = evaluate(read('../src/api/feedbackState.ts'), {});
 const drawingBaseline = evaluate(read('../src/api/drawingBaseline.ts'), {});
+const tuningTotals = evaluate(read('../src/api/tuningTotals.ts'), {});
 const { descriptor } = parse(read('../src/components/Main/ModulePage/FineTuningPage.vue'));
 const bindings = `Object.assign(module.exports, {
   isReady, busy, loading, initConfig, draftInitConfig, initDialogVisible,
   armList, armProfiles, armIdList, selectedArmRowId, imuFeedback, pointCloudViews,
-  confirmInitConfig, handleArmSwitch, handleSaveConfig, confirmAdjustments, calibrateMode,
+  confirmInitConfig, handleArmSwitch, switchToBoundArm, handleSaveConfig, confirmAdjustments, calibrateMode,
   batchState, pollBatch, interruptBatch, acknowledgeBatch, openConfiguration, connectionChanged, resetControlState,
   applyFeedback, openDrawingDialog, togglePointCloudViews,
   confirmedSeg, feedbackMarks, feedbackClock, feedbackConnected, fieldStatus, displayFeedback, ackEvents, deviceEvents,
   relativeAxisValue, displayAxisFeedback, axisFeedbackLabel, finetuningPreflightEnabled,
   displayAxisInitial, displayAxisTarget, displayAxisCurrent, axisInitialVisible, axisCurrentLabel, axisBaselineLocked,
-  stepChain, canMarkOutcome, markOutcome, batchDetailLines, outcomeLabels, outcomeLabelOf, outcomeBusy,
+  stepChain, stepProgressInfo, canMarkOutcome, markOutcome, batchDetailLines, outcomeLabels, outcomeLabelOf, outcomeBusy,
   displayAxisTotal, displayAxisActualTotal, tuningTotals, applyBatch,
   drawingBaselines, activeDrawingBaseline, drawingBaselineLabel, displayDrawingReference,
   endSession, activeSession, resumedFromSession, tryResumeSession, persistSnapshot, drawingList, confirmedUnitIds,
@@ -74,6 +75,11 @@ function batch(overrides = {}) {
     ], ...overrides };
 }
 
+function completedBatch(overrides = {}) {
+  const response = batch({ ...overrides, status: 'completed', target_locked: false });
+  return { ...response, steps: response.steps.map(step => ({ ...step, status: 'completed' })) };
+}
+
 function setup(t, options = {}) {
   const container = options.container || pinia.createPinia();
   pinia.setActivePinia(container);
@@ -88,7 +94,7 @@ function setup(t, options = {}) {
   let timeoutSequence = 0;
   const units = [{ id: 1, Unit_ID: 32 }, { id: 2, Unit_ID: 64 }];
   const api = {
-    async getUnitsByDeviceApi() { return { data: units }; },
+    async getUnitsByDeviceApi(deviceId) { return { data: options.unitsByDevice?.[deviceId] ?? units }; },
     async getDrawingListApi() {
       calls.drawings++;
       if (options.failDrawings) throw new Error('drawing service unavailable');
@@ -214,6 +220,7 @@ function setup(t, options = {}) {
     '@/api/deviceEncoding': encoding,
     '@/api/feedbackState': feedbackState,
     '@/api/drawingBaseline': drawingBaseline,
+    '@/api/tuningTotals': tuningTotals,
     '@/stores/debugSettings': debugModule,
   }, {
     window: { location: { protocol: 'http:', host: 'localhost' },
@@ -313,6 +320,279 @@ async function lockTotalsBaseline(h, arms = [[1, [47.25, 6, 9]]]) {
   drawingStillness(h, arms);
 }
 
+function crossModuleDrawingFixture() {
+  const a = { module_id: 17, device_id: 17, x: 1, y: 1, seg: 0, unit_ids: [32, 64] };
+  const b = { module_id: 18, device_id: 18, x: 2, y: 1, seg: 1, unit_ids: [32, 64] };
+  const session = heldSession({ ...a, bindings: [a, b] });
+  const unitsByDevice = { 17: [{ id: 1, Unit_ID: 32 }, { id: 2, Unit_ID: 64 }],
+    18: [{ id: 3, Unit_ID: 32 }, { id: 4, Unit_ID: 64 }] };
+  const snapshot = { sharedDrawingId: 7, sharedDrawingSource: 'database', crossModuleDrawingBaselines: {}, tuningTotals: {} };
+  for (const binding of [a, b]) {
+    const baselines = snapshot.crossModuleDrawingBaselines[binding.module_id] = {};
+    for (const uid of binding.unit_ids) {
+      const baseline = drawingBaseline.createDrawingBaseline({ generation: 'wb-new', unitId: uid, seg: binding.seg,
+        connectionRevision: session.connection_revision, drawingId: 7, drawingSource: 'database' });
+      baselines[uid] = { ...baseline, confirmed: true, motionObserved: true, status: 'locked', values: [100, 20, 30] };
+      snapshot.tuningTotals[`${binding.module_id}:${binding.seg}:${uid}`] = tuningTotals.newTuningTotals(baseline.generation);
+    }
+  }
+  return { a, b, session, snapshot, unitsByDevice };
+}
+
+test('workbench drawing totals follow matching modules and multiple arms through switching, resume and redraw', async t => {
+  const { a, b, session, snapshot, unitsByDevice } = crossModuleDrawingFixture();
+  const key = 'mes.finetuning.session.snapshot.session-1';
+  const sessionStorage = memoryStorage({ [key]: JSON.stringify(snapshot) });
+  let recoveredBatch;
+  const options = { unitsByDevice, localStorage: memoryStorage(SESSION_SETTINGS), sessionStorage,
+    resume: () => ({ valid: true, session }),
+    active: (moduleId, unitId) => moduleId === b.module_id && unitId === 64 ? recoveredBatch : null };
+  const h = setup(t, { ...options, query: { module_id: 17, session: session.id, from_workbench: '1', drawing_id: 7 },
+    adjust: payload => ({ data: { ...relativeBatch(payload, { rotation: 100 }), seg: payload.module_id === 17 ? 0 : 1 } }) });
+  await h.mount();
+  const move = async (page, delta, expected) => {
+    page.armList.device[0].adjust = delta;
+    await page.confirmAdjustments();
+    assert.equal(page.displayAxisTotal(0), expected);
+  };
+  await move(h.page, 4, '+4.00°');
+  await h.page.switchToBoundArm(a, 64);
+  await move(h.page, 6, '+6.00°');
+  await h.page.switchToBoundArm(b, 32);
+  await move(h.page, 5, '+5.00°');
+  await h.page.switchToBoundArm(b, 64);
+  await move(h.page, 8, '+8.00°');
+  await h.page.switchToBoundArm(a, 32);
+  assert.equal(h.page.displayAxisTotal(0), '+4.00°');
+  await h.page.switchToBoundArm(a, 64);
+  assert.equal(h.page.displayAxisTotal(0), '+6.00°');
+  h.page.persistSnapshot();
+
+  const resumed = setup(t, { ...options, query: { module_id: 18, session: session.id, from_workbench: '1' } });
+  await resumed.mount();
+  assert.equal(resumed.page.activeDrawingBaseline.value.seg, 1);
+  assert.equal(resumed.page.displayAxisTotal(0), '+5.00°');
+  await resumed.page.switchToBoundArm(b, 64);
+  assert.equal(resumed.page.displayAxisTotal(0), '+8.00°');
+  await resumed.page.switchToBoundArm(a, 32);
+  assert.equal(resumed.page.displayAxisTotal(0), '+4.00°');
+
+  resumed.page.openDrawingDialog();
+  await resumed.page.confirmInitConfig();
+  const generation = resumed.page.activeDrawingBaseline.value.generation;
+  assert.notEqual(generation, 'wb-new');
+  recoveredBatch = batch({ id: 'unseen-old', request_id: 'unseen-old', module_id: 18, unit_id: 64, seg: 1,
+    steps: [{ parameter_name: 'rotation', device_id: 4, position: 12, status: 'uncertain' }] });
+  await resumed.page.switchToBoundArm(b, 64);
+  assert.equal(resumed.page.activeDrawingBaseline.value.generation, generation);
+  assert.equal(resumed.page.displayAxisTotal(0), '+0.00°');
+  assert.equal(resumed.page.batchState.value.id, recoveredBatch.id);
+  resumed.page.applyBatch(completedBatch(recoveredBatch));
+  assert.equal(resumed.page.displayAxisTotal(0), '+0.00°');
+});
+
+test('a matching drawing with missing totals and a mismatched drawing generation both keep the total unknown', async t => {
+  const { b, session, snapshot, unitsByDevice } = crossModuleDrawingFixture();
+  delete snapshot.tuningTotals['18:1:32'];
+  snapshot.tuningTotals['18:1:64'].generation = 'old-drawing';
+  const key = 'mes.finetuning.session.snapshot.session-1';
+  const h = setup(t, { unitsByDevice, sessionStorage: memoryStorage({ [key]: JSON.stringify(snapshot) }),
+    resume: () => ({ valid: true, session }), query: { module_id: 17, session: session.id, from_workbench: '1', drawing_id: 7 } });
+  await h.mount();
+  for (const uid of b.unit_ids) {
+    await h.page.switchToBoundArm(b, uid);
+    assert.equal(h.page.activeDrawingBaseline.value.generation, 'wb-new');
+    h.page.applyBatch(completedBatch({ module_id: 18, unit_id: uid, seg: 1 }));
+    assert.equal(h.page.displayAxisTotal(0), '—');
+  }
+});
+
+test('with session hold off, an old workbench handoff cannot show zero after the page is recreated', async t => {
+  const { b, session, snapshot, unitsByDevice } = crossModuleDrawingFixture();
+  const key = 'mes.finetuning.session.snapshot.session-1';
+  const options = { unitsByDevice, sessionStorage: memoryStorage({ [key]: JSON.stringify(snapshot) }),
+    resume: () => ({ valid: true, session }), query: { module_id: 17, session: session.id, from_workbench: '1', drawing_id: 7 } };
+  const first = setup(t, options);
+  await first.mount();
+  await first.page.switchToBoundArm(b, 32);
+  first.page.applyBatch(completedBatch({ module_id: 18, unit_id: 32, seg: 1 }));
+  assert.equal(first.page.displayAxisTotal(0), '+2.00°');
+
+  const next = setup(t, options);
+  await next.mount();
+  await next.page.switchToBoundArm(b, 32);
+  assert.equal(next.page.activeDrawingBaseline.value.generation, 'wb-new');
+  assert.equal(next.page.displayAxisTotal(0), '—');
+});
+
+test('live progress follows J3 feedback between polls and ignores a delayed batch position', async t => {
+  const delayedPoll = deferred();
+  const moving = batch({ steps: [{
+    parameter_name: 'telescopic', device_id: 3, status: 'sent_unconfirmed', phase: 'moving',
+    start_position: 16.33, expected_position: 1.33, position: -15, last_position: 12.98,
+  }] });
+  const h = setup(t, { poll: () => delayedPoll.promise });
+  await enter(h);
+  await lockTotalsBaseline(h, [[1, [47.25, 6, 16.33]]]);
+  h.page.applyBatch(moving);
+  const progress = () => h.page.stepProgressInfo(h.page.batchState.value.steps[0]);
+  assert.match(progress().summary, /12\.98 \/ 1\.33mm/);
+  assert.equal(progress().percent, 22);
+  const polling = h.page.pollBatch();
+  h.calls.sockets[0].receive({ module_id: 0, device_id: 3, data_type: 'telescope_axis_encoder', position: 10.47 });
+  assert.equal(h.page.displayAxisCurrent(2), '10.47');
+  assert.match(progress().summary, /10\.47 \/ 1\.33mm/);
+  assert.equal(progress().percent, 39);
+  delayedPoll.resolve(moving);
+  await polling;
+  assert.match(progress().summary, /10\.47 \/ 1\.33mm/);
+  assert.equal(progress().percent, 39);
+  assert.equal(h.calls.polls, 1);
+});
+
+test('live progress uses the same relative angle as the upper readout and respects movement direction', async t => {
+  const h = setup(t, { debug: true });
+  await enter(h);
+  const moving = batch({ steps: [{
+    parameter_name: 'rotation', device_id: 1, status: 'sent_unconfirmed', phase: 'waiting_start',
+    start_position: 42, expected_position: 52, position: 10, last_position: 42, started_at: 100,
+  }] });
+  const receive = (position, time_id, overrides = {}) => h.calls.sockets[0].receive({
+    module_id: 0, device_id: 1, data_type: 'rotation_axis_encoder', position, time_id, ...overrides,
+  });
+  const progress = () => h.page.stepProgressInfo(h.page.batchState.value.steps[0]);
+  h.page.applyBatch(moving);
+  assert.equal(progress().phaseLabel, '等待起步');
+  assert.equal(progress().percent, null);
+  receive(51, 99);
+  assert.match(progress().summary, /0\.00 \/ 10\.00° · 批次采样/);
+  assert.equal(h.page.displayAxisCurrent(0), '—');
+  receive(46, 100.5);
+  assert.match(progress().summary, /4\.00 \/ 10\.00°/);
+  assert.equal(progress().percent, null);
+  h.page.applyBatch({ ...moving, steps: [{ ...moving.steps[0], phase: 'moving' }] });
+  receive(41, 101);
+  assert.equal(progress().percent, 0);
+  receive(46, 102);
+  for (const override of [{ module_id: 7 }, { device_id: 4 }, { device_id: 2 }, { position_valid: false }]) {
+    receive(50, 103, override);
+  }
+  receive(43, 101.5);
+  assert.equal(h.page.displayAxisCurrent(0), '4.00');
+  assert.match(progress().summary, /4\.00 \/ 10\.00°/);
+  assert.equal(progress().percent, 40);
+  receive(45, 103);
+  assert.equal(progress().percent, 30);
+  receive(55, 104);
+  assert.equal(progress().percent, 99);
+  h.calls.sockets[0].receive({ module_id: 0, device_id: 1, data_type: 'arrive_notification',
+    angle: 5200, pos_error: 0, status_bits: 4, flags: 1, time_id: 105 });
+  assert.equal(h.page.displayAxisCurrent(0), '10.00');
+  assert.match(progress().summary, /10\.00 \/ 10\.00°/);
+  assert.equal(progress().percent, 99);
+  assert.equal(progress().phaseLabel, '运动中');
+  assert.equal(h.page.batchState.value.status, 'executing');
+});
+
+test('live progress marks missing and expired feedback and scopes samples to the current step and batch', async t => {
+  const h = setup(t, { debug: true, connectionRevision: 7, batch: batch() });
+  await enter(h, [1, 2]);
+  const rotation = { parameter_name: 'rotation', device_id: 1, status: 'sent_unconfirmed', phase: 'moving',
+    start_position: 10, expected_position: 5, position: -5, started_at: 100 };
+  const swing = { parameter_name: 'swing', device_id: 2, status: 'pending',
+    start_position: 30, expected_position: 35, position: 5 };
+  const receive = (device_id, position, time_id, connection_revision = 7) => h.page.applyFeedback({
+    module_id: 0, device_id, data_type: 'axis_encoder', position, time_id, connection_revision,
+  });
+  const progress = (index = 0) => h.page.stepProgressInfo(h.page.batchState.value.steps[index]);
+  receive(1, 8, 99);
+  h.page.applyBatch(batch({ steps: [rotation, swing] }));
+  assert.match(progress().summary, /等待位置反馈 · 目标 -5\.00°/);
+  assert.equal(progress().percent, null);
+  receive(1, 6, 101, 6);
+  assert.match(progress().summary, /等待位置反馈/);
+  receive(1, 7, 102);
+  assert.equal(progress().percent, 60);
+  h.advance(3000);
+  h.page.applyBatch(batch({ steps: [{ ...rotation, last_position: 9 }, swing] }));
+  assert.match(progress().summary, /等待新的位置反馈/);
+  assert.equal(progress().percent, null);
+  receive(1, 6, 103);
+  assert.equal(progress().percent, 80);
+
+  const completedRotation = { ...rotation, status: 'completed', observed_angle: 5.1,
+    completion_evidence: 'run_arrive_idle' };
+  h.page.applyBatch(batch({ steps: [completedRotation, { ...swing, status: 'sent_unconfirmed', phase: 'moving', started_at: 104 }] }));
+  assert.equal(progress(), null);
+  assert.match(h.page.stepChain(h.page.batchState.value.steps[0]), /到位实测 5\.10°/);
+  assert.match(h.page.batchDetailLines.value[0], /完成证据 运行\+到位\+空闲/);
+  receive(1, 5, 105);
+  assert.match(progress(1).summary, /等待位置反馈/);
+  receive(2, 32, 106);
+  assert.equal(progress(1).percent, 40);
+  h.calls.sockets[0].close();
+  h.advance(1000);
+  h.flushTimeouts();
+  h.calls.sockets[1].onopen();
+  assert.match(progress(1).summary, /等待新的位置反馈/);
+  await h.page.interruptBatch();
+  assert.equal(progress().phaseLabel, '待核实');
+  assert.equal(progress().percent, null);
+  await h.page.acknowledgeBatch();
+  assert.equal(h.page.batchState.value.status, 'closed');
+  assert.equal(progress(), null);
+  await h.page.handleArmSwitch(2);
+  assert.equal(h.page.batchState.value, null);
+  await h.page.handleArmSwitch(1);
+  h.page.applyBatch(batch({ id: 'new-batch', request_id: 'new-request', steps: [{ ...rotation, started_at: 108 }] }));
+  receive(1, 5, 107);
+  assert.match(progress().summary, /等待位置反馈/);
+  receive(1, 9, 109);
+  assert.equal(progress().percent, 20);
+  h.page.applyBatch(batch({ id: 'new-batch', request_id: 'new-request', status: 'completed', target_locked: false,
+    steps: [completedRotation] }));
+  assert.equal(progress(), null);
+  assert.match(h.page.stepChain(h.page.batchState.value.steps[0]), /到位实测 5\.10°/);
+  h.page.applyBatch(batch({ id: 'another-batch', request_id: 'another-request', steps: [{ ...rotation, last_position: 9 }] }));
+  assert.match(progress().summary, /批次采样/);
+  h.page.connectionChanged();
+  assert.equal(progress(), null);
+});
+
+test('uncertain progress retains the frozen target and trusted history while ignoring later frames', async t => {
+  const step = { parameter_name: 'rotation', device_id: 1, status: 'sent_unconfirmed', phase: 'moving',
+    start_position: 100, expected_position: 105, position: 5, started_at: 100 };
+  const current = batch({ steps: [step] });
+  const uncertain = { ...step, status: 'uncertain', phase: 'uncertain' };
+  let terminal = { ...current, status: 'uncertain', steps: [{ ...uncertain, last_position: 101.5 }] };
+  const h = setup(t, { debug: true, poll: () => terminal });
+  await enter(h);
+  const receive = (position, time_id) => h.page.applyFeedback({
+    module_id: 0, device_id: 1, data_type: 'rotation_axis_encoder', position, time_id,
+  });
+  const progress = () => h.page.stepProgressInfo(h.page.batchState.value.steps[0]);
+
+  h.page.applyBatch(current);
+  receive(102, 101);
+  assert.equal(progress().percent, 40);
+  h.page.applyFeedback({ module_id: 0, device_id: 1, data_type: 'arrive_notification',
+    angle: 0, pos_error: 5, status_bits: 32, flags: 0, time_id: 102 });
+  await h.page.pollBatch();
+  assert.equal(progress().phaseLabel, '待核实');
+  assert.match(progress().summary, /1\.50 \/ 5\.00° · 历史采样/);
+  assert.equal(progress().percent, null);
+  assert.equal(progress().elapsedText, '');
+  terminal = { ...terminal, steps: [uncertain] };
+  receive(104, 103);
+  await h.page.pollBatch();
+  assert.equal(h.page.displayAxisCurrent(0), '4.00');
+  assert.match(progress().summary, /2\.00 \/ 5\.00° · 历史采样/);
+  assert.equal(progress().percent, null);
+
+  h.page.applyBatch({ ...terminal, id: 'missing-sample', request_id: 'missing-sample' });
+  assert.match(progress().summary, /缺少位置采样 · 目标 5\.00°/);
+});
+
 test('cumulative requested and actual tuning span multiple rounds without changing targets or input semantics', async t => {
   const h = setup(t, { adjust: async payload => ({ data: relativeBatch(payload,
     { rotation: h.page.armList.device[0].current, swing: h.page.armList.device[1].current, telescopic: h.page.armList.device[2].current }) }) });
@@ -344,20 +624,28 @@ test('cumulative requested and actual tuning span multiple rounds without changi
   assert.equal(h.page.displayAxisActualTotal(2), '+2.90mm');
 });
 
-test('pending steps do not count and repeated polls or operator outcomes never double count', async t => {
+test('cumulative requests count completed steps once and remove steps marked not moved', async t => {
   const h = setup(t);
   await enter(h);
   await lockTotalsBaseline(h);
   const first = batch();
   h.page.applyBatch(first);
   h.page.applyBatch(first);
-  assert.equal(h.page.displayAxisTotal(0), '+2.00°');
+  assert.equal(h.page.displayAxisTotal(0), '+0.00°');
   assert.equal(h.page.displayAxisTotal(1), '+0.00°');
   assert.equal(h.page.displayAxisActualTotal(0), '+0.00°');
-  const done = { ...first, status: 'completed', target_locked: false, steps: first.steps.map(step => ({ ...step, status: 'completed' })) };
+  const done = completedBatch(first);
   h.page.applyBatch(done);
-  h.page.applyBatch({ ...done, steps: done.steps.map(step => ({ ...step, outcome: 'no_motion' })) });
-  assert.equal(h.page.displayAxisTotal(0), '+2.00°'); // 下发累计，不因人工判定扣掉
+  h.page.applyBatch(done);
+  assert.equal(h.page.displayAxisTotal(0), '+2.00°');
+  assert.equal(h.page.displayAxisTotal(1), '+1.00°');
+  const withRotationOutcome = outcome => ({ ...done, steps: done.steps.map(step =>
+    step.parameter_name === 'rotation' ? { ...step, outcome } : step) });
+  h.page.applyBatch(withRotationOutcome('no_motion'));
+  assert.equal(h.page.displayAxisTotal(0), '+0.00°');
+  assert.equal(h.page.displayAxisTotal(1), '+1.00°');
+  h.page.applyBatch(withRotationOutcome('moved'));
+  assert.equal(h.page.displayAxisTotal(0), '+2.00°');
   assert.equal(h.page.displayAxisTotal(1), '+1.00°');
   h.page.applyBatch({ ...done, id: 'foreign', unit_id: 64 });
   assert.equal(h.page.displayAxisTotal(0), '+2.00°');
@@ -365,11 +653,84 @@ test('pending steps do not count and repeated polls or operator outcomes never d
   assert.equal(h.page.displayAxisTotal(0), '+2.00°');
 });
 
+test('an uncertain five-degree request stays out of the total after partial movement and outcome changes', async t => {
+  let response;
+  const h = setup(t, {
+    adjust: async payload => {
+      const dispatched = relativeBatch(payload, { rotation: 67.25 });
+      response = { ...dispatched, status: 'executing', target_locked: true,
+        steps: dispatched.steps.map(step => ({ ...step, status: 'sent_unconfirmed' })) };
+      return { data: response };
+    },
+    poll: () => response,
+    outcome: (id, parameterName, noMotion) => {
+      assert.equal(id, response.id);
+      response = { ...response, steps: response.steps.map(step => step.parameter_name === parameterName
+        ? { ...step, outcome: noMotion ? 'no_motion' : 'moved' } : step) };
+      return { data: response };
+    },
+  });
+  await enter(h);
+  await lockTotalsBaseline(h);
+  h.page.applyBatch(completedBatch({ id: 'previous', steps: [
+    { parameter_name: 'rotation', device_id: 1, position: 20 },
+  ] }));
+  drawingArmFeedback(h, 1, [67.25, 6, 9]);
+  h.page.armList.device[0].adjust = 5;
+  await h.page.confirmAdjustments();
+  assert.equal(h.page.displayAxisTotal(0), '+20.00°');
+  assert.equal(h.page.busy.value, true);
+
+  response = { ...response, status: 'uncertain', message: 'limit event',
+    steps: response.steps.map(step => ({ ...step, status: 'uncertain', outcome: 'unknown' })) };
+  drawingArmFeedback(h, 1, [69.25, 6, 9]);
+  await h.page.pollBatch();
+  assert.equal(h.page.displayAxisTotal(0), '+20.00°');
+  assert.equal(h.page.displayAxisActualTotal(0), '+22.00°');
+  assert.equal(h.page.busy.value, true);
+  assert.equal(h.page.armList.device[0].adjust, 5);
+
+  await h.page.markOutcome(h.page.batchState.value.steps[0], true);
+  assert.equal(h.page.batchState.value.steps[0].outcome, 'no_motion');
+  assert.equal(h.page.displayAxisTotal(0), '+20.00°');
+  await h.page.markOutcome(h.page.batchState.value.steps[0], false);
+  await h.page.pollBatch();
+  assert.equal(h.page.batchState.value.steps[0].outcome, 'moved');
+  assert.equal(h.page.batchState.value.steps[0].status, 'uncertain');
+  assert.equal(h.page.displayAxisTotal(0), '+20.00°');
+  assert.equal(h.page.displayAxisActualTotal(0), '+22.00°');
+  assert.equal(h.calls.adjusts.length, 1);
+});
+
+test('a completed axis stays counted when another axis in the same batch is uncertain', async t => {
+  const h = setup(t);
+  await enter(h);
+  await lockTotalsBaseline(h);
+  const partialBatch = batch({ steps: [
+    { parameter_name: 'rotation', device_id: 1, position: 2, status: 'completed' },
+    { parameter_name: 'swing', device_id: 2, position: -5, status: 'sent_unconfirmed' },
+    { parameter_name: 'telescopic', device_id: 3, position: 3, status: 'pending' },
+  ] });
+  h.page.applyBatch(partialBatch);
+  assert.equal(h.page.displayAxisTotal(0), '+2.00°');
+  assert.equal(h.page.displayAxisTotal(1), '+0.00°');
+
+  const failedBatch = { ...partialBatch, status: 'uncertain', steps: partialBatch.steps.map(step =>
+    step.parameter_name === 'swing' ? { ...step, status: 'uncertain', outcome: 'unknown' } : step) };
+  h.page.applyBatch(failedBatch);
+  h.page.applyBatch(failedBatch);
+  drawingArmFeedback(h, 1, [49.25, 4, 9]);
+  assert.equal(h.page.displayAxisTotal(0), '+2.00°');
+  assert.equal(h.page.displayAxisTotal(1), '+0.00°');
+  assert.equal(h.page.displayAxisTotal(2), '+0.00mm');
+  assert.equal(h.page.displayAxisActualTotal(1), '-2.00°');
+});
+
 test('actual cumulative motion follows valid feedback while requested total stays fixed', async t => {
   const h = setup(t);
   await enter(h);
   await lockTotalsBaseline(h);
-  h.page.applyBatch(batch());
+  h.page.applyBatch(completedBatch());
   for (const [position, expected] of [[48.25, '+1.00°'], [49.1, '+1.85°'], [46.25, '-1.00°']]) {
     drawingArmFeedback(h, 1, [position, 6, 9]);
     assert.equal(h.page.displayAxisActualTotal(0), expected);
@@ -383,24 +744,51 @@ test('cumulative displays are independent per arm and redraw resets them for all
   const h = setup(t);
   await enter(h, [1, 2]);
   await lockTotalsBaseline(h, [[1, [47.25, 6, 9]], [2, [20, 3, 4]]]);
-  h.page.applyBatch(batch({ status: 'completed', target_locked: false }));
+  h.page.applyBatch(completedBatch());
   await h.page.handleArmSwitch(2);
   assert.equal(h.page.displayAxisTotal(0), '+0.00°');
   h.page.applyBatch(batch({ id: 'arm2', unit_id: 64 }));
   drawingArmFeedback(h, 2, [21.5, 3, 4]);
   assert.equal(h.page.displayAxisActualTotal(0), '+1.50°');
-  // Unlock test batches without changing sent totals.
-  h.page.applyBatch(batch({ id: 'arm2', unit_id: 64, status: 'completed', target_locked: false }));
+  h.page.applyBatch(completedBatch({ id: 'arm2', unit_id: 64 }));
+  assert.equal(h.page.displayAxisTotal(0), '+2.00°');
   await h.page.handleArmSwitch(1);
   assert.equal(h.page.displayAxisTotal(0), '+2.00°');
-  h.page.applyBatch(batch({ status: 'completed', target_locked: false }));
+  h.page.applyBatch(completedBatch());
   h.page.openDrawingDialog();
   await h.page.confirmInitConfig();
   assert.equal(h.page.displayAxisTotal(0), '+0.00°');
   assert.equal(h.page.displayAxisActualTotal(0), '—');
-  h.page.applyBatch(batch({ status: 'completed', target_locked: false })); // 旧批次回填不混入新基准
+  h.page.applyBatch(completedBatch()); // 旧批次回填不混入新基准
   assert.equal(h.page.displayAxisTotal(0), '+0.00°');
   await h.page.handleArmSwitch(2);
+  assert.equal(h.page.displayAxisTotal(0), '+0.00°');
+});
+
+test('withdrawing a cached outcome on another arm cannot count an old request after redraw', async t => {
+  const oldBatch = completedBatch({ id: 'arm2-old', unit_id: 64, steps: [
+    { parameter_name: 'rotation', device_id: 4, position: 5 },
+  ] });
+  const h = setup(t, {
+    outcome: (id, parameterName, noMotion) => {
+      assert.equal(id, oldBatch.id);
+      assert.equal(parameterName, 'rotation');
+      return { data: { ...oldBatch, steps: [{ ...oldBatch.steps[0], outcome: noMotion ? 'no_motion' : 'moved' }] } };
+    },
+  });
+  await enter(h, [1, 2]);
+  await lockTotalsBaseline(h, [[1, [47.25, 6, 9]], [2, [20, 3, 4]]]);
+  await h.page.handleArmSwitch(2);
+  h.page.applyBatch(oldBatch);
+  assert.equal(h.page.displayAxisTotal(0), '+5.00°');
+  await h.page.markOutcome(h.page.batchState.value.steps[0], true);
+  assert.equal(h.page.displayAxisTotal(0), '+0.00°');
+  await h.page.handleArmSwitch(1);
+  h.page.openDrawingDialog();
+  await h.page.confirmInitConfig();
+  await h.page.handleArmSwitch(2);
+  await h.page.markOutcome(h.page.batchState.value.steps[0], false);
+  assert.equal(h.page.batchState.value.steps[0].outcome, 'moved');
   assert.equal(h.page.displayAxisTotal(0), '+0.00°');
 });
 
@@ -418,6 +806,87 @@ test('debug actual cumulative motion uses one fixed measured origin, not each ne
   h.page.connectionChanged();
   assert.equal(h.page.displayAxisTotal(0), '—');
   assert.equal(h.page.displayAxisActualTotal(0), '—');
+});
+
+test('the first dispatched debug origin survives a partial failure and the next completed request', async t => {
+  const firstStep = { parameter_name: 'rotation', position: 5, device_id: 1, status: 'sent_unconfirmed', start_position: 100 };
+  const h = setup(t, { debug: true, adjust: payload => ({ data: batch({ request_id: payload.request_id, steps: [firstStep] }) }) });
+  await enter(h);
+  drawingArmFeedback(h, 1, [98, 20, 30]);
+  h.page.armList.device[0].adjust = 5;
+  await h.page.confirmAdjustments();
+  const first = h.page.batchState.value;
+  drawingArmFeedback(h, 1, [102, 20, 30]);
+  h.page.applyBatch({ ...first, status: 'uncertain', steps: [{ ...firstStep, status: 'uncertain' }] });
+  assert.equal(h.page.displayAxisTotal(0), '+0.00°');
+  assert.equal(h.page.displayAxisActualTotal(0), '+2.00°');
+
+  h.page.applyBatch(completedBatch({ id: 'second', steps: [{ ...firstStep, start_position: 102 }] }));
+  drawingArmFeedback(h, 1, [107, 20, 30]);
+  assert.equal(h.page.displayAxisTotal(0), '+5.00°');
+  assert.equal(h.page.displayAxisActualTotal(0), '+7.00°');
+});
+
+test('preflight-off debug uses the encoder position at the first submission and keeps it after switching and resuming', async t => {
+  const session = heldSession({ seg: 0, connection_revision: null });
+  const options = { debug: true, preflightEnabled: false, localStorage: memoryStorage(SESSION_SETTINGS),
+    sessionState: () => ({ session, latest: session, reason: null }), resume: () => ({ valid: true, session }) };
+  const h = setup(t, { ...options, adjust: async payload => {
+    drawingArmFeedback(h, 1, [102, 20, 30]); // 后端响应前收到的动作后反馈不能成为原点。
+    return { data: batch({ request_id: payload.request_id, id: 'partial', status: 'uncertain', target_locked: false,
+      steps: [{ ...payload.adjustments[0], device_id: 1, status: 'uncertain', start_position: null }] }) };
+  } });
+  await enter(h, [1, 2]);
+  drawingArmFeedback(h, 1, [98, 20, 30]);
+  drawingArmFeedback(h, 1, [100, 20, 30]);
+  h.page.armList.device[0].adjust = 5;
+  await h.page.confirmAdjustments();
+  assert.equal(h.page.displayAxisTotal(0), '+0.00°');
+  assert.equal(h.page.displayAxisActualTotal(0), '+2.00°');
+  await h.page.handleArmSwitch(2);
+  assert.equal(h.page.displayAxisActualTotal(0), '—');
+  await h.page.handleArmSwitch(1);
+  assert.equal(h.page.displayAxisActualTotal(0), '+2.00°');
+  h.page.persistSnapshot();
+
+  const resumed = setup(t, { ...options, sessionStorage: h.storages.session,
+    adjust: payload => ({ data: relativeBatch(payload, { rotation: 102 }) }) });
+  await resumed.mount();
+  resumed.page.armList.device[0].adjust = 5;
+  await resumed.page.confirmAdjustments();
+  drawingArmFeedback(resumed, 1, [107, 20, 30]);
+  assert.equal(resumed.page.displayAxisTotal(0), '+5.00°');
+  assert.equal(resumed.page.displayAxisActualTotal(0), '+7.00°');
+});
+
+test('stale or invalid encoder feedback cannot establish a debug origin, including after resume', async t => {
+  for (const reason of ['stale', 'invalid']) {
+    await t.test(reason, async t => {
+      const session = heldSession({ seg: 0, connection_revision: null, unit_ids: [32] });
+      const options = { debug: true, preflightEnabled: false, localStorage: memoryStorage(SESSION_SETTINGS),
+        sessionState: () => ({ session, latest: session, reason: null }), resume: () => ({ valid: true, session }) };
+      const h = setup(t, { ...options, adjust: payload => ({ data: batch({ request_id: payload.request_id,
+        status: 'uncertain', target_locked: false, steps: [{ ...payload.adjustments[0], device_id: 1, status: 'uncertain' }] }) }) });
+      await enter(h);
+      drawingArmFeedback(h, 1, [100, 20, 30]);
+      if (reason === 'stale') h.elapseWithoutTimers(60000);
+      else h.page.applyFeedback({ module_id: 0, device_id: 1, data_type: 'rotation_axis_encoder', position: 100, position_valid: false });
+      h.page.armList.device[0].adjust = 5;
+      await h.page.confirmAdjustments();
+      drawingArmFeedback(h, 1, [102, 20, 30]);
+      assert.equal(h.page.displayAxisActualTotal(0), '—');
+      h.page.persistSnapshot();
+
+      const resumed = setup(t, { ...options, sessionStorage: h.storages.session,
+        adjust: payload => ({ data: relativeBatch(payload, { rotation: 102 }) }) });
+      await resumed.mount();
+      resumed.page.armList.device[0].adjust = 5;
+      await resumed.page.confirmAdjustments();
+      drawingArmFeedback(resumed, 1, [107, 20, 30]);
+      assert.equal(resumed.page.displayAxisActualTotal(0), '—');
+      assert.equal(resumed.page.displayAxisTotal(0), '+5.00°');
+    });
+  }
 });
 
 test('session snapshots retain cumulative totals and poll deduplication after refresh', async t => {
@@ -445,6 +914,66 @@ test('session snapshots retain cumulative totals and poll deduplication after re
   restored.page.applyBatch(completed, true);
   assert.equal(restored.page.displayAxisTotal(0), '+10.00°');
   assert.equal(restored.page.feedbackMarks.rotation.historical, true);
+});
+
+for (const debug of [false, true]) {
+  test(`legacy ${debug ? 'debug' : 'drawing'} history stays unknown across saves and keeps its measured total`, async t => {
+    const key = 'mes.finetuning.session.snapshot.session-1';
+    const session = heldSession({ seg: 0, connection_revision: null, unit_ids: [32] });
+    const h = setup(t, { debug });
+    await enter(h);
+    if (debug) drawingArmFeedback(h, 1, [100, 20, 30]);
+    else await lockTotalsBaseline(h, [[1, [100, 20, 30]]]);
+    h.page.applyBatch(completedBatch({ id: 'previous', steps: [
+      { parameter_name: 'rotation', device_id: 1, position: 20, start_position: 100 },
+    ] }));
+    drawingArmFeedback(h, 1, [122, 20, 30]);
+    h.page.activeSession.value = session;
+    h.sessionSettings().setEnabled(true);
+    h.page.persistSnapshot();
+
+    const oldSnapshot = JSON.parse(h.storages.session.getItem(key));
+    const priorTotals = oldSnapshot.tuningTotals['17:0:32'];
+    assert.equal(priorTotals.schemaVersion, 2);
+    delete priorTotals.schemaVersion;
+    priorTotals.sent['old-failure:rotation'] = 5;
+    oldSnapshot.tuningTotals = { 32: priorTotals };
+    const sessionStorage = memoryStorage({ [key]: JSON.stringify(oldSnapshot) });
+    const options = { debug, localStorage: memoryStorage(SESSION_SETTINGS), sessionStorage,
+      sessionState: () => ({ session, latest: session, reason: null }), resume: () => ({ valid: true, session }) };
+    const restored = setup(t, { ...options, query: { module_id: 17, from_workbench: '1', session: session.id } });
+    await restored.mount();
+    assert.equal(restored.page.displayAxisTotal(0), '—');
+    assert.equal(restored.page.displayAxisActualTotal(0), '+22.00°');
+
+    restored.page.applyBatch(completedBatch({ id: 'next', steps: [
+      { parameter_name: 'rotation', device_id: 1, position: 5, start_position: 122 },
+    ] }));
+    drawingArmFeedback(restored, 1, [127, 20, 30]);
+    assert.equal(restored.page.displayAxisTotal(0), '—');
+    assert.equal(restored.page.displayAxisActualTotal(0), '+27.00°');
+    restored.page.persistSnapshot();
+
+    const resumed = setup(t, options);
+    await resumed.mount();
+    assert.equal(resumed.page.displayAxisTotal(0), '—');
+    assert.equal(resumed.page.displayAxisActualTotal(0), '+27.00°');
+  });
+}
+
+test('an empty legacy debug ledger can be safely upgraded and saved with the current counting rules', async t => {
+  const key = 'mes.finetuning.session.snapshot.session-1';
+  const session = heldSession({ seg: 0 });
+  const snapshot = { ...snapshotOf(), tuningTotals: { 32: { generation: 'debug', origins: [100, null, null], sent: {} } } };
+  const sessionStorage = memoryStorage({ [key]: JSON.stringify(snapshot) });
+  const h = setup(t, { debug: true, localStorage: memoryStorage(SESSION_SETTINGS), sessionStorage,
+    sessionState: () => ({ session, latest: session, reason: null }), resume: () => ({ valid: true, session }) });
+  await h.mount();
+  assert.equal(h.page.displayAxisTotal(0), '+0.00°');
+  drawingArmFeedback(h, 1, [102, 20, 30]);
+  assert.equal(h.page.displayAxisActualTotal(0), '+2.00°');
+  h.page.persistSnapshot();
+  assert.equal(JSON.parse(sessionStorage.getItem(key)).tuningTotals['17:0:32'].schemaVersion, 2);
 });
 
 test('missing historical cumulative data is unknown rather than a fabricated zero', async t => {
@@ -2133,6 +2662,7 @@ test('a finished axis can be marked as not moved and the mark can be withdrawn',
   await enter(h);
   h.page.armList.device[0].adjust = 5;
   await h.page.confirmAdjustments();
+  assert.equal(h.page.displayAxisTotal(0), '+5.00°');
 
   const step = h.page.batchState.value.steps.find(item => item.parameter_name === 'rotation');
   assert.equal(h.page.canMarkOutcome(step), true);
@@ -2142,12 +2672,14 @@ test('a finished axis can be marked as not moved and the mark can be withdrawn',
   assert.equal(h.calls.outcomes[0].noMotion, true);
   assert.equal(h.calls.outcomes[0].id, h.page.batchState.value.id);
   assert.equal(h.page.batchState.value.steps.find(item => item.parameter_name === 'rotation').outcome, 'no_motion');
+  assert.equal(h.page.displayAxisTotal(0), '+0.00°');
   assert.ok(h.messages.some(([level, text]) => level === 'success' && String(text).includes('该轴本次未动')));
   // 撤销回到“已动”，同样不发送运动指令
   assert.equal(h.calls.adjusts.length, 1);
   await h.page.markOutcome(h.page.batchState.value.steps.find(item => item.parameter_name === 'rotation'), false);
   assert.equal(h.calls.outcomes.length, 2);
   assert.equal(h.page.batchState.value.steps.find(item => item.parameter_name === 'rotation').outcome, 'moved');
+  assert.equal(h.page.displayAxisTotal(0), '+5.00°');
 });
 
 test('the not-moved button stays hidden while the batch is still in flight', async t => {

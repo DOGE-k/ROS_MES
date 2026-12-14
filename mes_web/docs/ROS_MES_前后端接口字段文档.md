@@ -14,6 +14,7 @@
 - [运行与兼容注意事项](#6-运行与兼容注意事项)
 - [版本适配](#7-ros1ros2-适配)
 - [业务管理接口](#9-业务管理接口基准补充)
+- [图纸管理 3D 离线预览](#921-图纸管理-3d-离线预览)
 - [数据库字段](#10-数据库表字段基准补充)
 - [认证矩阵](#11-认证矩阵基准补充)
 
@@ -314,12 +315,17 @@
 
 **输入区「应到」在批次登记后同样冻结**（2026-11-15 修正）：没下发时它是预览，等于「当前位置 + 输入框微调量」；一旦这一批登记了，就改用批次里的 `expected_position`（缺失时按 `start_position + position` 兜底）。原因是图纸/真实 ROS 下发后机械臂一直在动，`当前位置` 每秒都在变，若仍用它当起点，`应到` 会跟着一起涨，看起来像目标值在漂。批次跑完后输入框归零，`应到` 停在这一批的目标值，与结果行五段式的「应到」是同一个数；操作员输入新一轮增量时才回到实时预览。后端未取到起点（`expected_position` 为 null）时这里显示 `—`，与结果行一致。
 
-**输入区累计显示**（2026-11-15 新增，仅展示）：三轴的「应到」右侧依次显示「微调总量」「实际微调总量」，旋转/摆动用 °，伸缩用 mm，保留正负方向、两位小数。
+执行中的进度条采用与上方读数同源的有效位置反馈。前端收到批次的已发送步骤后，才采纳同 SEG、机械臂及轴的反馈，并按已有时间戳过滤发令前和乱序帧。图纸模式显示绝对位置，调试模式将当前位置与 `expected_position` 一并减去 `start_position`。等待起步时只显示等待状态。确认运动后按起点到目标的方向计算 0–99% 的进度，反向移动可使进度回退，超调保持上限。未收到实时反馈时可显示标注来源的 `last_position`。实时反馈中断或达到时效上限（默认 3 秒）后等待新帧。
 
-- 微调总量：同一图纸基准周期内，已进入发送阶段的各批次该轴 `position` 带符号累计；不含输入草稿、排队或 `pending` 步骤。按批次 ID + 轴去重，轮询、续接和人工标记不重复计数。待核实/人工标记未动不会扣掉已下发要求，因此它**不代表设备实际运动**；发送异常时仍可能包含已尝试发送但结果待核实的量。
-- 实际微调总量：最近有效 ROS 原始位置减同一个固定基准，不是各次路程绝对值之和，也不是只看最近一批。图纸模式使用静止 10 秒锁定的 `values`；无图纸模式累计原点使用本轮首次动作的有效 `start_position`，发令前可先用首次有效实测位置展示。缺少有效原点/反馈时显示 `—`；历史/过期状态在该项提示文字中标注，模拟来源沿用既有页面标记。
-- 各臂独立。新初始化/重新下发图纸建立新累计周期；切臂保留，连接变更清除。累计及去重数据随现有本机会话快照保存；仅开启会话保持且同一浏览器标签可续接时恢复，不是后端跨端历史统计。旧快照缺累计数据时显示 `—`，不把未知历史当作零。
-- 本次没有改变输入框、应到计算、下发请求、校准保存、人工未动判定及结果五段式语义；累计量不参与控制。普通保存不清空累计。
+批次轮询仍为每秒一次，负责执行状态与到位证据。批次转为待核实时，保留冻结目标和可用的历史采样，停止更新该步骤的实时进度与计时。
+
+**输入区累计显示**（2026-12-08 更新）。三轴的「应到」右侧依次显示「微调总量」和「实际微调总量」，旋转和摆动用 °，伸缩用 mm，保留正负方向、两位小数。
+
+- **微调总量**按同一基准周期内各批次该轴的 `position` 做带符号累计，条件为 `step.status === 'completed' && step.outcome !== 'no_motion'`。前端以批次 ID 和轴去重，已完成的轴被标为未动时扣减，撤销后可恢复该轴增量。待核实的轴在撤销未动后仍待核实，其增量继续排除。同批次其他已完成的轴独立计入。
+- **实际微调总量**为最近有效 ROS 原始位置减固定基准。图纸模式使用静止 10 秒锁定的 `values`。无图纸模式优先使用该轴首笔下发的有效 `start_position`，缺失时使用本页在提交前保存的本臂有效、未过期编码器位置，即使首笔中断也固定该原点。首笔缺少可确认的原点时，后续批次的起点无法补齐该轮原点，显示 `—`。刷新时若本机缺少首笔原点且该臂已有批次历史，未确认轴也保留 `—`。反馈状态和模拟来源沿用页面已有标识。
+- **基准周期**按模块、SEG、机械臂及图纸基准周期区分。工作台步骤 2 成功下发新图纸后，向微调页交接所有已绑定臂的基准和新账本。跨模块和模块内切臂时保留各自的累计，同周期再次进入时沿用原账本。重下图纸时排除旧批次，刷新或撤销未动后仍适用。活动查询发现且无法归属到本地周期的批次可用于恢复执行状态，其增量继续排除。
+- **会话恢复**沿用开启「会话保持」的同一浏览器标签页。`tuningTotals` 中的新账本以 `moduleId:seg:unitId` 为键，`schemaVersion` 为数字 `2`。缺少版本的旧空账本可补齐版本，含旧口径增量的账本保留有效实测基准，微调总量显示 `—`。缺少账本或基准不匹配也显示 `—`。关闭会话保持时，工作台账本只用于当次交接。
+- 累计用于展示。普通保存保留累计数据。
 
 ### 2.4.4 微调记录字段语义与人工“未动”标记（2026-11-14）
 
@@ -474,6 +480,8 @@ ROS 模拟时，串口/硬件检查和大屏底层工具不拉起 ROS/串口脚�
 
 前端行为：开启后进入微调页先尝试续接（同一模块才允许），成功后跳过初始化弹窗、用后端返回的 `seg` 恢复反馈归属，并在有在途批次时恢复轮询；本机 `sessionStorage` 保存各臂输入值、点云、回执及图纸基准观测快照。已锁定图纸基准在本机刷新续接后保留，未锁定的静止窗口重新观察 10 秒。跨端或快照丢失时按绑定重建最小状态，图纸基准为未知，真实模式需重新下发图纸。“模块管理”页顶部显示进行中的会话卡片（模块坐标、机械臂、剩余时间）与“继续微调/结束会话”，**不自动跳转**，以免阻断换模块；直接从卡片进入时带 `session` 参数，失败会提示具体失效原因。
 
+**同标签页离页自动恢复（2026-12-09，纯前端内存状态）**：在 Pinia `useFineTuningSessionStore.tabWorkflow` 中维护当前标签页的活跃联调进度（独立于「微调会话保持」开关，不落盘，F5 整页刷新自然清空以维持原有 F5 会话保持语义；不使用 `<keep-alive>`，离页即关闭 WebSocket 与定时器）。切侧边栏再点回「机械臂联调与微调」或浏览器后退时，统一先调用既有 `POST /control/session/{id}/resume` 校验并滑动有效期，恢复过程绝不自动发送握手、图纸或运动指令：核对通过则按离开前步骤自动回到步骤 02（保留绑定清单、选图、下发四态 `idle/dispatching/dispatched/failed`、点云三视图与 `step2Baselines`，未锁定基准重置 `stableSince` 不把离页间隔计入 10 秒静止窗口，在途下发阻止重复下发并在异步完成后同步结果）或步骤 03（保留当前模块/臂、`tuningTotals` 与实测基准）；`/resume` 临时网络/5xx 故障时保留现场并提示「重试核对」、核对前暂禁下发与微调；仅在主动结束会话、`/resume` 返回 `valid: false` 或 `ros-connection-changed` 发生真实 `revision` 变更时才清空返回 01；开启会话保持时新握手取代旧会话会清理旧孤儿 `sessionStorage` 快照且绝不跨会话迁移 `tuningTotals`。
+
 ### 2.9 局部停（分级急停，2026-11-11）
 
 协议里早已定义三级急停，本轮把“模块停 / 单轴停”接到 MES（全局急停链路不变）：
@@ -523,7 +531,7 @@ ROS 模拟时，串口/硬件检查和大屏底层工具不拉起 ROS/串口脚�
 | `position_valid`、`valid_fields` | 有效位置标志及有效字段名列表，IMU 分量独立校验 |
 | `data_type`、`feedback_type` | 本侧分类与中文标签 |
 | `simulated`、`connection_revision` | 反馈来源是否为后端模拟，以及产生该反馈的服务连接配置版本；模拟数据不作实测证明 |
-| `module_id_space` | 已知普通遥测为 `seg`，压力均值为 `business`，混合回执为 `mixed`，未知来源为 `unknown` |
+| `module_id_space` | 已知普通遥测为 `seg`，压力均值为 `business`，混合回执为 `mixed`，CAN 总线事件为 `system`，未知来源为 `unknown` |
 
 前端实际值只由归属明确且有效的样本更新；HTTP 请求回显及占位压力不能覆盖实测值。普通轴、瞬时压力和 IMU 按本次模块确认返回的 `seg`、当前机械臂轴号/臂级编号核验，不按轴号单独匹配，也不把所有话题一律当作 SEG。
 
@@ -534,8 +542,8 @@ ROS 模拟时，串口/硬件检查和大屏底层工具不拉起 ROS/串口脚�
 | `imu_pose` | `swing_angle/rotation_angle/x/y/z`，每个分量独立更新 |
 | `cmd_ack` | 回执事件提示，见下文 |
 | `axis_status`、`arrive_notification` | 后端批次消费者核验运行/目标到位/空闲；前端通过批次查询显示执行状态，另将到位事件 `angle`（0.01°/0.01mm）换算后补全该轴实测值，并在「到位 / 停止事件」卡片显示原始字段。事件不替代位置帧，也不单独改变批次判定 |
-| `stop_notification`、`axis_fault`、`limit_event`、`vacuum_loss_event` | 后端批次消费者遇到所属臂异常时停止后续下发；`stop_reason=1` 的正常停止可与其他证据组合判定完成。前端通过批次结果显示，停止事件另在「到位 / 停止事件」卡片显示原因；`axis_fault`/`limit_event`/`vacuum_loss_event` 另在「设备告警事件」卡片显示原始字段，**不依赖当前确认臂**（其他臂的故障同样可见），带 2~5 秒去重窗口，不参与批次判定 |
-| `can_fault` | CAN 总线级故障，`std_msgs/String` 的 `data` 内嵌 JSON：`state`(`ok`/`error`)、`message`、`detail`、`channel`、`timestamp`。前端在页面顶部显示常驻横幅，`state=ok` 时自动消失；字段缺失按 `error` 处理，解析失败不猜字段。`module_id_space=system`，不属于 SEG 或业务号 |
+| `stop_notification`、`axis_fault`、`limit_event`、`vacuum_loss_event` | 后端批次消费者遇到所属臂异常时停止后续下发；`stop_reason=1` 的正常停止可与其他证据组合判定完成。前端通过批次结果显示，停止事件另在「到位 / 停止事件」卡片显示原因；`axis_fault`/`limit_event`/`vacuum_loss_event` 另在「设备告警事件」卡片显示原始字段，**不依赖当前确认臂**（其他臂的故障同样可见），轴故障按轴号和故障位、限位按轴号和限位类型各去重 2 秒，失压按设备号去重 5 秒。卡片仅展示最近 20 条，不参与批次判定 |
+| `can_fault` | 总线级事件，`module_id_space=system`。`std_msgs/String` 的 `data` 为 JSON，包含 `state`、`message`、`detail`、`channel`、`timestamp`。缺失或无法解析的字段保留空值。全站顶栏和故障弹窗由 §3.3 的状态快照驱动，微调页不再渲染 CAN 横幅 |
 | `pressure_average` | 已转发，前端未展示；ROS 均值采样归属仍待核实 |
 | `error` | 连接异常信息；不能继续将旧数值显示为实时 |
 
@@ -556,6 +564,19 @@ ROS 模拟时，串口/硬件检查和大屏底层工具不拉起 ROS/串口脚�
 ### 3.2 大屏 `/api/ws/ws/robot_status`
 
 当前路由前缀与端点路径叠加，地址有双层 `/ws`。通过 Query `token` 校验 JWT，缺失/无效关闭 1008；接受后转发 `app/ros/base.py` 的 `stream_robot_data()` 文本流。底层数据源为 `web_data_node.py`，可用性与历史限制登记在状态清单；连接建立不证明有实时数据，本次不恢复 ROS 数据源。
+
+### 3.3 全站 CAN 连接状态
+
+[控制路由](../ros_mes_hou/app/api/endpoints/control.py)通过 `GET /api/control/can_status` 返回当前快照（响应的 `data`），`WS /api/control/can_status/ws` 建连后先发快照，随后在内容变化时推送。[全站顶栏](../ros_mes_front/src/components/Main/MainPage.vue)可点击查看状态详情。微调页的「设备告警事件」卡片仍展示轴故障、限位和失压。
+
+| 快照 `status` | 顶栏与弹窗 |
+|---|---|
+| `failed` | 进入故障时弹一次。持续故障只刷新内容，手动关闭不清除故障，重复上报不再次弹出 |
+| `connected` | ROS 已连通且当前无已知 CAN 故障。若 `confirmed_by_event=false`，只是默认显示正常，尚无设备事件确认 |
+| `ros_disconnected` | ROS 未连通，无法据此判断 CAN 已恢复 |
+| `mock` | 显示模拟模式，不能证明真实设备连接状态 |
+
+[状态管理](../ros_mes_front/src/stores/canStatus.ts)收到非 `failed` 快照就结束本轮故障并关闭故障弹窗。只有从 `failed` 直接转为 `connected` 才提示恢复。原始事件与快照的转换及现场待验项见[对接清单第 3 节](后端与ROS接口对接状态清单.md)。
 
 ## 4. 编号边界及外部契约
 
@@ -624,6 +645,7 @@ ROS 模拟时，串口/硬件检查和大屏底层工具不拉起 ROS/串口脚�
 - **GET `/api/dashboard/stats`**（免认证）→ 7 项 `{label, value, unit, trend}`：`deviceStatus, taskCount, faultCount, onlineUsers, responseTime, concurrency, deviceConnections`
 - **图纸 `/drawing`（登录）**：`drawing_to_dict` = `drawingId, drawingName, drawingDescription, drawingFile, creatorId, createTime, modifyTime, latestVersionId, delFlag, notes`
   - GET `/`（query `keyword?`, `for_tuning=false`；微调可传 true 获取带来源标记及 mock 内置示例的选择列表，详见 §2.7）、GET `/{id}`、GET `/{id}/versions`、GET `/{id}/file` → `{content(前10000字符), fullLength, truncated}`
+  - GET `/{drawing_id}/preview-3d` 读取当前图纸的完整 JSON 并离线计算，详见 §9.2.1。
   - POST `/import`（FormData：`drawing_name`✔, `drawing_description`, `drawing_id?`(有则追加新版本), `file`(.json)✔）
   - PUT `/{id}`（FormData：`drawing_name?`, `drawing_description?`, `notes?`）、DELETE `/{id}`（软删除）
 - **工作 `/work`（登录，⚠ 参数走 query string）**：`work_to_dict` = `Work_ID, Workname, WorkDescript, Drawing_ID, Module_ID, Device_id(=Module_ID), unit_id, sensor_id, data, creater_id, Createtime, Modifytime, del_flag, Notes`
@@ -638,6 +660,29 @@ ROS 模拟时，串口/硬件检查和大屏底层工具不拉起 ROS/串口脚�
   - GET `/list`（query `keyword?, status?, drawing_id?, workflow_id?`）、GET/PUT/DELETE `/{id}`
   - POST `/{id}/start|pause|resume|finish|dispatch`（dispatch：仅 "0" 可调度，其余运行中任务置 "2"）
   - GET `/{id}/tracing`（operate_type：0 启动/1 暂停/2 唤醒/3 结束/4 进度/5 调度/6 删除）、GET `/{id}/works`、POST `/{id}/progress`（body `Notes`✔；前端将工件记录 JSON 字符串化存入）
+
+### 9.2.1 图纸管理 3D 离线预览
+
+在[图纸列表](../ros_mes_front/src/components/Main/DrawingManage/DrawingManage.vue)点击「3D 预览」。[弹窗](../ros_mes_front/src/components/Main/DrawingManage/Drawing3DPreviewDialog.vue)调用 `getDrawingPreview3DApi` → [GET `/api/drawing/{drawing_id}/preview-3d`](../ros_mes_hou/app/api/endpoints/drawing.py) → [本地 NumPy 计算](../ros_mes_hou/app/services/drawing_preview.py)。需要登录，路径参数为整数，没有请求体。只读当前未删除图纸，文件解析后的实际路径须在后端 `app/uploads/drawings/` 或项目 `Drawing/` 内。使用预览自己的 [PREVIEW_* 配置](../ros_mes_hou/app/core/config.py)，与三视图、连接模式和绑定会话独立。不写库、不发布话题、不调用控制接口。
+
+支持带「虚拟部件列表 → 坐标列表 → 全局X(mm)、全局Y(mm)、全局Z(mm)」的图纸、含 `points` 的对象（`unit` 取 `mm` 或 `cm`，缺省 mm）和裸 N×3 数组（mm）。这里只说明预览读取能力，既有导入接口的校验规则不变。未登录或凭证失效返回 401，账号锁定 403，图纸或可读取的文件不存在 404，非法 JSON、空点云、非有限数、维度、单位或编号范围错误 422，错误说明见 `detail`。
+
+成功返回 `code=200`、`message="获取图纸 3D 预览成功"` 和以下 `data`。除注明可空外均必返非空，坐标单位 cm，角度单位 °，相对零位伸缩单位 mm。
+
+| 位置 | 字段及类型 | 说明 |
+|---|---|---|
+| 顶层 | `drawing_id` 整数、`drawing_name` 字符串、`is_simulated_preview` 布尔 | 当前图纸 ID、名称（无名称为空串）、固定 true |
+| 顶层 | `point_count_total`、`point_count_rendered` 整数，`points` 三元数值数组列表 | 完整点数、返回点数、摆正落位后的 XYZ。超过 30,000 点（可配置）仅对显示按种子 42 抽稀，选点和逆解仍用全量数据 |
+| `bbox` | `min`、`max` 各为三元数值数组 | 全量点云包围盒的两个角 |
+| `module_spec` | `size_x_cm`、`size_y_cm`、`arm_tip_zero_cm`、`swing_max_deg`、`telescopic_min_mm`、`telescopic_max_mm` 均为数值 | 默认依次为 10、50、12.5、20、-20、20 |
+| `modules[]` | `grid_x`、`grid_y`、`module_id`、`point_count` 整数，`origin_cm` 二元数组 | 列行从 1 起，每轴最多 15，编号为列 × 16 + 行。给出全量点数和左下角 XY，空模块跳过 |
+| `arms[]` | `module_id`、`arm_index`、`unit_id` 整数，`base_cm` 三元数组 | 模块内 1～5 臂，业务号为臂序 × 32，基座 XYZ |
+| `arms[]` | `strategy`、`unreachable_reason` 字符串，`is_reachable` 布尔 | `normal` 可达时原因空串，`no_material` 无料、`unreachable` 不可达时返回中文原因 |
+| `arms[]` | `target_cm` 三元数组，`j1_deg`、`j2_deg`、`j3_mm` 数值 | 托举点、旋转、摆动和伸缩，非可达时这四项均为 null |
+
+场景按 Z 高度着色，中间色取渲染点的中位高度。点集中在单个模块且占比超过 95% 时优先聚焦主体，点「全景」可看全部模块。右侧两表分别显示原始逆解与本地姿态，悬停逆解行可查看原因。手动旋转限 ±180°，摆动从 0° 到配置上限，伸缩按返回行程。左侧 1～8 列、行补入的模块只存在于弹窗，初始五臂为零位，`manual` 仅为页面标记。添加不移动相机，点击组标题聚焦。关闭清除调角和补入项。
+
+校准方式、与 ROS 源码的差异和复测入口见[设计稿状态](图纸管理3D预览功能设计方案.md)及[改动记录](ROS_MES_前后端改动记录.md)。预览展示计划姿态，不反映现场反馈、碰撞检测或执行结果。
 
 ### 9.3 设备四层 CRUD `/model` `/device` `/unit` `/sensors`（均免认证）
 

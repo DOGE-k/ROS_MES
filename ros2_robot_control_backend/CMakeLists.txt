@@ -35,14 +35,24 @@ rosidl_generate_interfaces(${PROJECT_NAME}
 ament_export_dependencies(rosidl_default_runtime)
 
 # ============ 2. 安装 Python 节点 ============
+# 按 scripts/ 实际文件清单安装（2026-12-11 修正）：
+# 删除了早已不存在的 control.py / ros_control.py，补齐 V2 栈合并后新增的节点。
 install(PROGRAMS
+  scripts/axis_status_aggregator.py
   scripts/calculation_node.py
+  scripts/control_node.py
   scripts/data_process_node.py
-  scripts/kinematics_node.py
   scripts/feedback_node.py
   scripts/hardware_node.py
-  scripts/control.py
-  scripts/ros_control.py
+  scripts/kinematics_node.py
+  scripts/module_confirme_node.py
+  scripts/rotation_node.py
+  scripts/sensor_average_calculator_node.py
+  scripts/sensor_control_node.py
+  scripts/softstop_node.py
+  scripts/swing_node.py
+  scripts/telescopic_node.py
+  scripts/tuo_luo_yi.py
   scripts/rosbridge_gateway.py
   DESTINATION lib/${PROJECT_NAME}
 )

@@ -17,11 +17,11 @@ def get_fine_tuning_records(
 ):
     query = db.query(models.FineTuning)
     if module_id is not None:
-        query = query.filter(models.FineTuning.module_id == module_id)
+        query = query.filter(models.FineTuning.Module_id == module_id)
     if unit_id is not None:
-        query = query.filter(models.FineTuning.unit_id == unit_id)
+        query = query.filter(models.FineTuning.Arm_id == unit_id)
     return (
-        query.order_by(models.FineTuning.create_time.desc(), models.FineTuning.id.desc())
+        query.order_by(models.FineTuning.Create_time.desc(), models.FineTuning.Fine_tuning_id.desc())
         .offset(skip)
         .limit(limit)
         .all()
@@ -35,15 +35,15 @@ def get_latest_position(
     parameter_name: Optional[str] = None,
 ) -> Optional[float]:
     query = db.query(models.FineTuning).filter(
-        models.FineTuning.module_id == module_id,
-        models.FineTuning.unit_id == unit_id,
+        models.FineTuning.Module_id == module_id,
+        models.FineTuning.Arm_id == unit_id,
     )
     if parameter_name:
-        query = query.filter(models.FineTuning.parameter_name == parameter_name)
+        query = query.filter(models.FineTuning.Parameter_name == parameter_name)
 
     latest = (
         query
-        .order_by(models.FineTuning.create_time.desc(), models.FineTuning.id.desc())
+        .order_by(models.FineTuning.Create_time.desc(), models.FineTuning.Fine_tuning_id.desc())
         .first()
     )
     if latest is None:

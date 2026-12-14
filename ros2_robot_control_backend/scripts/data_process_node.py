@@ -53,6 +53,8 @@ MODULE_ORIGIN_Y = None
 MODULE_ORIGIN_Z = None
 MODULE_SIZE_X = None
 MODULE_SIZE_Y = None
+ARM_Y_START = None       # 第一臂基座相对模块 y0 的偏移（cm）
+ARM_Y_SPACING = None     # 相邻臂基座间距（cm）
 ARM_TIP_HEIGHT_AT_ZERO = None   # 臂端零位高度（替代旧 ARM_MIN_HEIGHT）
 WORKPIECE_CLEARANCE = None      # 工件离杆端间隙（替代旧 ARM_SAFE_GAP）
 TOPIC_FRONTEND_INPUT = None
@@ -138,6 +140,7 @@ def update_params_from_env():
     """强制从环境变量读取参数，缺失将抛出 KeyError"""
     global MODULE_ORIGIN_X, MODULE_ORIGIN_Y, MODULE_ORIGIN_Z
     global MODULE_SIZE_X, MODULE_SIZE_Y
+    global ARM_Y_START, ARM_Y_SPACING
     global ARM_TIP_HEIGHT_AT_ZERO, WORKPIECE_CLEARANCE
     global TOPIC_FRONTEND_INPUT, TOPIC_MODULE_ARM_TASK
     MODULE_ORIGIN_X = float(os.environ['MODULE_ORIGIN_X'])
@@ -145,6 +148,8 @@ def update_params_from_env():
     MODULE_ORIGIN_Z = float(os.environ['MODULE_ORIGIN_Z'])
     MODULE_SIZE_X = int(os.environ['MODULE_SIZE_X'])
     MODULE_SIZE_Y = int(os.environ['MODULE_SIZE_Y'])
+    ARM_Y_START = float(os.environ.get('ARM_Y_START', '5.0'))
+    ARM_Y_SPACING = float(os.environ.get('ARM_Y_SPACING', '10.0'))
     ARM_TIP_HEIGHT_AT_ZERO = float(os.environ['ARM_TIP_HEIGHT_AT_ZERO'])
     WORKPIECE_CLEARANCE = float(os.environ['WORKPIECE_CLEARANCE'])
     TOPIC_FRONTEND_INPUT = os.environ['ROS_TOPIC_FRONTEND_POINTCLOUD']
@@ -213,11 +218,12 @@ def split_into_modules(points):
             seg = points[mask]
             if len(seg) == 0:
                 continue
-            arm_x = x0 + 5
+            arm_x = x0 + MODULE_SIZE_X / 2.0
             module_id = (i + 1) * 16 + (j + 1)
-            # 统一 ID：5 臂均分模块 Y 向尺寸，arm_id 用臂级统一 ID 21~25（臂号 = arm_id - 20），
-            # 与数据库 V2.0 Unit 表 Arm_id 硬件编号口径一致
-            arms = [{"arm_id": 21 + k, "base": [arm_x, y0 + MODULE_SIZE_Y * (k + 0.5) / 5.0, 0]}
+            # 统一 ID：5 臂沿 Y 一条线排开（实测间距 10cm、首臂距模块边 5cm），
+            # arm_id 用臂级统一 ID 21~25（臂号 = arm_id - 20），与 V2.0 Unit 表硬件编号一致
+            arms = [{"arm_id": 21 + k,
+                     "base": [arm_x, y0 + ARM_Y_START + ARM_Y_SPACING * k, 0]}
                     for k in range(5)]
             modules.append({
                 "module_id": module_id,
