@@ -13,6 +13,23 @@
 
 ---
 
+## 2026-12-14（PR #65 复核修复：退出/401 防卸载回写、`/resume` 并发代次、卸载异步守卫、关保持 F5 语义与 V2 测试替身对齐，已完成，未合并）
+
+- **基线与边界**：基于 `feat/ros2-frontend-workbench-port`（`9c3902fe`）完成 GPT 复核定位的 4 项 P1 并发/生命周期缺陷与 1 项 P2 测试替身对齐；仅改动 `mes_web_ros2/ros_mes_front/` 与本线两份文档（[移植清单](ROS2_移植清单.md)与本记录），未触碰 `mes_web/`、ROS2 后端 `ros_mes_hou/`、ROS 侧包或任何数据库/配置文件，无新增接口或数据库字段。
+- **1. [P1] 退出登录 / 401 防卸载与异步回写**：在 `stores/fineTuningSession.ts` 新增登录周期代次 `authEpoch`、`clearForLogout()` 及导出助手 `clearFineTuningSessionForLogout()`，为 `saveSnapshot`/`upsertTabWorkflow`/`updateTabStep`/`updateTabStep2`/`finishTabStep2Dispatch`/`saveTabFineTuningSnapshot` 增加 `expectedEpoch` 校验；`MainPage.vue` 的 `handleLogout()` 与 `utils/request.ts` 的 401/缺令牌路径在路由跳 `/login` 前先递增 `authEpoch` 并清空 `tabWorkflow` 与 `sessionStorage` 快照；`ModuleManagement.vue` 与 `FineTuningPage.vue` 在卸载及全部异步回调前核对 `authEpoch`，严禁注销/401 后回写进度或快照。
+- **2. [P1] `/resume` 迟到响应不覆盖新绑定会话**：`ModuleManagement.vue` 在首次需要恢复校验的 `loadInitialData()` 阶段于首个 `await` 前即置位 `sessionVerifyBusy`，模板同步禁用绑定按钮、臂卡片、步骤条与下一步按钮，`handleBindSingleArm()` 入口显式拦截 `sessionVerifyBusy || sessionVerifyError`；引入递增 `sessionOpSeq` 与 `initLoadSeq`，`verifyAndRestoreSession()` 与 `handleBindSingleArm()`/`handleResumeSessionDirect()`/`handleCloseSession()`/`handleConnectionChanged()` 在所有 `await` 后及异常分支严格比对代次与序号，丢弃迟到成功或报错响应。
+- **3. [P1] 离页卸载后阻断迟到定时器/WS/路由与重复下发**：`ModuleManagement.vue` 与 `FineTuningPage.vue` 统一维护 `isComponentUnmounted`、`mountedAuthEpoch` 与请求/配置代次；卸载后迟到的 `/resume` 绝不再启 `step2TickTimer`、开 WS 或触发 `router.replace`；`FineTuningPage.vue` 的 `confirmAdjustments()` 在提交前即以同一 `request_id` 写入活动档案与 `tabWorkflow` 实现同标签页返回轮询交接（不重复下发），卸载或代次失效后迟到返回立即中止且绝不再启 `batchTimer`、建 WS 或写回已清空 store。
+- **4. [P1] 关闭「会话保持」后 F5 冷刷新回归干净初始态**：明确区分同标签页内存交接（`tabWorkflow`）与冷刷新（全新 Pinia）；关闭会话保持时 `ModuleManagement.vue` 不向 URL 写 `step`/`session`（并清理残留 query），`FineTuningPage.vue` 退出步骤条也不拼写 `step`/`session`；冷刷新即使保留原 URL（如 `?step=2&session=...` 或 `/FineTuningPage?module_id=0&session=...&from_workbench=1`）在关保持时一律回到干净步骤 01，开启保持时正常恢复 02/03，并保留显式独立活动批次入口（如 `?batch_id=...` 或无 `session`/`from_workbench` 的直接模块入口）。
+- **5. [P2] 测试替身对齐 ROS2 V2 实际语义**：`tests/finetuning-debug.test.mjs` 默认夹具改用非连续行主键（`Unit_id: 101/105`）、臂号 `Arm_id: 21~25` 与失压/压力传感器 `31~35`（清除 ROS1 `32/64` 单位编号残留）；`tests/workbench-nav-restore.test.mjs` 对齐后端 `control_session.py:329-348` 的「最后追加模块作为顶层主模块」规则（`0 -> 3 -> 14` 主模块依次更新为 `14`，`bindings` 保持 `[0, 3, 14]`）。
+- **离线验证结果**（隔离单测与模拟替身，未接真实 ROS2 / 真机）：
+  - `npm run test:finetuning`：242/242 通过（含 `control-auth.test.mjs` 401 清理回归与 `workbench-nav-restore.test.mjs` 新增 10 项针对 P1-1~P1-4、P2-5 回归用例）。
+  - `npm run test:drawing`：12/12 通过；`npm run test:device-task`：5/5 通过（前端全量 10 份测试共 259/259 通过）。
+  - `npm run build`：`vue-tsc --noEmit -p tsconfig.app.json` 与 `tsconfig.node.json` 均 0 错误，`vite build` 成功（2355 modules）。
+  - `python tools/check_docs.py --worktree` 与 `--base origin/main --head HEAD` 0 错误、`git diff --check` 通过。
+- **??? 待验边界**：未接入真实 ROS2 / `rosbridge` / 物理设备现场验证；PR #65 仅推送更新不合并，待复核。
+
+---
+
 ## 2026-12-14（ROS2 前端移植：微调总量累计、同轴实时位置同步、离页自动恢复与无网格坐标模块入口，已完成，未合并）
 
 - **基线与边界**：基于含 PR #63 的 `origin/main`（`8a73264`）在独立分支 `feat/ros2-frontend-workbench-port` 完成纯前端移植与适配，仅修改 `mes_web_ros2/ros_mes_front/` 与本线两份文档（[移植清单](ROS2_移植清单.md)与本记录）；未触碰 `mes_web/`、ROS2 后端 `ros_mes_hou/`、ROS 侧包及任何 `.db`/`.env` 文件，无新增后端接口字段或数据库表/字段（`tuningTotals` `schemaVersion: 2` 仅浏览器会话缓存）。完整保留 ROS2 V2 适配（`SEG 0~14` 防假值、`Unit_id`/`Arm_id (21~25)` 区分、失压 `31~35` 归属、CAN 鉴权 WS、无 `/module/seg_map`、后端 ISO 8601 `started_at` 兼容与 `vue-tsc` 零错误）。

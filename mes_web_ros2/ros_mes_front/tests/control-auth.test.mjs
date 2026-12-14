@@ -11,16 +11,40 @@ const script = ts.transpileModule(fs.readFileSync(new URL('../src/utils/request.
 }).outputText;
 
 function setup(token = null) {
-  const module = { exports: {} }, sent = [], redirects = [];
+  const module = { exports: {} }, sent = [], redirects = [], events = [], removedKeys = [];
+  let logoutClearCount = 0;
   vm.runInNewContext(script, {
     module, exports: module.exports, FormData,
-    localStorage: { getItem: () => token, removeItem() {} },
+    localStorage: {
+      getItem: () => token,
+      removeItem(key) {
+        removedKeys.push(key);
+        events.push(`remove:${key}`);
+      },
+    },
     console: { error() {} },
     require(name) {
       if (name === 'axios') return { default: axios };
       if (name === 'qs') return { default: qs };
-      if (name === '@/router') return { default: { replace: path => redirects.push(path) } };
+      if (name === '@/router') {
+        return {
+          default: {
+            replace: (path) => {
+              redirects.push(path);
+              events.push(`redirect:${path}`);
+            },
+          },
+        };
+      }
       if (name === 'element-plus') return { ElMessage: { error() {} } };
+      if (name === '@/stores/fineTuningSession') {
+        return {
+          clearFineTuningSessionForLogout: () => {
+            logoutClearCount += 1;
+            events.push('clearFineTuningSessionForLogout');
+          },
+        };
+      }
       throw new Error(`Unexpected dependency ${name}`);
     },
   });
@@ -29,7 +53,7 @@ function setup(token = null) {
     sent.push(config);
     return { data: { code: 200 }, status: 200, statusText: 'OK', headers: {}, config };
   };
-  return { service, sent, redirects };
+  return { service, sent, redirects, events, removedKeys, getLogoutClearCount: () => logoutClearCount };
 }
 
 test('all batch submission, recovery and operator actions carry the login token', async () => {
@@ -70,4 +94,21 @@ test('manual emergency release requires and carries the login token', async () =
   const loggedOut = setup();
   await assert.rejects(loggedOut.service({ method: 'post', url: '/control/emergency_stop/manual_release' }), /请先登录/);
   assert.equal(loggedOut.sent.length, 0);
+  assert.equal(loggedOut.getLogoutClearCount(), 1);
+  assert.equal(loggedOut.events.indexOf('clearFineTuningSessionForLogout') < loggedOut.events.indexOf('redirect:/login'), true);
+});
+
+test('HTTP 401 clears fine-tuning session workflow and auth tokens before redirecting to login', async () => {
+  const h = setup('expired-token');
+  h.service.defaults.adapter = async config => {
+    const error = new Error('Request failed with status code 401');
+    error.config = config;
+    error.response = { status: 401, data: { detail: 'expired' } };
+    throw error;
+  };
+  await assert.rejects(h.service({ method: 'get', url: '/control/session' }));
+  assert.equal(h.getLogoutClearCount(), 1);
+  assert.deepEqual(h.removedKeys, ['token', 'account', 'updateTime']);
+  assert.deepEqual(h.redirects, ['/login']);
+  assert.equal(h.events.indexOf('clearFineTuningSessionForLogout') < h.events.indexOf('redirect:/login'), true);
 });

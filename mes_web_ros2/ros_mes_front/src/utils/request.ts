@@ -2,6 +2,7 @@
 import qs from "qs";
 import router from "@/router";
 import { ElMessage } from "element-plus";
+import { clearFineTuningSessionForLogout } from "@/stores/fineTuningSession";
 
 const service = axios.create({
   baseURL: "/api",
@@ -43,6 +44,7 @@ service.interceptors.request.use(
       const token = localStorage.getItem("token");
 
       if (!token) {
+        clearFineTuningSessionForLogout();
         ElMessage.error("请先登录");
         router.replace("/login");
         return Promise.reject(new Error("请先登录"));
@@ -79,6 +81,7 @@ service.interceptors.response.use(
       error.code === "ECONNABORTED" ||
       (typeof error.message === "string" && /timeout/i.test(error.message));
     if (status === 401) {
+      clearFineTuningSessionForLogout();
       localStorage.removeItem("token");
       localStorage.removeItem("account");
       localStorage.removeItem("updateTime");

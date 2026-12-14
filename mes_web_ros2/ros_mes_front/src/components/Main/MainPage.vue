@@ -253,7 +253,7 @@ const handleLogout = async () => {
   }
 
   canStatusStore.stop()
-  fineTuningSessionStore.clearTabWorkflow()
+  fineTuningSessionStore.clearForLogout()
   userStore.clearUser()
   router.replace('/login')
 }

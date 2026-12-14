@@ -196,6 +196,12 @@ test('over-limit cmd_ack opens centered ElMessageBox.alert and stepProgressInfo 
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     sessionStorage: { getItem: () => null, setItem() {}, removeItem() {}, length: 0, key: () => null },
   });
+  sessionModule.useFineTuningSessionStore(container).upsertTabWorkflow({
+    sessionId: 's1',
+    connectionRevision: 0,
+    bindings: [{ module_id: 0, module_row_id: 100, device_id: 100, x: 1, y: 1, seg: 0, arm_ids: [21], unit_ids: [21] }],
+    step: 3,
+  });
 
   const scope = vue.effectScope();
   t.after(() => scope.stop());

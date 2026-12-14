@@ -18,7 +18,7 @@
           type="button"
           class="wb-step"
           :class="{ 'is-active': activeStep === 1, 'is-done': activeStep > 1 && totalBoundArms > 0 }"
-          :disabled="bindingBusy || drawingBusy"
+          :disabled="bindingBusy || drawingBusy || sessionVerifyBusy"
           @click="goStep1"
         >
           <span class="wb-step-num">01</span>
@@ -34,7 +34,7 @@
             'is-done': drawingDispatched && activeStep !== 2,
             'is-muted': skipDrawingMode,
           }"
-          :disabled="skipDrawingMode || totalBoundArms === 0 || bindingBusy || Boolean(sessionVerifyError)"
+          :disabled="skipDrawingMode || totalBoundArms === 0 || bindingBusy || sessionVerifyBusy || Boolean(sessionVerifyError)"
           @click="goStep2"
         >
           <span class="wb-step-num">02</span>
@@ -44,7 +44,7 @@
         <button
           type="button"
           class="wb-step"
-          :disabled="totalBoundArms === 0 || !activeSessionId || bindingBusy || drawingBusy || Boolean(sessionVerifyError) || (!skipDrawingMode && !drawingDispatched)"
+          :disabled="totalBoundArms === 0 || !activeSessionId || bindingBusy || drawingBusy || sessionVerifyBusy || Boolean(sessionVerifyError) || (!skipDrawingMode && !drawingDispatched)"
           @click="enterFineTuningStep"
         >
           <span class="wb-step-num">03</span>
@@ -175,7 +175,7 @@
                 selected: selectedStandaloneModuleId === mod.seg,
                 hasBound: boundCountForModule(mod.seg) > 0,
               }"
-              :disabled="bindingBusy"
+              :disabled="bindingBusy || sessionVerifyBusy"
               :title="mod.desc || `${mod.label} · SEG ${mod.seg}`"
               @click="selectStandaloneModule(mod.seg)"
             >
@@ -242,7 +242,7 @@
                 'is-selected': selectedUnitId === Number(unit.Unit_ID),
                 'is-binding': bindingUnitId === Number(unit.Unit_ID) && bindingBusy,
               }"
-              :disabled="bindingBusy"
+              :disabled="bindingBusy || sessionVerifyBusy"
               @click="selectArmForBind(Number(unit.Unit_ID))"
             >
               <div class="arm-slot-top">
@@ -302,7 +302,7 @@
               type="primary"
               size="large"
               :loading="bindingBusy"
-              :disabled="!selectedUnitObj || bindingBusy || Boolean(sessionVerifyError)"
+              :disabled="!selectedUnitObj || bindingBusy || sessionVerifyBusy || Boolean(sessionVerifyError)"
               @click="handleBindSingleArm"
             >
               {{
@@ -382,7 +382,7 @@
             type="primary"
             size="large"
             class="next-step-btn"
-            :disabled="totalBoundArms === 0 || bindingBusy || Boolean(sessionVerifyError)"
+            :disabled="totalBoundArms === 0 || bindingBusy || sessionVerifyBusy || Boolean(sessionVerifyError)"
             @click="skipDrawingMode ? enterFineTuningStep() : goStep2()"
           >
             {{ skipDrawingMode ? '绑定完成，直接进入微调 →' : '绑定完成，下一步：下发图纸 →' }}
@@ -392,7 +392,7 @@
             plain
             size="small"
             class="reset-session-btn"
-            :disabled="bindingBusy"
+            :disabled="bindingBusy || sessionVerifyBusy"
             @click="handleCloseSession"
           >
             重置本次会话记录
@@ -410,7 +410,7 @@
               <span class="step-kicker">STEP 02 · TARGET DRAWING DISPATCH</span>
               <h3>选择并统一下发目标图纸</h3>
             </div>
-            <el-button plain size="small" :disabled="drawingBusy" @click="goStep1">
+            <el-button plain size="small" :disabled="drawingBusy || sessionVerifyBusy" @click="goStep1">
               ← 返回补充绑定机械臂
             </el-button>
           </div>
@@ -432,7 +432,7 @@
             placeholder="请选择要下发的目标图纸"
             size="large"
             class="drawing-select"
-            :disabled="drawingBusy || drawingDispatchStatus === 'dispatching' || Boolean(sessionVerifyError)"
+            :disabled="drawingBusy || drawingDispatchStatus === 'dispatching' || sessionVerifyBusy || Boolean(sessionVerifyError)"
           >
             <el-option
               v-for="item in drawingOptions"
@@ -445,7 +445,7 @@
             type="primary"
             size="large"
             :loading="drawingBusy || drawingDispatchStatus === 'dispatching'"
-            :disabled="!selectedDrawingKey || drawingBusy || drawingDispatchStatus === 'dispatching' || Boolean(sessionVerifyError)"
+            :disabled="!selectedDrawingKey || drawingBusy || drawingDispatchStatus === 'dispatching' || sessionVerifyBusy || Boolean(sessionVerifyError)"
             @click="handleDispatchDrawing"
           >
             {{
@@ -459,7 +459,7 @@
           <el-button
             type="success"
             size="large"
-            :disabled="!drawingDispatched || drawingBusy || Boolean(sessionVerifyError)"
+            :disabled="!drawingDispatched || drawingBusy || sessionVerifyBusy || Boolean(sessionVerifyError)"
             @click="enterFineTuningStep"
           >
             图纸已下发，进入跨模块微调 →
@@ -761,6 +761,20 @@ const heldRemainingText = computed(() => {
   return minutes >= 60 ? `剩余约 ${Math.round(minutes / 60)} 小时` : `剩余约 ${minutes} 分钟`;
 });
 
+// ---------- 生命周期、同标签页恢复校验与并发防串话状态 ----------
+const sessionVerifyError = ref('');
+const sessionVerifyBusy = ref(false);
+const sessionVerifyTargetId = ref<string | null>(null);
+const sessionVerifyPendingStep = ref<1 | 2 | 3 | null>(null);
+let isComponentUnmounted = false;
+let leavingToFineTuning = false;
+let mountedAuthEpoch = sessionStore.authEpoch;
+let sessionOpSeq = 0;
+let initLoadSeq = 0;
+
+const isAlive = (epoch = mountedAuthEpoch) =>
+  !isComponentUnmounted && sessionStore.authEpoch === epoch;
+
 // ---------- 当前模块下机械臂列表与逐台绑定 ----------
 const currentModuleUnits = ref<any[]>([]);
 const unitsLoading = ref(false);
@@ -781,6 +795,7 @@ const unwrapList = (response: any): any[] => {
 };
 
 const loadUnitsForCurrentModule = async () => {
+  const loadEpoch = mountedAuthEpoch;
   selectedUnitId.value = null;
   lastBindError.value = '';
   const targetSeg = currentModuleId.value;
@@ -791,18 +806,21 @@ const loadUnitsForCurrentModule = async () => {
   unitsLoading.value = true;
   try {
     const res = await getUnitsByDeviceApi(targetSeg);
+    if (!isAlive(loadEpoch) || currentModuleId.value !== targetSeg) return;
     const list = controlUnits(unwrapList(res), targetSeg)
       .filter((u: any) => Number.isInteger(u.id) && u.id > 0);
-    if (currentModuleId.value !== targetSeg) return;
     currentModuleUnits.value = list;
     // 默认选中第一台尚未绑定的机械臂，方便连续上电绑定
     const firstUnbound = list.find((u: any) => !isUnitBound(targetSeg, Number(u.Unit_ID)));
     const preferred = firstUnbound || list[0];
     selectedUnitId.value = preferred ? Number(preferred.Unit_ID) : null;
   } catch {
+    if (!isAlive(loadEpoch)) return;
     currentModuleUnits.value = [];
   } finally {
-    unitsLoading.value = false;
+    if (!isComponentUnmounted) {
+      unitsLoading.value = false;
+    }
   }
 };
 
@@ -869,13 +887,30 @@ const clearBindingTimer = () => {
 const handleBindSingleArm = async () => {
   const targetModuleId = currentModuleId.value;
   const targetSeg = currentModuleSeg.value;
-  if (!selectedUnitObj.value || targetModuleId === null || targetSeg === null || bindingBusy.value) return;
+  if (
+    !selectedUnitObj.value
+    || targetModuleId === null
+    || targetSeg === null
+    || bindingBusy.value
+    || sessionVerifyBusy.value
+    || Boolean(sessionVerifyError.value)
+  ) {
+    return;
+  }
+  const opEpoch = mountedAuthEpoch;
+  const opSeq = ++sessionOpSeq;
   const targetUnitId = Number(selectedUnitObj.value.Unit_ID);
   bindingBusy.value = true;
   bindingUnitId.value = targetUnitId;
   bindingElapsed.value = 0;
   lastBindError.value = '';
-  bindingTimer = setInterval(() => { bindingElapsed.value += 1; }, 1000);
+  bindingTimer = setInterval(() => {
+    if (!isAlive(opEpoch) || sessionOpSeq !== opSeq) {
+      clearBindingTimer();
+      return;
+    }
+    bindingElapsed.value += 1;
+  }, 1000);
 
   try {
     const priorSessionIds = Array.from(
@@ -900,6 +935,7 @@ const handleBindSingleArm = async () => {
       ...(activeSessionId.value ? { session_id: activeSessionId.value } : {}),
     };
     const res = await createModule(payload);
+    if (!isAlive(opEpoch) || sessionOpSeq !== opSeq) return;
     const data = res?.data || {};
     if (!data.session_id) {
       const errMsg = data.session_error
@@ -958,6 +994,7 @@ const handleBindSingleArm = async () => {
       selectedUnitId.value = Number(nextUnbound.Unit_ID);
     }
   } catch (err: any) {
+    if (!isAlive(opEpoch) || sessionOpSeq !== opSeq) return;
     const detail = err?.response?.data?.detail;
     const msg = typeof detail === 'string'
       ? detail
@@ -966,8 +1003,10 @@ const handleBindSingleArm = async () => {
     ElMessage.error(msg);
   } finally {
     clearBindingTimer();
-    bindingBusy.value = false;
-    bindingUnitId.value = null;
+    if (sessionOpSeq === opSeq || isComponentUnmounted) {
+      bindingBusy.value = false;
+      bindingUnitId.value = null;
+    }
   }
 };
 
@@ -987,14 +1026,6 @@ const step2Baselines = reactive<Record<string, DrawingBaselineState>>({});
 const step2Clock = ref(performance.now());
 let step2Socket: WebSocket | null = null;
 let step2TickTimer: ReturnType<typeof setInterval> | undefined;
-
-// ---------- 同标签页恢复校验与防误清空状态 ----------
-const sessionVerifyError = ref('');
-const sessionVerifyBusy = ref(false);
-const sessionVerifyTargetId = ref<string | null>(null);
-const sessionVerifyPendingStep = ref<1 | 2 | 3 | null>(null);
-let isComponentUnmounted = false;
-let leavingToFineTuning = false;
 
 const normalizeSessionBindings = (session: ControlSession): ControlSessionBinding[] =>
   session.bindings?.length
@@ -1039,8 +1070,9 @@ const clearLocalSessionToStep1 = () => {
 };
 
 const syncWorkbenchRouteQuery = () => {
-  if (typeof router.replace !== 'function') return;
-  if (!activeSessionId.value) {
+  if (!isAlive() || typeof router.replace !== 'function') return;
+  // 「会话保持」关闭时不向 URL 写入 step/session，避免 F5 冷刷新凭 URL 自动恢复会话。
+  if (!activeSessionId.value || !sessionStore.enabled) {
     if (route.query.session || route.query.step) {
       void router.replace({ path: '/ModuleManagement', query: {} });
     }
@@ -1065,7 +1097,7 @@ const parseDrawingKeyMeta = (key: string): { drawingSource: 'database' | 'builti
 };
 
 const syncTabWorkflow = (overrideStep?: 1 | 2 | 3, fineTuningQuery?: TabFineTuningRouteQuery | null) => {
-  if (!activeSessionId.value) return;
+  if (!activeSessionId.value || sessionStore.authEpoch !== mountedAuthEpoch) return;
   const existing = sessionStore.tabWorkflow?.sessionId === activeSessionId.value
     ? sessionStore.tabWorkflow
     : null;
@@ -1095,7 +1127,7 @@ const syncTabWorkflow = (overrideStep?: 1 | 2 | 3, fineTuningQuery?: TabFineTuni
       pointCloudViews: pointCloudViews.value.map((v) => ({ ...v })),
       step2Baselines: serializeStep2Baselines(),
     },
-  });
+  }, mountedAuthEpoch);
 };
 
 const restoreStep2FromTabWorkflow = (wf: TabWorkflowState) => {
@@ -1211,21 +1243,36 @@ const closeStep2Socket = () => {
 };
 
 const openStep2Socket = () => {
+  if (!isAlive() || activeStep.value !== 2) return;
   if (step2Socket && step2Socket.readyState <= WebSocket.OPEN) return;
   closeStep2Socket();
   if (typeof WebSocket === 'undefined') return;
+  const socketEpoch = mountedAuthEpoch;
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const ws = new WebSocket(`${protocol}//${window.location.host}/api/control/feedback/ws`);
   step2Socket = ws;
   step2TickTimer = setInterval(() => {
+    if (!isAlive(socketEpoch) || step2Socket !== ws || activeStep.value !== 2) {
+      closeStep2Socket();
+      return;
+    }
     const now = performance.now();
     step2Clock.value = now;
     Object.values(step2Baselines).forEach((b) => tickDrawingBaseline(b, now));
   }, 500);
-  ws.onopen = () => { if (step2Socket === ws) step2WsConnected.value = true; };
+  ws.onopen = () => {
+    if (!isAlive(socketEpoch) || step2Socket !== ws) {
+      ws.close();
+      return;
+    }
+    step2WsConnected.value = true;
+  };
   ws.onclose = () => { if (step2Socket === ws) step2WsConnected.value = false; };
   ws.onmessage = (event) => {
-    if (step2Socket !== ws) return;
+    if (!isAlive(socketEpoch) || step2Socket !== ws) {
+      ws.close();
+      return;
+    }
     try {
       const fb = JSON.parse(event.data);
       if (!fb || fb.module_id_space !== 'seg') return;
@@ -1270,26 +1317,30 @@ const openStep2Socket = () => {
 };
 
 const loadDrawingOptions = async () => {
+  const loadEpoch = mountedAuthEpoch;
   try {
     const res = await getFineTuningDrawingOptions();
+    if (!isAlive(loadEpoch)) return;
     const list = Array.isArray(res?.data) ? res.data : [];
     drawingOptions.value = list;
     if (!selectedDrawingKey.value && list.length) {
       selectedDrawingKey.value = drawingOptionKey(list[0]);
     }
   } catch {
+    if (!isAlive(loadEpoch)) return;
     drawingOptions.value = [];
   }
 };
 
 const goStep1 = () => {
-  if (bindingBusy.value || drawingBusy.value) return;
+  if (bindingBusy.value || drawingBusy.value || sessionVerifyBusy.value) return;
   activeStep.value = 1;
   syncTabWorkflow(1);
   syncWorkbenchRouteQuery();
 };
 
 const goStep2 = async () => {
+  if (sessionVerifyBusy.value) return;
   if (sessionVerifyError.value) {
     ElMessage.warning('当前会话核对尚未通过，请先点击重试核对');
     return;
@@ -1310,6 +1361,7 @@ const goStep2 = async () => {
 };
 
 const handleDispatchDrawing = async () => {
+  if (sessionVerifyBusy.value) return;
   if (sessionVerifyError.value) {
     ElMessage.warning('当前会话核对尚未通过，请先重试核对后再下发图纸');
     return;
@@ -1319,6 +1371,7 @@ const handleDispatchDrawing = async () => {
     ElMessage.warning('当前缺少有效绑定会话，请先在步骤 1 完成机械臂绑定');
     return;
   }
+  const dispatchEpoch = mountedAuthEpoch;
   drawingBusy.value = true;
   drawingDispatchStatus.value = 'dispatching';
   drawingDispatchError.value = '';
@@ -1354,6 +1407,7 @@ const handleDispatchDrawing = async () => {
       ...(connectionRevision.value !== null ? { connection_revision: connectionRevision.value } : {}),
     };
     const res: any = await sendCoordination(payload);
+    if (sessionStore.authEpoch !== dispatchEpoch) return;
     const views = res?.views || {};
     const stamp = Date.now();
     const labels: Record<string, string> = { top: '俯视图', front: '正视图', side: '侧视图' };
@@ -1365,7 +1419,7 @@ const handleDispatchDrawing = async () => {
         url: `${views[k]}${views[k].includes('?') ? '&' : '?'}t=${stamp}`,
       }));
 
-    if (!isComponentUnmounted && activeDispatchGeneration.value === gen && activeSessionId.value === dispatchSessionId) {
+    if (isAlive(dispatchEpoch) && activeDispatchGeneration.value === gen && activeSessionId.value === dispatchSessionId) {
       drawingDispatchStatus.value = 'dispatched';
       drawingDispatchError.value = '';
       drawingSimulated.value = Boolean(res?.simulated);
@@ -1378,23 +1432,24 @@ const handleDispatchDrawing = async () => {
           simulated: Boolean(res?.simulated),
           views: builtViews,
           baselines: serializeStep2Baselines(),
-        });
+        }, dispatchEpoch);
       }
       ElMessage.success(res?.simulated ? '目标图纸模拟下发成功，已开始模拟运动与基准锁定' : '目标图纸已下发，已绑机械臂开始运动');
     } else if (dispatchSessionId) {
-      // 原页面已卸载（用户在下发进行中离页）：直接把真实结果回写到同标签页内存状态
+      // 原页面已卸载（用户在下发进行中同标签页离页）：直接把真实结果回写到同标签页内存状态
       sessionStore.finishTabStep2Dispatch(dispatchSessionId, gen, {
         ok: true,
         simulated: Boolean(res?.simulated),
         views: builtViews,
-      });
+      }, dispatchEpoch);
     }
   } catch (err: any) {
+    if (sessionStore.authEpoch !== dispatchEpoch) return;
     const detail = err?.response?.data?.detail;
     const errMsg = typeof detail === 'string'
       ? detail
       : detail?.reason || detail?.message || err?.message || '目标图纸下发失败';
-    if (!isComponentUnmounted && activeDispatchGeneration.value === gen && activeSessionId.value === dispatchSessionId) {
+    if (isAlive(dispatchEpoch) && activeDispatchGeneration.value === gen && activeSessionId.value === dispatchSessionId) {
       drawingDispatchStatus.value = 'failed';
       drawingDispatchError.value = errMsg;
       Object.values(step2Baselines).forEach((baseline) => {
@@ -1407,17 +1462,17 @@ const handleDispatchDrawing = async () => {
           ok: false,
           error: errMsg,
           baselines: serializeStep2Baselines(),
-        });
+        }, dispatchEpoch);
       }
     } else if (dispatchSessionId) {
       sessionStore.finishTabStep2Dispatch(dispatchSessionId, gen, {
         ok: false,
         error: errMsg,
-      });
+      }, dispatchEpoch);
     }
     /* 拦截器已提示 */
   } finally {
-    if (activeDispatchGeneration.value === gen) {
+    if (isAlive(dispatchEpoch) && activeDispatchGeneration.value === gen) {
       drawingBusy.value = false;
     }
   }
@@ -1425,6 +1480,7 @@ const handleDispatchDrawing = async () => {
 
 // ---------- 进入 Step 3（跨模块姿态微调） ----------
 const enterFineTuningForArm = (targetModuleId?: number, targetUnitId?: number) => {
+  if (sessionVerifyBusy.value) return;
   if (sessionVerifyError.value) {
     ElMessage.warning('当前会话核对尚未通过，请先点击重试核对');
     return;
@@ -1499,7 +1555,7 @@ const enterFineTuningForArm = (targetModuleId?: number, targetUnitId?: number) =
       sharedDrawingSource: selectedDrawingObj.value.drawingSource || 'database',
       sharedDrawingViews: pointCloudViews.value.map((v) => ({ ...v })),
     };
-    sessionStore.saveSnapshot(activeSessionId.value, handoffSnapshot);
+    sessionStore.saveSnapshot(activeSessionId.value, handoffSnapshot, mountedAuthEpoch);
   }
 
   const query: TabFineTuningRouteQuery = {
@@ -1519,7 +1575,7 @@ const enterFineTuningForArm = (targetModuleId?: number, targetUnitId?: number) =
   }
   syncTabWorkflow(3, query);
   if (handoffSnapshot) {
-    sessionStore.saveTabFineTuningSnapshot(activeSessionId.value, handoffSnapshot);
+    sessionStore.saveTabFineTuningSnapshot(activeSessionId.value, handoffSnapshot, mountedAuthEpoch);
   }
   leavingToFineTuning = true;
   router.push({ name: 'FineTuningPage', query });
@@ -1563,11 +1619,15 @@ const applyFocusFromRestore = (
 };
 
 const verifyAndRestoreSession = async (targetSessionId: string, desiredStep: 1 | 2 | 3) => {
+  const verifyEpoch = mountedAuthEpoch;
+  const verifySeq = ++sessionOpSeq;
+  const isVerifyCurrent = () => isAlive(verifyEpoch) && sessionOpSeq === verifySeq;
   sessionVerifyBusy.value = true;
   sessionVerifyTargetId.value = targetSessionId;
   sessionVerifyPendingStep.value = desiredStep;
   try {
     const res = await resumeControlSession(targetSessionId, sessionStore.ttlSeconds);
+    if (!isVerifyCurrent()) return false;
     if (!res?.data?.valid || !res.data.session) {
       const reason = res?.data?.reason ?? null;
       const reasonText = SESSION_REASON_LABELS[reason || ''] || '已失效';
@@ -1613,7 +1673,8 @@ const verifyAndRestoreSession = async (targetSessionId: string, desiredStep: 1 |
         selectedCell: focusCell,
         selectedModuleId: selectedStandaloneModuleId.value,
         fineTuningQuery: query,
-      });
+      }, verifyEpoch);
+      if (!isVerifyCurrent()) return false;
       leavingToFineTuning = true;
       if (typeof router.replace === 'function') {
         await router.replace({ name: 'FineTuningPage', query });
@@ -1629,6 +1690,7 @@ const verifyAndRestoreSession = async (targetSessionId: string, desiredStep: 1 |
         syncTabWorkflow(1);
         syncWorkbenchRouteQuery();
         await loadUnitsForCurrentModule();
+        if (!isVerifyCurrent()) return false;
         ElMessage.warning('当前处于跳过图纸模式，步骤 02 不适用；已保留当前绑定会话，可直接进入姿态微调');
         return true;
       }
@@ -1637,6 +1699,7 @@ const verifyAndRestoreSession = async (targetSessionId: string, desiredStep: 1 |
       syncWorkbenchRouteQuery();
       openStep2Socket();
       await loadDrawingOptions();
+      if (!isVerifyCurrent()) return false;
       return true;
     }
 
@@ -1644,8 +1707,10 @@ const verifyAndRestoreSession = async (targetSessionId: string, desiredStep: 1 |
     syncTabWorkflow(1);
     syncWorkbenchRouteQuery();
     await loadUnitsForCurrentModule();
+    if (!isVerifyCurrent()) return false;
     return true;
   } catch (err: any) {
+    if (!isVerifyCurrent()) return false;
     const detail = err?.response?.data?.detail || err?.response?.data?.message || err?.message;
     sessionVerifyError.value = typeof detail === 'string' && detail
       ? `会话核对失败（${detail}），请检查网络或后端服务后重试核对`
@@ -1662,14 +1727,18 @@ const verifyAndRestoreSession = async (targetSessionId: string, desiredStep: 1 |
       if (desiredStep === 2 && !skipDrawingMode.value) {
         activeStep.value = 2;
         await loadDrawingOptions();
+        if (!isVerifyCurrent()) return false;
       } else {
         activeStep.value = 1;
         await loadUnitsForCurrentModule();
+        if (!isVerifyCurrent()) return false;
       }
     }
     return false;
   } finally {
-    sessionVerifyBusy.value = false;
+    if (sessionOpSeq === verifySeq || isComponentUnmounted) {
+      sessionVerifyBusy.value = false;
+    }
   }
 };
 
@@ -1690,16 +1759,19 @@ const adoptHeldSession = async (targetStep: 1 | 2) => {
   try {
     await verifyAndRestoreSession(heldSession.value.id, targetStep);
   } finally {
-    sessionBusy.value = false;
+    if (!isComponentUnmounted) sessionBusy.value = false;
   }
 };
 
 const handleResumeSessionDirect = async () => {
   const s = heldSession.value;
   if (!s || !sessionStore.enabled) return;
+  const opEpoch = mountedAuthEpoch;
+  const opSeq = ++sessionOpSeq;
   sessionBusy.value = true;
   try {
     const res = await resumeControlSession(s.id, sessionStore.ttlSeconds);
+    if (!isAlive(opEpoch) || sessionOpSeq !== opSeq) return;
     if (!res?.data?.valid || !res.data.session) {
       const reasonText = SESSION_REASON_LABELS[res?.data?.reason || ''] || '已失效';
       ElMessage.warning(`上次会话不可续接（${reasonText}），请重新逐台绑定机械臂`);
@@ -1723,20 +1795,24 @@ const handleResumeSessionDirect = async () => {
       bindings: normalizeSessionBindings(validSession),
       step: 3,
       fineTuningQuery: query,
-    });
+    }, opEpoch);
     leavingToFineTuning = true;
     router.push({ name: 'FineTuningPage', query });
   } catch {
+    if (!isAlive(opEpoch) || sessionOpSeq !== opSeq) return;
     ElMessage.error('校验上次会话失败，请重新逐台绑定机械臂');
     heldSession.value = null;
   } finally {
-    sessionBusy.value = false;
+    if (sessionOpSeq === opSeq || isComponentUnmounted) {
+      sessionBusy.value = false;
+    }
   }
 };
 
 const handleCloseSession = async () => {
   const targetId = activeSessionId.value || heldSession.value?.id;
   if (!targetId) return;
+  const opEpoch = mountedAuthEpoch;
   try {
     await ElMessageBox.confirm(
       '结束会话仅清除 MES 绑定记录，不会给下位机发解绑或运动指令。',
@@ -1746,9 +1822,12 @@ const handleCloseSession = async () => {
   } catch {
     return;
   }
+  if (!isAlive(opEpoch)) return;
+  const opSeq = ++sessionOpSeq;
   sessionBusy.value = true;
   try {
     await closeControlSession(targetId);
+    if (!isAlive(opEpoch) || sessionOpSeq !== opSeq) return;
     sessionStore.clearSnapshot(targetId);
     sessionStore.clearTabWorkflow(targetId);
     sessionVerifyError.value = '';
@@ -1758,11 +1837,14 @@ const handleCloseSession = async () => {
     syncWorkbenchRouteQuery();
     ElMessage.success('已清除本次会话记录');
   } finally {
-    sessionBusy.value = false;
+    if (sessionOpSeq === opSeq || isComponentUnmounted) {
+      sessionBusy.value = false;
+    }
   }
 };
 
 watch(currentModuleId, () => {
+  if (!isAlive()) return;
   void loadUnitsForCurrentModule();
 });
 
@@ -1770,8 +1852,12 @@ watch(activeStep, (step) => {
   if (step !== 2) closeStep2Socket();
 });
 
+watch(() => sessionStore.enabled, () => {
+  syncWorkbenchRouteQuery();
+});
+
 watch(selectedDrawingKey, () => {
-  if (activeSessionId.value && !sessionVerifyError.value && drawingDispatchStatus.value !== 'dispatching') {
+  if (isAlive() && activeSessionId.value && !sessionVerifyError.value && !sessionVerifyBusy.value && drawingDispatchStatus.value !== 'dispatching') {
     syncTabWorkflow();
   }
 });
@@ -1780,6 +1866,7 @@ watch(selectedDrawingKey, () => {
 watch(
   () => sessionStore.tabWorkflow?.step2.dispatchStatus,
   (nextStatus, prevStatus) => {
+    if (!isAlive()) return;
     const wf = sessionStore.tabWorkflow;
     if (!wf || !activeSessionId.value || wf.sessionId !== activeSessionId.value) return;
     if (prevStatus !== 'dispatching') return;
@@ -1817,6 +1904,7 @@ watch(
 );
 
 const handleConnectionChanged = (event?: Event) => {
+  if (!isAlive()) return;
   const detail = (event as CustomEvent<ConnectionSettings> | undefined)?.detail;
   if (detail) {
     const incomingRev = typeof detail.revision === 'number' && Number.isFinite(detail.revision)
@@ -1830,18 +1918,22 @@ const handleConnectionChanged = (event?: Event) => {
     connectionRevision.value = incomingRev;
     drawingMode.value = (detail.drawing_mode as any) || 'real';
   } else {
+    const opEpoch = mountedAuthEpoch;
     void getConnectionSettings()
       .then((res) => {
+        if (!isAlive(opEpoch)) return;
         connectionRevision.value = res?.data?.revision ?? null;
         drawingMode.value = (res?.data?.drawing_mode as any) || 'real';
       })
       .catch(() => {});
   }
+  sessionOpSeq += 1;
   const hadActive = Boolean(activeSessionId.value || sessionStore.tabWorkflow);
   closeStep2Socket();
   sessionStore.clearSnapshot();
   sessionStore.clearTabWorkflow();
   sessionVerifyError.value = '';
+  sessionVerifyBusy.value = false;
   sessionVerifyTargetId.value = null;
   sessionVerifyPendingStep.value = null;
   clearLocalSessionToStep1();
@@ -1852,15 +1944,27 @@ const handleConnectionChanged = (event?: Event) => {
 };
 
 const loadInitialData = async () => {
-  try {
-    const qSession = typeof route.query.session === 'string' ? route.query.session.trim() : '';
-    const qStepRaw = typeof route.query.step === 'string' ? route.query.step.trim() : '';
-    const hasExplicitSession = qSession.length > 0;
-    const hasExplicitStep = qStepRaw === '1' || qStepRaw === '2';
-    const tabWf = sessionStore.tabWorkflow;
-    const hasTabWorkflow = Boolean(tabWf?.sessionId);
-    const shouldQueryHeldSession = !hasExplicitSession && !hasTabWorkflow && sessionStore.enabled;
+  const loadEpoch = mountedAuthEpoch;
+  const loadSeq = ++initLoadSeq;
+  const qSession = typeof route.query.session === 'string' ? route.query.session.trim() : '';
+  const qStepRaw = typeof route.query.step === 'string' ? route.query.step.trim() : '';
+  const hasExplicitSession = qSession.length > 0;
+  const hasExplicitStep = qStepRaw === '1' || qStepRaw === '2';
+  const tabWf = sessionStore.tabWorkflow;
+  const matchesTabWorkflow = Boolean(
+    tabWf?.sessionId && (!hasExplicitSession || tabWf.sessionId === qSession),
+  );
+  // 「会话保持」关闭时，仅允许同标签页内存 tabWorkflow 触发恢复；冷刷新即使残留 URL query 也回到干净步骤 01。
+  const canRestoreFromUrl = sessionStore.enabled && hasExplicitSession;
+  const shouldVerifyAndRestore = matchesTabWorkflow || canRestoreFromUrl;
+  const shouldQueryHeldSession = !shouldVerifyAndRestore && sessionStore.enabled;
+  let handedOffToVerify = false;
 
+  if (shouldVerifyAndRestore) {
+    sessionVerifyBusy.value = true;
+  }
+
+  try {
     const [devRes, connRes, sessRes] = await Promise.all([
       getDeviceListApi().catch(() => []),
       getConnectionSettings().catch(() => ({ data: { revision: 0, drawing_mode: 'real' } })),
@@ -1868,6 +1972,7 @@ const loadInitialData = async () => {
         ? getControlSession(sessionStore.ttlSeconds).catch(() => ({ data: { session: null } }))
         : Promise.resolve({ data: { session: null } }),
     ]);
+    if (!isAlive(loadEpoch) || initLoadSeq !== loadSeq) return;
     deviceList.value = unwrapList(devRes).filter((d: any) => !d?.del_flag && !d?.Del_flag);
     connectionRevision.value = connRes?.data?.revision ?? null;
     drawingMode.value = (connRes?.data?.drawing_mode as any) || 'real';
@@ -1886,32 +1991,51 @@ const loadInitialData = async () => {
     }
 
     await loadUnitsForCurrentModule();
+    if (!isAlive(loadEpoch) || initLoadSeq !== loadSeq) return;
 
-    // 显式携带 ?session=...（含从微调页点步骤条返回）或同标签页内存存在活跃联调进度：
+    // 同标签页内存活跃进度，或开启「会话保持」时的显式 ?session=...：
     // 统一先调用 POST /control/session/{id}/resume 校验后再恢复对应步骤。
-    if (hasExplicitSession || hasTabWorkflow) {
-      const targetSessionId = hasExplicitSession ? qSession : tabWf!.sessionId;
+    if (shouldVerifyAndRestore) {
+      const targetSessionId = canRestoreFromUrl ? qSession : tabWf!.sessionId;
       const desiredStep: 1 | 2 | 3 = hasExplicitStep
         ? (qStepRaw === '2' ? 2 : 1)
         : (tabWf && tabWf.sessionId === targetSessionId ? tabWf.step : 1);
+      handedOffToVerify = true;
       await verifyAndRestoreSession(targetSessionId, desiredStep);
+    } else {
+      syncWorkbenchRouteQuery();
     }
   } catch {
+    if (!isAlive(loadEpoch) || initLoadSeq !== loadSeq) return;
     ElMessage.error('初始化联调工作台数据失败');
+  } finally {
+    if (shouldVerifyAndRestore && !handedOffToVerify && (initLoadSeq === loadSeq || isComponentUnmounted)) {
+      sessionVerifyBusy.value = false;
+    }
   }
 };
 
 onMounted(() => {
   isComponentUnmounted = false;
   leavingToFineTuning = false;
+  mountedAuthEpoch = sessionStore.authEpoch;
   window.addEventListener?.('ros-connection-changed', handleConnectionChanged);
   void loadInitialData();
 });
 
 onBeforeUnmount(() => {
+  const canSyncBeforeUnmount =
+    sessionStore.authEpoch === mountedAuthEpoch
+    && !leavingToFineTuning
+    && Boolean(activeSessionId.value)
+    && !sessionVerifyError.value
+    && !sessionVerifyBusy.value
+    && sessionStore.tabWorkflow?.sessionId === activeSessionId.value;
   isComponentUnmounted = true;
-  if (!leavingToFineTuning && activeSessionId.value && !sessionVerifyError.value && sessionStore.tabWorkflow?.sessionId === activeSessionId.value) {
-    // 离页前把最新步骤 2 基准状态同步到同标签页内存（不覆盖已设为 3 的目标步骤）
+  sessionOpSeq += 1;
+  initLoadSeq += 1;
+  if (canSyncBeforeUnmount) {
+    // 离页前把最新步骤 2 基准状态同步到同标签页内存（不覆盖已设为 3 的目标步骤；已退出/401 时严禁回写）
     syncTabWorkflow(activeStep.value);
   }
   window.removeEventListener?.('ros-connection-changed', handleConnectionChanged);

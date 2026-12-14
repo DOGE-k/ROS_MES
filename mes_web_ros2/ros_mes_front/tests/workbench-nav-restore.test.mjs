@@ -86,7 +86,8 @@ function makeSession(overrides = {}) {
   const bindings = overrides.bindings ?? [
     { module_id: 0, module_row_id: 100, device_id: 100, x: 1, y: 1, seg: 0, arm_ids: [21], unit_ids: [21] },
   ];
-  const primary = bindings[0];
+  // 对齐后端 control_session.py:329-348：顶层主模块按最后追加的绑定更新，bindings 保持追加顺序。
+  const primary = bindings[bindings.length - 1];
   return {
     id: 'sess-1',
     module_id: primary.module_id,
@@ -161,6 +162,10 @@ function createTabEnv(t, options = {}) {
   let resumeBehavior = options.resumeBehavior ?? null;
   let coordinateBehavior = options.coordinateBehavior ?? null;
   let createModuleBehavior = options.createModuleBehavior ?? null;
+  let submitBehavior = options.submitBehavior ?? null;
+  let getBatchBehavior = options.getBatchBehavior ?? null;
+  let byRequestBehavior = options.byRequestBehavior ?? null;
+  let activeBatchBehavior = options.activeBatchBehavior ?? null;
 
   const calls = {
     getControlSession: 0,
@@ -169,6 +174,9 @@ function createTabEnv(t, options = {}) {
     createModule: [],
     sendCoordination: [],
     submitFineTuningBatch: [],
+    getFineTuningBatch: [],
+    getFineTuningBatchByRequest: [],
+    getActiveFineTuningBatch: [],
     step2Sockets: [],
     ftSockets: [],
   };
@@ -184,8 +192,8 @@ function createTabEnv(t, options = {}) {
   ];
 
   const unitsBySeg = options.unitsBySeg ?? {
-    0: [{ Unit_id: 1, Module_id: 0, Arm_id: 21 }, { Unit_id: 2, Module_id: 0, Arm_id: 22 }],
-    1: [{ Unit_id: 3, Module_id: 1, Arm_id: 21 }, { Unit_id: 4, Module_id: 1, Arm_id: 22 }],
+    0: [{ Unit_id: 101, Module_id: 0, Arm_id: 21 }, { Unit_id: 105, Module_id: 0, Arm_id: 22 }],
+    1: [{ Unit_id: 203, Module_id: 1, Arm_id: 21 }, { Unit_id: 207, Module_id: 1, Arm_id: 22 }],
   };
 
   const sessionApi = {
@@ -218,7 +226,7 @@ function createTabEnv(t, options = {}) {
     },
   };
 
-  const mountWorkbench = async (initialQuery = {}) => {
+  const mountWorkbench = async (initialQuery = {}, mountOpts = {}) => {
     const routeQuery = { ...initialQuery };
     const navigations = [];
     const replacements = [];
@@ -321,8 +329,17 @@ function createTabEnv(t, options = {}) {
                 });
               }
               const sessionId = payload.session_id || 'sess-1';
+              // 对齐后端 control_session.py:329-348：每次追加/合并均以本次绑定模块更新顶层主模块字段。
+              const latestBinding = existingBindings.find((b) => b.module_id === payload.module_id)
+                || existingBindings[existingBindings.length - 1];
               activeBackendSession = makeSession({
                 id: sessionId,
+                module_id: latestBinding.module_id,
+                device_id: latestBinding.device_id,
+                x: latestBinding.x,
+                y: latestBinding.y,
+                seg: latestBinding.seg,
+                unit_ids: [...latestBinding.unit_ids],
                 connection_revision: currentRevision,
                 bindings: existingBindings,
               });
@@ -384,8 +401,10 @@ function createTabEnv(t, options = {}) {
     );
 
     mounted.forEach((cb) => cb());
-    await new Promise((r) => setTimeout(r, 0));
-    await new Promise((r) => setTimeout(r, 0));
+    if (mountOpts.waitForInitialLoad !== false) {
+      await new Promise((r) => setTimeout(r, 0));
+      await new Promise((r) => setTimeout(r, 0));
+    }
 
     return {
       page,
@@ -473,9 +492,12 @@ function createTabEnv(t, options = {}) {
           '@/api/rosApi': {
             getUnitsByDeviceApi: async (seg) => ({ data: unitsBySeg[seg] || [] }),
             getFineTuningDrawingOptions: async () => ({ data: drawings }),
-            getSensorsByUnitApi: async (rowId) => ({
-              data: [{ id: 100 + rowId, sensor_ID: 30 + rowId, Unit_address: 0 }],
-            }),
+            getSensorsByUnitApi: async (rowId) => {
+              const allUnits = Object.values(unitsBySeg).flat();
+              const matched = allUnits.find((u) => Number(u.Unit_id ?? u.id) === Number(rowId));
+              const armIdx = matched ? encoding.armIndexFromUnitId(Number(matched.Arm_id ?? matched.Unit_ID)) : 1;
+              return { data: [{ id: 100 + rowId, sensor_ID: 30 + (armIdx || 1), Unit_address: 0 }] };
+            },
             createModule: async (payload) => {
               calls.createModule.push(payload);
               return { code: 200, data: { seg: payload.module_id, confirmations: payload.unit_ids.map((uid) => ({ unit_id: uid, confirmed: true })) } };
@@ -486,12 +508,22 @@ function createTabEnv(t, options = {}) {
             },
             submitFineTuningBatch: async (payload) => {
               calls.submitFineTuningBatch.push(payload);
+              if (submitBehavior) return submitBehavior(payload);
               const startPos = Number(page.armList.device[0].current || 0);
               return { code: 200, data: completedRelativeBatch(payload, startPos) };
             },
-            getFineTuningBatch: async () => ({ data: null }),
-            getFineTuningBatchByRequest: async () => ({ data: null }),
-            getActiveFineTuningBatch: async () => ({ data: null }),
+            getFineTuningBatch: async (id) => {
+              calls.getFineTuningBatch.push(id);
+              return { data: getBatchBehavior ? await getBatchBehavior(id) : null };
+            },
+            getFineTuningBatchByRequest: async (reqId) => {
+              calls.getFineTuningBatchByRequest.push(reqId);
+              return { data: byRequestBehavior ? await byRequestBehavior(reqId) : null };
+            },
+            getActiveFineTuningBatch: async (modId, unitId) => {
+              calls.getActiveFineTuningBatch.push({ modId, unitId });
+              return { data: activeBatchBehavior ? await activeBatchBehavior(modId, unitId) : null };
+            },
             interruptFineTuningBatch: async () => ({ data: null }),
             acknowledgeFineTuningBatch: async () => ({ data: null }),
             markFineTuningAxisOutcome: async () => ({ data: null }),
@@ -584,6 +616,10 @@ function createTabEnv(t, options = {}) {
     setResumeBehavior: (fn) => { resumeBehavior = fn; },
     setCoordinateBehavior: (fn) => { coordinateBehavior = fn; },
     setCreateModuleBehavior: (fn) => { createModuleBehavior = fn; },
+    setSubmitBehavior: (fn) => { submitBehavior = fn; },
+    setGetBatchBehavior: (fn) => { getBatchBehavior = fn; },
+    setByRequestBehavior: (fn) => { byRequestBehavior = fn; },
+    setActiveBatchBehavior: (fn) => { activeBatchBehavior = fn; },
   };
 }
 
@@ -635,8 +671,13 @@ for (const sessionHoldEnabled of [false, true]) {
     await vue.nextTick();
     assert.equal(wb1.page.activeStep.value, 2);
     assert.equal(wb1.page.drawingDispatched.value, false);
-    assert.equal(wb1.routeQuery.step, '2');
-    assert.equal(wb1.routeQuery.session, 'sess-1');
+    if (sessionHoldEnabled) {
+      assert.equal(wb1.routeQuery.step, '2');
+      assert.equal(wb1.routeQuery.session, 'sess-1');
+    } else {
+      assert.equal(wb1.routeQuery.step, undefined);
+      assert.equal(wb1.routeQuery.session, undefined);
+    }
 
     // 切侧边栏离页：卸载组件，WS 与定时器必须关闭
     const ws1 = env.calls.step2Sockets.at(-1);
@@ -899,7 +940,13 @@ for (const sessionHoldEnabled of [false, true]) {
     ft2.page.goToWorkbenchStep(2);
     const backToStep2 = ft2.navigations.at(-1);
     assert.equal(backToStep2.path, '/ModuleManagement');
-    assert.equal(backToStep2.query.step, '2');
+    if (sessionHoldEnabled) {
+      assert.equal(backToStep2.query.step, '2');
+      assert.equal(backToStep2.query.session, 'sess-1');
+    } else {
+      assert.equal(backToStep2.query.step, undefined);
+      assert.equal(backToStep2.query.session, undefined);
+    }
     ft2.unmount();
 
     const wbStep2 = await env.mountWorkbench(backToStep2.query);
@@ -1164,7 +1211,7 @@ test('FineTuningPage ignores duplicate ros-connection-changed with same revision
 test('MainPage does not wrap router-view in keep-alive and F5 reload with session hold off starts fresh at step 01', async (t) => {
   const mainPageSource = read('../src/components/Main/MainPage.vue');
   assert.equal(/<keep-alive\b/i.test(mainPageSource), false);
-  assert.match(mainPageSource, /clearTabWorkflow\(\)/);
+  assert.match(mainPageSource, /clearForLogout\(\)/);
   const settingsSource = read('../src/components/Main/UserManage/FineTuningSessionSettings.vue');
   assert.match(settingsSource, /clearTabWorkflow\(session\.value\.id\)/);
 
@@ -1212,4 +1259,385 @@ test('ungridded seed module (SEG 0, ModuleAddress=0) restores selected standalon
   assert.equal(wb2.page.selectedStandaloneModuleId.value, 0);
   assert.equal(wb2.page.currentModuleId.value, 0);
   assert.equal(wb2.page.totalBoundArms.value, 1);
+});
+
+// =====================================================================
+// 场景 6：PR #65 评审回归（退出/401 不回写、迟到 /resume 丢弃、卸载后不启定时器/WS/路由、F5 关保持带原 URL 不恢复、V2 多模块最后追加主模块）
+// =====================================================================
+for (const sessionHoldEnabled of [false, true]) {
+  test(`P1-1: logout or 401 from step 03 blocks unmount write-back and re-entering workbench stays on step 01 (sessionHold=${sessionHoldEnabled})`, async (t) => {
+    const env = createTabEnv(t, { sessionHoldEnabled, drawingMode: 'skip', skipDrawingBinding: true });
+    const wb1 = await env.mountWorkbench();
+    wb1.page.selectedUnitId.value = 21;
+    await wb1.page.handleBindSingleArm();
+    wb1.page.enterFineTuningStep();
+    const ftQuery = wb1.navigations.at(-1).query;
+    wb1.unmount();
+
+    const ft = await env.mountFineTuning(ftQuery);
+    sendFtTriAxis(ft.page, 0, 1, [60, 10, 20]);
+    ft.page.armList.device[0].adjust = 4;
+    await ft.page.confirmAdjustments();
+    assert.equal(ft.page.displayAxisTotal(0), '+4.00°');
+    assert.ok(env.sessionStore.tabWorkflow);
+
+    // 模拟退出登录或 401：先递增 authEpoch 并清空会话与 tabWorkflow，随后卸载旧组件
+    const epochBefore = env.sessionStore.authEpoch;
+    env.sessionStore.clearForLogout();
+    assert.equal(env.sessionStore.authEpoch, epochBefore + 1);
+    assert.equal(env.sessionStore.tabWorkflow, null);
+    assert.equal(env.snapshotStore.getItem('mes.finetuning.session.snapshot.sess-1'), null);
+
+    // 旧步骤 03 组件卸载时严禁回写 tabWorkflow 或 sessionStorage 快照
+    ft.unmount();
+    assert.equal(env.sessionStore.tabWorkflow, null);
+    assert.equal(env.snapshotStore.getItem('mes.finetuning.session.snapshot.sess-1'), null);
+
+    // 重新登录后进入 /ModuleManagement：绝不自动跳回旧步骤 03
+    const resumesBefore = env.calls.resumeControlSession.length;
+    const wbAfterLogin = await env.mountWorkbench({});
+    assert.equal(wbAfterLogin.page.activeStep.value, 1);
+    assert.equal(wbAfterLogin.replacements.some((item) => item?.name === 'FineTuningPage'), false);
+    assert.equal(env.calls.resumeControlSession.length, resumesBefore);
+    assert.equal(env.sessionStore.tabWorkflow, null);
+  });
+}
+
+test('P1-1: logout during in-flight step 02 drawing dispatch prevents late response from writing back into tabWorkflow', async (t) => {
+  const inflight = deferred();
+  const env = createTabEnv(t, { sessionHoldEnabled: false, coordinateBehavior: () => inflight.promise });
+  const wb = await env.mountWorkbench();
+  wb.page.selectedUnitId.value = 21;
+  await wb.page.handleBindSingleArm();
+  await wb.page.goStep2();
+  wb.page.selectedDrawingKey.value = 'database:7';
+
+  const dispatchPromise = wb.page.handleDispatchDrawing();
+  env.sessionStore.clearForLogout();
+  wb.unmount();
+
+  inflight.resolve({
+    code: 200,
+    simulated: false,
+    views: { top: '/api/coordination/views/top' },
+  });
+  await dispatchPromise;
+  assert.equal(env.sessionStore.tabWorkflow, null);
+});
+
+for (const staleOutcome of ['valid', 'error']) {
+  test(`P1-2: pending /resume disables binding at entry and late ${staleOutcome} /resume cannot overwrite a newer session`, async (t) => {
+    const resumeStarted = deferred();
+    const resumeResult = deferred();
+    const sessionA = makeSession({ id: 'sess-A', connection_revision: 1 });
+    const sessionB = makeSession({
+      id: 'sess-B',
+      connection_revision: 2,
+      bindings: [{ module_id: 0, module_row_id: 100, device_id: 100, x: 1, y: 1, seg: 0, arm_ids: [22], unit_ids: [22] }],
+    });
+    const env = createTabEnv(t, {
+      sessionHoldEnabled: false,
+      initialSession: sessionA,
+      resumeBehavior: async (id) => {
+        resumeStarted.resolve(id);
+        return resumeResult.promise;
+      },
+      createModuleBehavior: async () => {
+        env.setBackendSession(sessionB);
+        return {
+          code: 200,
+          data: { session_id: 'sess-B', seg: 0, connection_revision: 2, session: sessionB },
+        };
+      },
+    });
+    env.sessionStore.upsertTabWorkflow({
+      sessionId: 'sess-A',
+      connectionRevision: 1,
+      bindings: sessionA.bindings,
+      step: 1,
+    });
+
+    const wb = await env.mountWorkbench({}, { waitForInitialLoad: false });
+    await resumeStarted.promise;
+    assert.equal(wb.page.sessionVerifyBusy.value, true);
+
+    // 首次恢复校验挂起期间，绑定入口必须被显式拦截
+    wb.page.selectedUnitId.value = 22;
+    await wb.page.handleBindSingleArm();
+    assert.equal(env.calls.createModule.length, 0);
+
+    // 即使连接变更使校验代次递增并随后新建了会话 B，A 的迟到 /resume 响应也必须被丢弃
+    wb.windowEvents.get('ros-connection-changed')({ detail: { revision: 2, drawing_mode: 'real' } });
+    assert.equal(wb.page.sessionVerifyBusy.value, false);
+    wb.page.selectedUnitId.value = 22;
+    await wb.page.handleBindSingleArm();
+    assert.equal(wb.page.activeSessionId.value, 'sess-B');
+    assert.equal(env.sessionStore.tabWorkflow.sessionId, 'sess-B');
+
+    if (staleOutcome === 'valid') {
+      resumeResult.resolve({ valid: true, reason: null, session: sessionA });
+    } else {
+      resumeResult.reject(new Error('late stale resume failure'));
+    }
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+
+    assert.equal(wb.page.activeSessionId.value, 'sess-B');
+    assert.equal(env.sessionStore.tabWorkflow.sessionId, 'sess-B');
+    assert.deepEqual(Array.from(wb.page.sessionBindings.value[0].unit_ids), [22]);
+    assert.equal(wb.page.sessionVerifyError.value, '');
+  });
+}
+
+for (const targetStep of [2, 3]) {
+  test(`P1-3: unmounting ModuleManagement while /resume for step 0${targetStep} is pending blocks late WS, timer and router.replace`, async (t) => {
+    const resumeStarted = deferred();
+    const resumeResult = deferred();
+    const sessionA = makeSession({ id: 'sess-1', connection_revision: 1 });
+    const env = createTabEnv(t, {
+      sessionHoldEnabled: false,
+      initialSession: sessionA,
+      resumeBehavior: async (id) => {
+        resumeStarted.resolve(id);
+        return resumeResult.promise;
+      },
+    });
+    env.sessionStore.upsertTabWorkflow({
+      sessionId: 'sess-1',
+      connectionRevision: 1,
+      bindings: sessionA.bindings,
+      step: targetStep,
+    });
+
+    const wb = await env.mountWorkbench({}, { waitForInitialLoad: false });
+    await resumeStarted.promise;
+    const socketsBefore = env.calls.step2Sockets.length;
+
+    // 校验挂起期间离开页面卸载组件
+    wb.unmount();
+
+    // 迟到的 /resume 响应到达：严禁重启 WS、定时器或触发 router.replace
+    resumeResult.resolve({ valid: true, reason: null, session: sessionA });
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+
+    assert.equal(env.calls.step2Sockets.length, socketsBefore);
+    assert.equal(wb.timers.size, 0);
+    assert.equal(wb.replacements.length, 0);
+  });
+}
+
+test('P1-3: unmounting FineTuningPage during pending batch submit blocks late polling timer while handing off request_id without duplicate dispatch', async (t) => {
+  const submitPending = deferred();
+  const env = createTabEnv(t, {
+    sessionHoldEnabled: false,
+    drawingMode: 'skip',
+    skipDrawingBinding: true,
+    submitBehavior: () => submitPending.promise,
+  });
+  const wb1 = await env.mountWorkbench();
+  wb1.page.selectedUnitId.value = 21;
+  await wb1.page.handleBindSingleArm();
+  wb1.page.enterFineTuningStep();
+  const ftQuery = wb1.navigations.at(-1).query;
+  wb1.unmount();
+
+  const ft1 = await env.mountFineTuning(ftQuery);
+  sendFtTriAxis(ft1.page, 0, 1, [30, 10, 20]);
+  ft1.page.armList.device[0].adjust = 5;
+
+  const submitPromise = ft1.page.confirmAdjustments();
+  assert.equal(env.calls.submitFineTuningBatch.length, 1);
+  const originalRequestId = env.calls.submitFineTuningBatch[0].request_id;
+  assert.ok(originalRequestId);
+
+  // 提交尚未返回时离开页面卸载旧 03 组件
+  ft1.unmount();
+  assert.equal(ft1.timers.size, 0);
+
+  // 迟到响应到达：旧组件已卸载，严禁重新启动 batchTimer 或重开 WS
+  const serverBatch = {
+    id: 'batch-handoff-1',
+    request_id: originalRequestId,
+    module_id: 0,
+    unit_id: 21,
+    seg: 0,
+    status: 'executing',
+    message: 'executing',
+    target_locked: true,
+    steps: [{ parameter_name: 'rotation', device_id: 1, position: 5, status: 'sent_unconfirmed', start_position: 30, expected_position: 35 }],
+  };
+  submitPending.resolve({ code: 200, data: serverBatch });
+  await submitPromise;
+  assert.equal(ft1.timers.size, 0);
+
+  // 同标签页返回 03：按同一 request_id 轮询交接，绝不重复提交微调请求
+  env.setByRequestBehavior((reqId) => (reqId === originalRequestId
+    ? { ...serverBatch, status: 'completed', target_locked: false, steps: [{ ...serverBatch.steps[0], status: 'completed' }] }
+    : null));
+  const ft2 = await env.mountFineTuning(ftQuery);
+  assert.equal(ft2.page.batchState.value.request_id, originalRequestId);
+  assert.equal(ft2.page.busy.value, true);
+  ft2.tickTimers(1000);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(env.calls.getFineTuningBatchByRequest.includes(originalRequestId), true);
+  assert.equal(env.calls.submitFineTuningBatch.length, 1);
+  assert.equal(ft2.page.batchState.value.status, 'completed');
+  assert.equal(ft2.page.busy.value, false);
+});
+
+test('P1-4: cold F5 refresh with original URL and new Pinia does not restore step 02 or 03 when hold is off, restores when hold is on, and keeps explicit batch_id recovery', async (t) => {
+  const session = makeSession({
+    id: 'sess-f5',
+    bindings: [
+      { module_id: 0, module_row_id: 100, device_id: 100, x: 1, y: 1, seg: 0, arm_ids: [21, 22], unit_ids: [21, 22] },
+      { module_id: 1, module_row_id: 101, device_id: 101, x: 2, y: 1, seg: 1, arm_ids: [21], unit_ids: [21] },
+    ],
+  });
+
+  // 1) 关闭会话保持 + 全新 Pinia（模拟 F5 刷新保留原 URL）：02 与 03 均不得自动恢复
+  const envHoldOff = createTabEnv(t, {
+    sessionHoldEnabled: false,
+    initialSession: session,
+  });
+  const wbOff = await envHoldOff.mountWorkbench({ step: '2', session: 'sess-f5' });
+  assert.equal(wbOff.page.activeStep.value, 1);
+  assert.equal(wbOff.page.activeSessionId.value, null);
+  assert.equal(wbOff.page.totalBoundArms.value, 0);
+  assert.equal(wbOff.routeQuery.step, undefined);
+  assert.equal(wbOff.routeQuery.session, undefined);
+  assert.equal(envHoldOff.calls.resumeControlSession.length, 0);
+  wbOff.unmount();
+
+  const ftOff = await envHoldOff.mountFineTuning({
+    module_id: '0', device_id: '100', x: '1', y: '1', session: 'sess-f5', from_workbench: '1',
+  });
+  assert.equal(ftOff.page.activeSession.value, null);
+  assert.equal(ftOff.page.isReady.value, false);
+  assert.equal(envHoldOff.calls.resumeControlSession.length, 0);
+  assert.ok(ftOff.navigations.includes('/ModuleManagement'));
+  ftOff.unmount();
+
+  // 2) 开启会话保持 + 全新 Pinia（模拟 F5 刷新保留原 URL）：02 与 03 均正常恢复
+  const envHoldOn = createTabEnv(t, {
+    sessionHoldEnabled: true,
+    initialSession: session,
+  });
+  const wbOn = await envHoldOn.mountWorkbench({ step: '2', session: 'sess-f5' });
+  assert.equal(wbOn.page.activeStep.value, 2);
+  assert.equal(wbOn.page.activeSessionId.value, 'sess-f5');
+  assert.equal(wbOn.page.totalBoundArms.value, 3);
+  assert.deepEqual(envHoldOn.calls.resumeControlSession, ['sess-f5']);
+  wbOn.unmount();
+
+  const envHoldOnFt = createTabEnv(t, {
+    sessionHoldEnabled: true,
+    initialSession: session,
+  });
+  const ftOn = await envHoldOnFt.mountFineTuning({
+    module_id: '0', device_id: '100', x: '1', y: '1', session: 'sess-f5', from_workbench: '1',
+  });
+  assert.equal(ftOn.page.activeSession.value.id, 'sess-f5');
+  assert.equal(ftOn.page.confirmedSeg.value, 0);
+  assert.deepEqual(envHoldOnFt.calls.resumeControlSession, ['sess-f5']);
+  ftOn.unmount();
+
+  // 3) 关闭会话保持但显式携带独立活动批次 batch_id 入口：仍允许恢复待核实/进行中批次
+  const activeBatch = {
+    id: 'active-b1',
+    request_id: 'req-active-b1',
+    module_id: 0,
+    unit_id: 21,
+    seg: 0,
+    status: 'uncertain',
+    message: '待现场核实',
+    target_locked: true,
+    steps: [{ parameter_name: 'rotation', device_id: 1, position: 3, status: 'uncertain' }],
+  };
+  const envStandaloneBatch = createTabEnv(t, {
+    sessionHoldEnabled: false,
+    getBatchBehavior: (id) => (id === 'active-b1' ? activeBatch : null),
+  });
+  const ftBatch = await envStandaloneBatch.mountFineTuning({ module_id: '0', batch_id: 'active-b1' });
+  assert.equal(ftBatch.page.batchState.value.id, 'active-b1');
+  assert.equal(ftBatch.page.busy.value, true);
+  assert.equal(ftBatch.navigations.length, 0);
+  assert.equal(envStandaloneBatch.calls.resumeControlSession.length, 0);
+});
+
+test('P2-5: multi-module append 0 -> 3 -> 14 updates backend primary module to last appended (14) with non-contiguous V2 PKs and Arm_id 21~25', async (t) => {
+  const env = createTabEnv(t, {
+    sessionHoldEnabled: false,
+    drawingMode: 'skip',
+    skipDrawingBinding: true,
+    devices: [
+      { Device_ID: 0, Module_ID: 0, DeviceAddress: 17, ModuleAddress: '17' },
+      { Device_ID: 3, Module_ID: 3, DeviceAddress: 20, ModuleAddress: '20' },
+      { Device_ID: 14, Module_ID: 14, DeviceAddress: 33, ModuleAddress: '33' },
+    ],
+    unitsBySeg: {
+      0: [{ Unit_id: 101, Module_id: 0, Arm_id: 21 }],
+      3: [{ Unit_id: 308, Module_id: 3, Arm_id: 23 }],
+      14: [{ Unit_id: 914, Module_id: 14, Arm_id: 25 }],
+    },
+  });
+
+  const wb1 = await env.mountWorkbench();
+  // 1) 绑定 SEG 0 臂 21（address 17 = 0x11 -> (1,1)）
+  assert.equal(wb1.page.currentModuleId.value, 0);
+  wb1.page.selectedUnitId.value = 21;
+  await wb1.page.handleBindSingleArm();
+  assert.equal(wb1.page.heldSession.value.module_id, 0);
+  assert.equal(wb1.page.heldSession.value.seg, 0);
+
+  // 2) 追加绑定 SEG 3 臂 23（address 20 = 0x14 -> (1,4)）
+  wb1.page.selectedCell.value = { x: 1, y: 4 };
+  await vue.nextTick();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(wb1.page.currentModuleId.value, 3);
+  wb1.page.selectedUnitId.value = 23;
+  await wb1.page.handleBindSingleArm();
+  assert.equal(wb1.page.heldSession.value.module_id, 3);
+  assert.equal(wb1.page.heldSession.value.seg, 3);
+
+  // 3) 追加绑定 SEG 14 臂 25（address 33 = 0x21 -> (2,1)）
+  wb1.page.selectedCell.value = { x: 2, y: 1 };
+  await vue.nextTick();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(wb1.page.currentModuleId.value, 14);
+  wb1.page.selectedUnitId.value = 25;
+  await wb1.page.handleBindSingleArm();
+
+  // 对齐 control_session.py:329-348：顶层主模块为最后追加的 14，bindings 保持 [0, 3, 14]
+  assert.equal(wb1.page.heldSession.value.module_id, 14);
+  assert.equal(wb1.page.heldSession.value.seg, 14);
+  assert.deepEqual(Array.from(wb1.page.heldSession.value.unit_ids), [25]);
+  assert.deepEqual(wb1.page.sessionBindings.value.map((b) => b.module_id), [0, 3, 14]);
+  assert.equal(wb1.page.totalBoundArms.value, 3);
+
+  // 进入步骤 03（指定模块 0 臂 21），离页切回仍精准定位模块 0 臂 21 并可切换到模块 14 臂 25
+  wb1.page.enterFineTuningForArm(0, 21);
+  const navQuery = wb1.navigations.at(-1).query;
+  assert.equal(Number(navQuery.module_id), 0);
+  wb1.unmount();
+
+  const ft1 = await env.mountFineTuning(navQuery);
+  assert.equal(ft1.page.confirmedSeg.value, 0);
+  assert.equal(ft1.page.initConfig.unitRowId, 101);
+  assert.equal(ft1.page.initConfig.unitId, 21);
+  ft1.unmount();
+
+  const wbBack = await env.mountWorkbench({});
+  const autoBack = wbBack.replacements.find((item) => item?.name === 'FineTuningPage');
+  assert.ok(autoBack);
+  assert.equal(Number(autoBack.query.module_id), 0);
+  wbBack.unmount();
+
+  const ft2 = await env.mountFineTuning(autoBack.query);
+  assert.equal(ft2.page.confirmedSeg.value, 0);
+  const binding14 = ft2.page.activeSession.value.bindings.find((b) => b.module_id === 14);
+  await ft2.page.switchToBoundArm(binding14, 25);
+  assert.equal(ft2.page.confirmedSeg.value, 14);
+  assert.equal(ft2.page.initConfig.unitRowId, 914);
+  assert.equal(ft2.page.initConfig.unitId, 25);
 });

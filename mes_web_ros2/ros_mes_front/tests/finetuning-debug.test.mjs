@@ -67,8 +67,17 @@ function memoryStorage(seed = {}) {
   };
 }
 
+const ARM1_ROW_ID = 101;
+const ARM2_ROW_ID = 105;
+const ARM1_ID = 21;
+const ARM2_ID = 22;
+const DEFAULT_V2_UNITS = [
+  { Unit_id: ARM1_ROW_ID, Module_id: 0, Arm_id: ARM1_ID },
+  { Unit_id: ARM2_ROW_ID, Module_id: 0, Arm_id: ARM2_ID },
+];
+
 function batch(overrides = {}) {
-  return { id: 'batch-test', request_id: 'request-test', module_id: 0, unit_id: 32, seg: 0,
+  return { id: 'batch-test', request_id: 'request-test', module_id: 0, unit_id: ARM1_ID, seg: 0,
     status: 'executing', target_locked: true, message: 'waiting', steps: [
       { parameter_name: 'rotation', device_id: 1, position: 2, status: 'sent_unconfirmed' },
       { parameter_name: 'swing', device_id: 2, position: 1, status: 'pending' },
@@ -92,7 +101,7 @@ function setup(t, options = {}) {
   const timers = new Map();
   const timeouts = new Map(), windowEvents = new Map();
   let timeoutSequence = 0;
-  const units = options.units || [{ id: 1, Unit_ID: 32 }, { id: 2, Unit_ID: 64 }];
+  const units = options.units || DEFAULT_V2_UNITS;
   const api = {
     async getUnitsByDeviceApi(seg) {
       calls.unitsFor = seg;
@@ -106,7 +115,10 @@ function setup(t, options = {}) {
       return { data: options.noDrawings ? [] : options.drawings || [{ drawingId: 7, drawingName: 'drawing' }] };
     },
     async getSensorsByUnitApi(rowId) {
-      return { data: options.noSensors ? [] : [{ id: 100 + rowId, sensor_ID: rowId * 32 + 17, Unit_address: 0 }] };
+      if (options.noSensors) return { data: [] };
+      const matched = units.find(u => Number(u.Unit_id ?? u.id) === Number(rowId));
+      const armIdx = matched ? encoding.armIndexFromUnitId(Number(matched.Arm_id ?? matched.Unit_ID)) : 1;
+      return { data: [{ id: 100 + rowId, sensor_ID: 30 + (armIdx || 1), Unit_address: 0 }] };
     },
     async createModule(payload) {
       calls.confirms.push(payload);
@@ -168,6 +180,9 @@ function setup(t, options = {}) {
   // 会话保持偏好从 localStorage 读取，因此 store 必须在本例的 Storage 上下文中求值
   const sessionModule = evaluate(read('../src/stores/fineTuningSession.ts'), { vue, pinia },
     { localStorage: localStore, sessionStorage: snapshotStore });
+  if (options.tabWorkflow) {
+    sessionModule.useFineTuningSessionStore(container).upsertTabWorkflow(options.tabWorkflow);
+  }
   const scope = vue.effectScope();
   t.after(() => { unmounted.forEach(callback => callback()); scope.stop(); });
   const routeQuery = { ...(options.query || { module_id: 0, device_id: 0, x: 1, y: 1 }) };
@@ -260,14 +275,14 @@ function setup(t, options = {}) {
     mount: () => mounted[0]() };
 }
 
-async function enter(harness, arms = [1]) {
-  const customUnits = harness.options.units;
+async function enter(harness, arms = [ARM1_ROW_ID]) {
+  const allUnits = harness.options.units || DEFAULT_V2_UNITS;
   const unitIds = arms.map(rowId => {
-    const matched = Array.isArray(customUnits)
-      ? customUnits.find(u => Number(u.Unit_id ?? u.id) === Number(rowId))
+    const matched = Array.isArray(allUnits)
+      ? allUnits.find(u => Number(u.Unit_id ?? u.id) === Number(rowId))
       : null;
     if (matched) return Number(matched.Arm_id ?? matched.Unit_ID);
-    return rowId * 32;
+    return 20 + Number(rowId);
   });
   const seg = harness.options.seg ?? 0;
   const rawModule = harness.routeQuery.module_id;
@@ -292,6 +307,12 @@ async function enter(harness, arms = [1]) {
     invalid_reason: null,
   };
   harness.setWorkbenchSession(() => ({ valid: true, reason: null, session }));
+  harness.sessionSettings().upsertTabWorkflow({
+    sessionId: 'session-1',
+    connectionRevision: session.connection_revision,
+    bindings: session.bindings,
+    step: 3,
+  });
   harness.routeQuery.session = 'session-1';
   harness.routeQuery.from_workbench = '1';
   await harness.mount();
@@ -416,6 +437,7 @@ test('a matching drawing with missing totals and a mismatched drawing generation
   snapshot.tuningTotals['1:1:22'].generation = 'old-drawing';
   const key = 'mes.finetuning.session.snapshot.session-1';
   const h = setup(t, { unitsByDevice, sessionStorage: memoryStorage({ [key]: JSON.stringify(snapshot) }),
+    tabWorkflow: { sessionId: session.id, step: 3, bindings: session.bindings },
     resume: () => ({ valid: true, session }), query: { module_id: 0, session: session.id, from_workbench: '1', drawing_id: 7 } });
   await h.mount();
   for (const uid of b.unit_ids) {
@@ -430,6 +452,7 @@ test('with session hold off, an old workbench handoff cannot show zero after the
   const { b, session, snapshot, unitsByDevice } = crossModuleDrawingFixture();
   const key = 'mes.finetuning.session.snapshot.session-1';
   const options = { unitsByDevice, sessionStorage: memoryStorage({ [key]: JSON.stringify(snapshot) }),
+    tabWorkflow: { sessionId: session.id, step: 3, bindings: session.bindings },
     resume: () => ({ valid: true, session }), query: { module_id: 0, session: session.id, from_workbench: '1', drawing_id: 7 } };
   const first = setup(t, options);
   await first.mount();
@@ -470,7 +493,7 @@ test('live progress follows J3 feedback between polls and ignores a delayed batc
 });
 
 test('live progress uses the same relative angle as the upper readout and respects movement direction and ROS2 ISO started_at', async t => {
-  const h = setup(t, { debug: true, units: [{ Unit_id: 1, Module_id: 0, Arm_id: 21 }] });
+  const h = setup(t, { debug: true, units: [{ Unit_id: ARM1_ROW_ID, Module_id: 0, Arm_id: ARM1_ID }] });
   await enter(h);
   const startedAtSec = 1797178200;
   const startedAtIso = new Date(startedAtSec * 1000).toISOString();
@@ -517,7 +540,7 @@ test('live progress uses the same relative angle as the upper readout and respec
 
 test('live progress marks missing and expired feedback and scopes samples to the current step and batch', async t => {
   const h = setup(t, { debug: true, connectionRevision: 7, batch: batch() });
-  await enter(h, [1, 2]);
+  await enter(h, [ARM1_ROW_ID, ARM2_ROW_ID]);
   const rotation = { parameter_name: 'rotation', device_id: 1, status: 'sent_unconfirmed', phase: 'moving',
     start_position: 10, expected_position: 5, position: -5, started_at: 100 };
   const swing = { parameter_name: 'swing', device_id: 2, status: 'pending',
@@ -562,9 +585,9 @@ test('live progress marks missing and expired feedback and scopes samples to the
   await h.page.acknowledgeBatch();
   assert.equal(h.page.batchState.value.status, 'closed');
   assert.equal(progress(), null);
-  await h.page.handleArmSwitch(2);
+  await h.page.handleArmSwitch(ARM2_ROW_ID);
   assert.equal(h.page.batchState.value, null);
-  await h.page.handleArmSwitch(1);
+  await h.page.handleArmSwitch(ARM1_ROW_ID);
   h.page.applyBatch(batch({ id: 'new-batch', request_id: 'new-request', steps: [{ ...rotation, started_at: 108 }] }));
   receive(1, 5, 107);
   assert.match(progress().summary, /等待位置反馈/);
@@ -668,7 +691,7 @@ test('cumulative requests count completed steps once and remove steps marked not
   h.page.applyBatch(withRotationOutcome('moved'));
   assert.equal(h.page.displayAxisTotal(0), '+2.00°');
   assert.equal(h.page.displayAxisTotal(1), '+1.00°');
-  h.page.applyBatch({ ...done, id: 'foreign', unit_id: 64 });
+  h.page.applyBatch({ ...done, id: 'foreign', unit_id: 22 });
   assert.equal(h.page.displayAxisTotal(0), '+2.00°');
   h.page.applyBatch({ ...done, id: 'blocked', steps: done.steps.map(step => ({ ...step, status: 'pending' })) });
   assert.equal(h.page.displayAxisTotal(0), '+2.00°');
@@ -763,17 +786,17 @@ test('actual cumulative motion follows valid feedback while requested total stay
 
 test('cumulative displays are independent per arm and redraw resets them for all rebound arms', async t => {
   const h = setup(t);
-  await enter(h, [1, 2]);
+  await enter(h, [ARM1_ROW_ID, ARM2_ROW_ID]);
   await lockTotalsBaseline(h, [[1, [47.25, 6, 9]], [2, [20, 3, 4]]]);
   h.page.applyBatch(completedBatch());
-  await h.page.handleArmSwitch(2);
+  await h.page.handleArmSwitch(ARM2_ROW_ID);
   assert.equal(h.page.displayAxisTotal(0), '+0.00°');
-  h.page.applyBatch(batch({ id: 'arm2', unit_id: 64 }));
+  h.page.applyBatch(batch({ id: 'arm2', unit_id: 22 }));
   drawingArmFeedback(h, 2, [21.5, 3, 4]);
   assert.equal(h.page.displayAxisActualTotal(0), '+1.50°');
-  h.page.applyBatch(completedBatch({ id: 'arm2', unit_id: 64 }));
+  h.page.applyBatch(completedBatch({ id: 'arm2', unit_id: 22 }));
   assert.equal(h.page.displayAxisTotal(0), '+2.00°');
-  await h.page.handleArmSwitch(1);
+  await h.page.handleArmSwitch(ARM1_ROW_ID);
   assert.equal(h.page.displayAxisTotal(0), '+2.00°');
   h.page.applyBatch(completedBatch());
   h.page.openDrawingDialog();
@@ -782,12 +805,12 @@ test('cumulative displays are independent per arm and redraw resets them for all
   assert.equal(h.page.displayAxisActualTotal(0), '—');
   h.page.applyBatch(completedBatch()); // 旧批次回填不混入新基准
   assert.equal(h.page.displayAxisTotal(0), '+0.00°');
-  await h.page.handleArmSwitch(2);
+  await h.page.handleArmSwitch(ARM2_ROW_ID);
   assert.equal(h.page.displayAxisTotal(0), '+0.00°');
 });
 
 test('withdrawing a cached outcome on another arm cannot count an old request after redraw', async t => {
-  const oldBatch = completedBatch({ id: 'arm2-old', unit_id: 64, steps: [
+  const oldBatch = completedBatch({ id: 'arm2-old', unit_id: 22, steps: [
     { parameter_name: 'rotation', device_id: 4, position: 5 },
   ] });
   const h = setup(t, {
@@ -797,17 +820,17 @@ test('withdrawing a cached outcome on another arm cannot count an old request af
       return { data: { ...oldBatch, steps: [{ ...oldBatch.steps[0], outcome: noMotion ? 'no_motion' : 'moved' }] } };
     },
   });
-  await enter(h, [1, 2]);
+  await enter(h, [ARM1_ROW_ID, ARM2_ROW_ID]);
   await lockTotalsBaseline(h, [[1, [47.25, 6, 9]], [2, [20, 3, 4]]]);
-  await h.page.handleArmSwitch(2);
+  await h.page.handleArmSwitch(ARM2_ROW_ID);
   h.page.applyBatch(oldBatch);
   assert.equal(h.page.displayAxisTotal(0), '+5.00°');
   await h.page.markOutcome(h.page.batchState.value.steps[0], true);
   assert.equal(h.page.displayAxisTotal(0), '+0.00°');
-  await h.page.handleArmSwitch(1);
+  await h.page.handleArmSwitch(ARM1_ROW_ID);
   h.page.openDrawingDialog();
   await h.page.confirmInitConfig();
-  await h.page.handleArmSwitch(2);
+  await h.page.handleArmSwitch(ARM2_ROW_ID);
   await h.page.markOutcome(h.page.batchState.value.steps[0], false);
   assert.equal(h.page.batchState.value.steps[0].outcome, 'moved');
   assert.equal(h.page.displayAxisTotal(0), '+0.00°');
@@ -857,16 +880,16 @@ test('preflight-off debug uses the encoder position at the first submission and 
     return { data: batch({ request_id: payload.request_id, id: 'partial', status: 'uncertain', target_locked: false,
       steps: [{ ...payload.adjustments[0], device_id: 1, status: 'uncertain', start_position: null }] }) };
   } });
-  await enter(h, [1, 2]);
+  await enter(h, [ARM1_ROW_ID, ARM2_ROW_ID]);
   drawingArmFeedback(h, 1, [98, 20, 30]);
   drawingArmFeedback(h, 1, [100, 20, 30]);
   h.page.armList.device[0].adjust = 5;
   await h.page.confirmAdjustments();
   assert.equal(h.page.displayAxisTotal(0), '+0.00°');
   assert.equal(h.page.displayAxisActualTotal(0), '+2.00°');
-  await h.page.handleArmSwitch(2);
+  await h.page.handleArmSwitch(ARM2_ROW_ID);
   assert.equal(h.page.displayAxisActualTotal(0), '—');
-  await h.page.handleArmSwitch(1);
+  await h.page.handleArmSwitch(ARM1_ROW_ID);
   assert.equal(h.page.displayAxisActualTotal(0), '+2.00°');
   h.page.persistSnapshot();
 
@@ -883,7 +906,7 @@ test('preflight-off debug uses the encoder position at the first submission and 
 test('stale or invalid encoder feedback cannot establish a debug origin, including after resume', async t => {
   for (const reason of ['stale', 'invalid']) {
     await t.test(reason, async t => {
-      const session = heldSession({ seg: 0, connection_revision: null, unit_ids: [32] });
+      const session = heldSession({ seg: 0, connection_revision: null, unit_ids: [21] });
       const options = { debug: true, preflightEnabled: false, localStorage: memoryStorage(SESSION_SETTINGS),
         sessionState: () => ({ session, latest: session, reason: null }), resume: () => ({ valid: true, session }) };
       const h = setup(t, { ...options, adjust: payload => ({ data: batch({ request_id: payload.request_id,
@@ -940,7 +963,7 @@ test('session snapshots retain cumulative totals and poll deduplication after re
 for (const debug of [false, true]) {
   test(`legacy ${debug ? 'debug' : 'drawing'} history stays unknown across saves and keeps its measured total`, async t => {
     const key = 'mes.finetuning.session.snapshot.session-1';
-    const session = heldSession({ seg: 0, connection_revision: null, unit_ids: [32] });
+    const session = heldSession({ seg: 0, connection_revision: null, unit_ids: [21] });
     const h = setup(t, { debug });
     await enter(h);
     if (debug) drawingArmFeedback(h, 1, [100, 20, 30]);
@@ -954,11 +977,11 @@ for (const debug of [false, true]) {
     h.page.persistSnapshot();
 
     const oldSnapshot = JSON.parse(h.storages.session.getItem(key));
-    const priorTotals = oldSnapshot.tuningTotals['0:0:32'];
+    const priorTotals = oldSnapshot.tuningTotals['0:0:21'];
     assert.equal(priorTotals.schemaVersion, 2);
     delete priorTotals.schemaVersion;
     priorTotals.sent['old-failure:rotation'] = 5;
-    oldSnapshot.tuningTotals = { 32: priorTotals };
+    oldSnapshot.tuningTotals = { 21: priorTotals };
     const sessionStorage = memoryStorage({ [key]: JSON.stringify(oldSnapshot) });
     const options = { debug, localStorage: memoryStorage(SESSION_SETTINGS), sessionStorage,
       sessionState: () => ({ session, latest: session, reason: null }), resume: () => ({ valid: true, session }) };
@@ -985,7 +1008,7 @@ for (const debug of [false, true]) {
 test('an empty legacy debug ledger can be safely upgraded and saved with the current counting rules', async t => {
   const key = 'mes.finetuning.session.snapshot.session-1';
   const session = heldSession({ seg: 0 });
-  const snapshot = { ...snapshotOf(), tuningTotals: { 32: { generation: 'debug', origins: [100, null, null], sent: {} } } };
+  const snapshot = { ...snapshotOf(), tuningTotals: { 21: { generation: 'debug', origins: [100, null, null], sent: {} } } };
   const sessionStorage = memoryStorage({ [key]: JSON.stringify(snapshot) });
   const h = setup(t, { debug: true, localStorage: memoryStorage(SESSION_SETTINGS), sessionStorage,
     sessionState: () => ({ session, latest: session, reason: null }), resume: () => ({ valid: true, session }) });
@@ -994,7 +1017,7 @@ test('an empty legacy debug ledger can be safely upgraded and saved with the cur
   drawingArmFeedback(h, 1, [102, 20, 30]);
   assert.equal(h.page.displayAxisActualTotal(0), '+2.00°');
   h.page.persistSnapshot();
-  assert.equal(JSON.parse(sessionStorage.getItem(key)).tuningTotals['0:0:32'].schemaVersion, 2);
+  assert.equal(JSON.parse(sessionStorage.getItem(key)).tuningTotals['0:0:21'].schemaVersion, 2);
 });
 
 test('missing historical cumulative data is unknown rather than a fabricated zero', async t => {
@@ -1052,17 +1075,17 @@ test('drawing motion settles for ten seconds and locks one baseline across conse
 test('drawing feedback during the HTTP request is collected for an initially unselected arm', async t => {
   const started = deferred(), response = deferred();
   const h = setup(t, { coordinate: async () => { started.resolve(); return response.promise; } });
-  const entering = enter(h, [2]);
+  const entering = enter(h, [ARM2_ROW_ID]);
   await started.promise;
   drawingArmFeedback(h, 2, [10, 4, 8]);
   drawingArmFeedback(h, 2, [20, 6, 9]);
   drawingStillness(h, [[2, [20, 6, 9]]]);
-  assert.equal(h.page.drawingBaselines['64'].motionObserved, true);
-  assert.equal(h.page.drawingBaselines['64'].confirmed, false);
-  assert.equal(h.page.drawingBaselines['64'].values, null);
+  assert.equal(h.page.drawingBaselines['22'].motionObserved, true);
+  assert.equal(h.page.drawingBaselines['22'].confirmed, false);
+  assert.equal(h.page.drawingBaselines['22'].values, null);
   response.resolve({ code: 200, views: {} });
   await entering;
-  assert.equal(h.page.initConfig.unitId, 64);
+  assert.equal(h.page.initConfig.unitId, 22);
   assert.equal(h.page.activeDrawingBaseline.value.status, 'locked');
   assert.equal(h.page.displayDrawingReference(0), '20.00');
   assert.equal(h.page.armList.device[0].current, 20);
@@ -1071,18 +1094,18 @@ test('drawing feedback during the HTTP request is collected for an initially uns
 
 test('all confirmed arms collect independent drawing baselines before being selected', async t => {
   const h = setup(t);
-  await enter(h, [1, 2]);
+  await enter(h, [ARM1_ROW_ID, ARM2_ROW_ID]);
   drawingArmFeedback(h, 1, [10, 4, 8]);
   drawingArmFeedback(h, 2, [30, 5, 9]);
   drawingArmFeedback(h, 1, [20, 6, 10]);
   drawingArmFeedback(h, 2, [40, 7, 11]);
   drawingStillness(h, [[1, [20, 6, 10]], [2, [40, 7, 11]]]);
-  assert.equal(h.page.drawingBaselines['32'].values[0], 20);
-  assert.equal(h.page.drawingBaselines['64'].values[0], 40);
-  await h.page.handleArmSwitch(2);
+  assert.equal(h.page.drawingBaselines['21'].values[0], 20);
+  assert.equal(h.page.drawingBaselines['22'].values[0], 40);
+  await h.page.handleArmSwitch(ARM2_ROW_ID);
   assert.equal(h.page.displayDrawingReference(0), '40.00');
   assert.equal(h.page.displayAxisFeedback(0), '0.00');
-  await h.page.handleArmSwitch(1);
+  await h.page.handleArmSwitch(ARM1_ROW_ID);
   assert.equal(h.page.displayDrawingReference(0), '20.00');
   assert.equal(h.calls.adjusts.length, 0);
 });
@@ -1110,18 +1133,18 @@ test('a drawing baseline stays unknown when feedback disappears and does not bec
 
 test('drawing redispatch starts a new observation generation for the confirmed arm scope', async t => {
   const h = setup(t);
-  await enter(h, [1, 2]);
+  await enter(h, [ARM1_ROW_ID, ARM2_ROW_ID]);
   drawingArmFeedback(h, 1, [10, 4, 8]);
   drawingArmFeedback(h, 2, [30, 5, 9]);
   drawingArmFeedback(h, 1, [20, 6, 10]);
   drawingArmFeedback(h, 2, [40, 7, 11]);
   drawingStillness(h, [[1, [20, 6, 10]], [2, [40, 7, 11]]]);
-  const previous = h.page.drawingBaselines['32'].generation;
+  const previous = h.page.drawingBaselines['21'].generation;
   h.page.openDrawingDialog();
   await h.page.confirmInitConfig();
-  assert.notEqual(h.page.drawingBaselines['32'].generation, previous);
-  assert.equal(h.page.drawingBaselines['32'].values, null);
-  assert.equal(h.page.drawingBaselines['64'].values, null);
+  assert.notEqual(h.page.drawingBaselines['21'].generation, previous);
+  assert.equal(h.page.drawingBaselines['21'].values, null);
+  assert.equal(h.page.drawingBaselines['22'].values, null);
   assert.equal(h.calls.coordinates.length, 2);
 });
 
@@ -1135,8 +1158,8 @@ test('failed drawing requests cannot freeze the positions observed during the re
   drawingStillness(h, [[1, [20, 6, 9]]]);
   response.reject(new Error('drawing result unknown'));
   await entering;
-  assert.equal(h.page.drawingBaselines['32'].status, 'failed');
-  assert.equal(h.page.drawingBaselines['32'].values, null);
+  assert.equal(h.page.drawingBaselines['21'].status, 'failed');
+  assert.equal(h.page.drawingBaselines['21'].values, null);
 });
 
 test('late drawing responses after connection changes cannot recreate an old fixed baseline', async t => {
@@ -1154,15 +1177,15 @@ test('late drawing responses after connection changes cannot recreate an old fix
 for (const visited of [false, true]) {
   test(`drawing redispatch updates drawing identity for an ${visited ? 'already visited' : 'unvisited'} confirmed arm`, async t => {
     const h = setup(t, { drawings: [{ drawingId: 7, drawingName: 'first' }, { drawingId: 8, drawingName: 'second' }] });
-    await enter(h, [1, 2]);
+    await enter(h, [ARM1_ROW_ID, ARM2_ROW_ID]);
     if (visited) {
-      await h.page.handleArmSwitch(2);
-      await h.page.handleArmSwitch(1);
+      await h.page.handleArmSwitch(ARM2_ROW_ID);
+      await h.page.handleArmSwitch(ARM1_ROW_ID);
     }
     h.page.openDrawingDialog();
     h.page.draftInitConfig.drawingId = 8;
     await h.page.confirmInitConfig();
-    await h.page.handleArmSwitch(2);
+    await h.page.handleArmSwitch(ARM2_ROW_ID);
     assert.equal(h.page.initConfig.drawingId, 8);
     assert.equal(h.page.activeDrawingBaseline.value.drawingId, 8);
     await h.page.handleSaveConfig();
@@ -1173,6 +1196,7 @@ for (const visited of [false, true]) {
 test('a late session resume cannot recreate binding or baseline after connection changes', async t => {
   const started = deferred(), resumed = deferred();
   const h = setup(t, {
+    tabWorkflow: { sessionId: 'late-session', step: 3 },
     query: { module_id: 0, device_id: 0, x: 1, y: 1, session: 'late-session', from_workbench: '1' },
     resume: async () => { started.resolve(); return resumed.promise; },
   });
@@ -1226,7 +1250,7 @@ test('a sent batch without an initial position shows an unknown relative measure
       start_position: null, expected_position: null, observed_delta: null, deviation: null,
     })),
   } }) });
-  await enter(h, [1, 2]);
+  await enter(h, [ARM1_ROW_ID, ARM2_ROW_ID]);
   h.page.armList.device[0].adjust = 2;
   await h.page.confirmAdjustments();
   h.page.applyFeedback({ module_id: 0, device_id: 1, data_type: 'rotation_axis_encoder', position: 14 });
@@ -1241,8 +1265,8 @@ test('a sent batch without an initial position shows an unknown relative measure
   assert.equal(saved.requested_delta, 2);
   // 结果行改为五段式链式展示，缺少起点时各段显示为 —
   assert.match(descriptor.template.content, /stepChain\(step\)/);
-  await h.page.handleArmSwitch(2);
-  await h.page.handleArmSwitch(1);
+  await h.page.handleArmSwitch(ARM2_ROW_ID);
+  await h.page.handleArmSwitch(ARM1_ROW_ID);
   assert.equal(h.page.axisFeedbackLabel(0), '缺少起点反馈');
   assert.equal(h.calls.polls, 0);
 });
@@ -1355,7 +1379,7 @@ test('relative references follow each arm and invalid samples keep their previou
   const h = setup(t, { debug: true, adjust: async payload => ({ data: relativeBatch(payload,
     { rotation: h.page.armList.device[0].current }),
   }) });
-  await enter(h, [1, 2]);
+  await enter(h, [ARM1_ROW_ID, ARM2_ROW_ID]);
   const receive = (deviceId, value) => h.page.applyFeedback({
     module_id: 0, device_id: deviceId, data_type: 'rotation_axis_encoder', position: value,
   });
@@ -1363,14 +1387,14 @@ test('relative references follow each arm and invalid samples keep their previou
   h.page.armList.device[0].adjust = 2;
   await h.page.confirmAdjustments();
   receive(1, 14);
-  await h.page.handleArmSwitch(2);
+  await h.page.handleArmSwitch(ARM2_ROW_ID);
   assert.equal(h.page.relativeAxisValue(0), null);
   receive(4, 50);
   h.page.armList.device[0].adjust = -3;
   await h.page.confirmAdjustments();
   receive(4, 47);
   assert.equal(h.page.displayAxisFeedback(0), '-3.00');
-  await h.page.handleArmSwitch(1);
+  await h.page.handleArmSwitch(ARM1_ROW_ID);
   assert.equal(h.page.displayAxisFeedback(0), '2.00');
   assert.match(h.page.axisFeedbackLabel(0), /历史缓存/);
   receive(1, 14);
@@ -1468,7 +1492,7 @@ test('three inputs are drafts and one confirmation submits only changed axes in 
   assert.equal(h.calls.adjusts.length, 1);
   const request = h.calls.adjusts[0];
   assert.equal(request.module_id, 0);
-  assert.equal(request.unit_id, 32);
+  assert.equal(request.unit_id, 21);
   assert.equal(request.adjustments.length, 2);
   assert.equal(request.adjustments[0].parameter_name, 'rotation');
   assert.equal(request.adjustments[1].parameter_name, 'telescopic');
@@ -1486,20 +1510,20 @@ test('zero and nonfinite increments cannot create a batch', async t => {
 
 test('queued batch keeps target locked after HTTP success and polling does not resend', async t => {
   const h = setup(t, { debug: true, adjust: async () => ({ data: batch() }), poll: async () => batch() });
-  await enter(h, [1, 2]);
+  await enter(h, [ARM1_ROW_ID, ARM2_ROW_ID]);
   h.page.armList.device[0].adjust = 2;
   await h.page.confirmAdjustments();
   assert.equal(h.page.busy.value, true);
   await h.page.confirmAdjustments();
-  await h.page.handleArmSwitch(2);
+  await h.page.handleArmSwitch(ARM2_ROW_ID);
   await h.page.pollBatch();
   assert.equal(h.calls.adjusts.length, 1);
-  assert.equal(h.page.initConfig.unitId, 32);
+  assert.equal(h.page.initConfig.unitId, 21);
   assert.equal(h.page.armList.device[0].current, 0);
 });
 
 test('refresh restores an active batch without re-confirming hardware or dispatching drawings', async t => {
-  const h = setup(t, { debug: false, failDrawings: true, active: (_, unitId) => unitId === 32 ? batch() : null });
+  const h = setup(t, { debug: false, failDrawings: true, active: (_, unitId) => unitId === 21 ? batch() : null });
   await h.mount();
   assert.equal(h.page.batchState.value.id, 'batch-test');
   assert.equal(h.page.busy.value, true);
@@ -1544,7 +1568,7 @@ test('out-of-tolerance arrival warns the operator but keeps dispatch available',
   assert.match(descriptor.template.content, /step\.warning/);
   const warning = '初始 3.15° → 微调 +2.00° → 应到 5.15° → 到位实测 5.60° → 偏差 +0.45°（仅提示，不阻止后续轴；固件自报误差 +0.45°，容差 ±0.2°）';
   const h = setup(t, { debug: true, adjust: async payload => ({ code: 200, data: {
-    id: 'test-batch', request_id: payload.request_id, module_id: 0, unit_id: 32, seg: 0,
+    id: 'test-batch', request_id: payload.request_id, module_id: 0, unit_id: 21, seg: 0,
     status: 'completed', target_locked: false,
     message: '本批次各轴已到位；1 个轴偏差超出容差',
     steps: payload.adjustments.map(item => ({ ...item, device_id: 1, status: 'completed', deviation: 0.45, warning })),
@@ -1560,7 +1584,7 @@ test('out-of-tolerance arrival warns the operator but keeps dispatch available',
 });
 
 test('a restored completed batch redirects back to workbench when starting a new configuration', async t => {
-  const h = setup(t, { debug: false, active: (_, unitId) => unitId === 32 ? batch() : null,
+  const h = setup(t, { debug: false, active: (_, unitId) => unitId === 21 ? batch() : null,
     poll: async () => batch({ status: 'completed', target_locked: false }) });
   await h.mount();
   assert.equal(h.calls.drawings, 0);
@@ -1576,7 +1600,7 @@ test('manual resolution clears sent uncertain values but retains unsent draft in
     { parameter_name: 'rotation', device_id: 1, position: 2, status: 'uncertain' },
     { parameter_name: 'swing', device_id: 2, position: 1, status: 'pending' },
   ] });
-  const h = setup(t, { debug: true, active: (_, unitId) => unitId === 32 ? result : null, batch: result });
+  const h = setup(t, { debug: true, active: (_, unitId) => unitId === 21 ? result : null, batch: result });
   await h.mount();
   await h.page.acknowledgeBatch();
   assert.equal(h.page.busy.value, false);
@@ -1626,8 +1650,8 @@ test('debug workbench entry works with no drawings and unauthenticated direct en
 
 test('debug entry binds workbench arms and never sends drawings or opens pointcloud views', async t => {
   const h = setup(t, { debug: true });
-  await enter(h, [1, 2]);
-  assert.deepEqual(Array.from(h.page.confirmedUnitIds.value), [32, 64]);
+  await enter(h, [ARM1_ROW_ID, ARM2_ROW_ID]);
+  assert.deepEqual(Array.from(h.page.confirmedUnitIds.value), [21, 22]);
   assert.equal(h.calls.coordinates.length, 0);
   assert.equal(h.page.isReady.value, true);
   assert.equal(h.page.initConfig.drawingId, 0);
@@ -1641,6 +1665,7 @@ test('debug entry binds workbench arms and never sends drawings or opens pointcl
 test('session resume transport failure surfaces warning and redirects back to workbench without opening legacy dialog', async t => {
   const h = setup(t, {
     debug: true,
+    localStorage: memoryStorage(SESSION_SETTINGS),
     query: { module_id: 0, device_id: 0, x: 1, y: 1, session: 'broken-session', from_workbench: '1' },
     resume: () => { throw { response: { data: { detail: 'backend session store error' } } }; },
   });
@@ -1658,6 +1683,7 @@ test('session resume transport failure surfaces warning and redirects back to wo
 test('a rejected session resume cannot enable controls or open legacy dialog', async t => {
   const h = setup(t, {
     debug: true,
+    tabWorkflow: { sessionId: 'stale-session', step: 3 },
     query: { module_id: 0, device_id: 0, x: 1, y: 1, session: 'stale-session', from_workbench: '1' },
     resume: () => ({ valid: false, reason: 'connection_changed', session: null }),
   });
@@ -1682,7 +1708,7 @@ test('normal mode requires a selected drawing when redrawing', async t => {
 
 test('normal mode dispatches drawings for the bound session and saves the drawing association', async t => {
   const h = setup(t);
-  await enter(h, [1, 2]);
+  await enter(h, [ARM1_ROW_ID, ARM2_ROW_ID]);
   assert.equal(h.calls.coordinates.length, 1);
   assert.equal(h.calls.coordinates[0].session_id, 'session-1');
   assert.equal(h.page.isReady.value, true);
@@ -1702,62 +1728,62 @@ test('a failed drawing dispatch keeps normal controls disabled', async t => {
 
 test('debug arm switching preserves independent state and uses the correct business sensor when saving', async t => {
   const h = setup(t, { debug: true });
-  await enter(h, [1, 2]);
+  await enter(h, [ARM1_ROW_ID, ARM2_ROW_ID]);
   h.calls.sockets[0].receive({ module_id: 0, data_type: 'rotation_axis_encoder', device_id: 1, position: 10 });
   h.calls.sockets[0].receive({ module_id: 0, data_type: 'pressure_sensor', device_id: 21, position: 2.5 });
   h.calls.sockets[0].receive({ module_id: 0, data_type: 'imu_pose', device_id: 21, x: 1.5, y: 2, z: 3 });
   h.page.armList.device[0].adjust = 3;
-  await h.page.handleArmSwitch(2);
+  await h.page.handleArmSwitch(ARM2_ROW_ID);
   assert.equal(h.page.isReady.value, true);
-  assert.equal(h.page.initConfig.sensorId, 81);
+  assert.equal(h.page.initConfig.sensorId, 32);
   h.calls.sockets[0].receive({ module_id: 0, data_type: 'rotation_axis_encoder', device_id: 4, position: 20 });
   h.calls.sockets[0].receive({ module_id: 0, data_type: 'pressure_sensor', device_id: 21, position: 99 });
   assert.equal(h.page.armList.device[3].current, 0);
   await h.page.handleSaveConfig();
-  assert.equal(h.calls.saves[0].sensor_id, 81);
-  assert.equal(h.calls.saves[0].unit_id, 64);
+  assert.equal(h.calls.saves[0].sensor_id, 32);
+  assert.equal(h.calls.saves[0].unit_id, 22);
   assert.equal(h.calls.saves[0].devices[0].device_id, 4);
-  await h.page.handleArmSwitch(1);
+  await h.page.handleArmSwitch(ARM1_ROW_ID);
   assert.equal(h.page.armList.device[0].current, 10);
   assert.equal(h.page.armList.device[0].adjust, 3);
   assert.equal(h.page.armList.device[3].current, 2.5);
-  assert.equal(h.page.initConfig.sensorId, 49);
+  assert.equal(h.page.initConfig.sensorId, 31);
   await h.page.handleSaveConfig();
   assert.equal(h.calls.saves[1].is_debug, true);
   assert.equal(h.calls.saves[1].drawing_id, null);
-  assert.equal(h.calls.saves[1].sensor_id, 49);
+  assert.equal(h.calls.saves[1].sensor_id, 31);
   assert.equal(h.calls.saves[1].x, 1.5);
 });
 
 test('saving blocks duplicate submissions, axis requests and target switching until completion', async t => {
   const pending = deferred();
   const h = setup(t, { debug: true, save: () => pending.promise });
-  await enter(h, [1, 2]);
+  await enter(h, [ARM1_ROW_ID, ARM2_ROW_ID]);
   const first = h.page.handleSaveConfig();
   await h.page.handleSaveConfig();
-  await h.page.handleArmSwitch(2);
+  await h.page.handleArmSwitch(ARM2_ROW_ID);
   await h.page.confirmAdjustments();
   assert.equal(h.calls.saves.length, 1);
   assert.equal(h.calls.adjusts.length, 0);
-  assert.equal(h.page.initConfig.unitId, 32);
+  assert.equal(h.page.initConfig.unitId, 21);
   pending.resolve({ code: 200 });
   await first;
-  await h.page.handleArmSwitch(2);
-  assert.equal(h.page.initConfig.unitId, 64);
+  await h.page.handleArmSwitch(ARM2_ROW_ID);
+  assert.equal(h.page.initConfig.unitId, 22);
 });
 
 test('command echoes cannot overwrite actual feedback and motion requests prevent target switching', async t => {
   const pending = deferred();
   const h = setup(t, { debug: true, adjust: () => pending.promise });
-  await enter(h, [1, 2]);
+  await enter(h, [ARM1_ROW_ID, ARM2_ROW_ID]);
   h.page.applyFeedback({ module_id: 0, data_type: 'rotation_axis_encoder', device_id: 1, position: 12 });
   h.page.armList.device[0].adjust = 2;
   const first = h.page.confirmAdjustments();
   await h.page.confirmAdjustments();
-  await h.page.handleArmSwitch(2);
+  await h.page.handleArmSwitch(ARM2_ROW_ID);
   assert.equal(h.calls.adjusts.length, 1);
-  assert.equal(h.page.initConfig.unitId, 32);
-  pending.resolve({ code: 200, data: { id: 'test-batch', request_id: h.calls.adjusts[0].request_id, module_id: 0, unit_id: 32,
+  assert.equal(h.page.initConfig.unitId, 21);
+  pending.resolve({ code: 200, data: { id: 'test-batch', request_id: h.calls.adjusts[0].request_id, module_id: 0, unit_id: 21,
     seg: 0, status: 'completed', target_locked: false, steps: [{ device_id: 1, parameter_name: 'rotation', position: 2, status: 'completed' }] } });
   await first;
   assert.equal(h.page.armList.device[0].current, 12);
@@ -1805,8 +1831,9 @@ test('existing no-ROS simulation remains independent and can simulate saving wit
 test('real entry requires a valid confirmed SEG instead of guessing it from the business module', async t => {
   const h = setup(t, {
     debug: true,
+    tabWorkflow: { sessionId: 'bad-seg', step: 3 },
     query: { module_id: 0, device_id: 0, x: 1, y: 1, session: 'bad-seg', from_workbench: '1' },
-    resume: () => ({ valid: true, reason: null, session: { ...heldSession({ id: 'bad-seg' }), seg: null, bindings: [{ module_id: 0, device_id: 0, x: 1, y: 1, seg: null, unit_ids: [32] }] } }),
+    resume: () => ({ valid: true, reason: null, session: { ...heldSession({ id: 'bad-seg' }), seg: null, bindings: [{ module_id: 0, device_id: 0, x: 1, y: 1, seg: null, unit_ids: [ARM1_ID] }] } }),
   });
   await h.mount();
   assert.equal(h.page.isReady.value, false);
@@ -1817,7 +1844,7 @@ test('real entry requires a valid confirmed SEG instead of guessing it from the 
 
 test('foreign modules, wrong arm/type and missing module cannot update actual values', async t => {
   const h = setup(t, { debug: true, seg: 3 });
-  await enter(h, [1, 2]);
+  await enter(h, [ARM1_ROW_ID, ARM2_ROW_ID]);
   const receive = payload => h.calls.sockets[0].receive({ module_id: 3, device_id: 1, data_type: 'rotation_axis_encoder', position: 9, ...payload });
   receive({ module_id: 7 });
   receive({ module_id: 17 });
@@ -1890,11 +1917,11 @@ test('axis, pressure and each IMU component have independent validity and freshn
 
 test('restored caches are historical until a new valid sample, and disconnect expires current samples', async t => {
   const h = setup(t, { debug: true });
-  await enter(h, [1, 2]);
+  await enter(h, [ARM1_ROW_ID, ARM2_ROW_ID]);
   const sample = { module_id: 0, device_id: 1, data_type: 'rotation_axis_encoder', position: 12 };
   h.page.applyFeedback(sample);
-  await h.page.handleArmSwitch(2);
-  await h.page.handleArmSwitch(1);
+  await h.page.handleArmSwitch(ARM2_ROW_ID);
+  await h.page.handleArmSwitch(ARM1_ROW_ID);
   assert.equal(h.page.fieldStatus('rotation'), 'history');
   assert.equal(h.page.armList.device[0].current, 12);
   h.page.applyFeedback(sample);
@@ -1906,7 +1933,7 @@ test('restored caches are historical until a new valid sample, and disconnect ex
 
 test('unknown measurements save as null and historical measurements retain their status', async t => {
   const h = setup(t, { debug: true });
-  await enter(h, [1, 2]);
+  await enter(h, [ARM1_ROW_ID, ARM2_ROW_ID]);
   await h.page.handleSaveConfig();
   const first = h.calls.saves[0];
   // 下位机不回传初始值，基准固定 0，即使没有反馈也写 0 而不是 null
@@ -1917,8 +1944,8 @@ test('unknown measurements save as null and historical measurements retain their
   assert.equal(first.x, null);
   assert.equal(first.feedback_state.pressure.status, 'waiting');
   h.page.applyFeedback({ module_id: 0, device_id: 1, data_type: 'rotation_axis_encoder', position: 0 });
-  await h.page.handleArmSwitch(2);
-  await h.page.handleArmSwitch(1);
+  await h.page.handleArmSwitch(ARM2_ROW_ID);
+  await h.page.handleArmSwitch(ARM1_ROW_ID);
   await h.page.handleSaveConfig();
   const second = h.calls.saves[1];
   assert.equal(second.devices[0].initial, 0);
@@ -1984,28 +2011,28 @@ test('ACK events show acceptance/rejection without changing measurements or retr
 });
 
 test('ACK history belongs to its arm and a new initial configuration clears all previous arm ACKs', async t => {
-  const h = setup(t, { debug: true }); await enter(h, [1, 2]);
+  const h = setup(t, { debug: true }); await enter(h, [ARM1_ROW_ID, ARM2_ROW_ID]);
   const ack = { data_type: 'cmd_ack', module_id: 0, device_id: 1, ack_msg: 1, result: 0, detail: 0,
     module_resolution: 'resolved', business_module_id: 0 };
   h.page.applyFeedback(ack);
   const firstArmText = h.page.ackEvents.value[0].text;
-  await h.page.handleArmSwitch(2);
+  await h.page.handleArmSwitch(ARM2_ROW_ID);
   assert.equal(h.page.ackEvents.value.length, 0);
   h.page.applyFeedback({ ...ack, device_id: 4, result: 1 });
   const secondArmText = h.page.ackEvents.value[0].text;
   assert.match(secondArmText, /轴 4.*轴忙/);
-  await h.page.handleArmSwitch(1);
+  await h.page.handleArmSwitch(ARM1_ROW_ID);
   assert.equal(h.page.ackEvents.value.length, 1);
   assert.equal(h.page.ackEvents.value[0].text, firstArmText);
-  await h.page.handleArmSwitch(2);
+  await h.page.handleArmSwitch(ARM2_ROW_ID);
   assert.equal(h.page.ackEvents.value.length, 1);
   assert.equal(h.page.ackEvents.value[0].text, secondArmText);
   await h.page.openConfiguration();
-  h.page.draftInitConfig.unitRowIds = [1, 2];
+  h.page.draftInitConfig.unitRowIds = [ARM1_ROW_ID, ARM2_ROW_ID];
   await h.page.confirmInitConfig();
-  assert.equal(h.page.initConfig.unitId, 32);
+  assert.equal(h.page.initConfig.unitId, 21);
   assert.equal(h.page.ackEvents.value.length, 0);
-  await h.page.handleArmSwitch(2);
+  await h.page.handleArmSwitch(ARM2_ROW_ID);
   assert.equal(h.page.ackEvents.value.length, 0);
   assert.equal(h.calls.adjusts.length, 0);
 });
@@ -2077,8 +2104,8 @@ test('empty business drawing library can use the backend builtin mock option and
 });
 
 test('redraw cancellation and arm switching preserve builtin drawing source', async t => {
-  const h = setup(t, { drawingMode: 'mock', noDrawings: true }); await enter(h, [1, 2]);
-  h.page.selectedArmRowId.value = 2; await h.page.handleArmSwitch(2);
+  const h = setup(t, { drawingMode: 'mock', noDrawings: true }); await enter(h, [ARM1_ROW_ID, ARM2_ROW_ID]);
+  h.page.selectedArmRowId.value = ARM2_ROW_ID; await h.page.handleArmSwitch(ARM2_ROW_ID);
   assert.equal(h.page.initConfig.drawingSource, 'builtin_mock');
   assert.equal(h.page.isReady.value, true);
   h.page.openDrawingDialog();
@@ -2091,38 +2118,38 @@ test('switching arms displays only that arm batch and restores each completed re
     message: `completed arm ${payload.unit_id}`,
     steps: payload.adjustments.map(item => ({ ...item, device_id: 1, status: 'completed' })),
   }) }) });
-  await enter(h, [1, 2]);
+  await enter(h, [ARM1_ROW_ID, ARM2_ROW_ID]);
   h.page.armList.device[0].adjust = 2;
   await h.page.confirmAdjustments();
-  assert.equal(h.page.batchState.value.unit_id, 32);
-  await h.page.handleArmSwitch(2);
+  assert.equal(h.page.batchState.value.unit_id, 21);
+  await h.page.handleArmSwitch(ARM2_ROW_ID);
   assert.equal(h.page.batchState.value, null);
   h.page.armList.device[1].adjust = 3;
   await h.page.confirmAdjustments();
-  assert.equal(h.page.batchState.value.unit_id, 64);
-  await h.page.handleArmSwitch(1);
-  assert.equal(h.page.batchState.value.id, 'completed-32');
+  assert.equal(h.page.batchState.value.unit_id, 22);
+  await h.page.handleArmSwitch(ARM1_ROW_ID);
+  assert.equal(h.page.batchState.value.id, 'completed-21');
   assert.equal(h.page.batchState.value.steps[0].parameter_name, 'rotation');
   assert.equal(h.page.batchState.value.steps[0].position, 2);
-  await h.page.handleArmSwitch(2);
-  assert.equal(h.page.batchState.value.id, 'completed-64');
+  await h.page.handleArmSwitch(ARM2_ROW_ID);
+  assert.equal(h.page.batchState.value.id, 'completed-22');
   assert.equal(h.page.batchState.value.steps[0].parameter_name, 'swing');
   assert.equal(h.page.batchState.value.steps[0].position, 3);
   assert.equal(h.calls.adjusts.length, 2);
 });
 
 test('switching to an already configured arm with no batch clears the previous arm record', async t => {
-  const h = setup(t, { debug: true }); await enter(h, [1, 2]);
-  await h.page.handleArmSwitch(2);
-  await h.page.handleArmSwitch(1);
+  const h = setup(t, { debug: true }); await enter(h, [ARM1_ROW_ID, ARM2_ROW_ID]);
+  await h.page.handleArmSwitch(ARM2_ROW_ID);
+  await h.page.handleArmSwitch(ARM1_ROW_ID);
   h.page.armList.device[0].adjust = 2;
   await h.page.confirmAdjustments();
-  assert.equal(h.page.batchState.value.unit_id, 32);
-  await h.page.handleArmSwitch(2);
+  assert.equal(h.page.batchState.value.unit_id, 21);
+  await h.page.handleArmSwitch(ARM2_ROW_ID);
   assert.equal(h.page.batchState.value, null);
   assert.equal(h.page.busy.value, false);
-  await h.page.handleArmSwitch(1);
-  assert.equal(h.page.batchState.value.unit_id, 32);
+  await h.page.handleArmSwitch(ARM1_ROW_ID);
+  assert.equal(h.page.batchState.value.unit_id, 21);
   assert.equal(h.calls.adjusts.length, 1);
 });
 
@@ -2132,17 +2159,17 @@ test('a new initial configuration clears prior arm profiles and shares its newly
     coordinate: async payload => ({ code: 200, views: {
     front: `/session-${session}/drawing-${payload.drawing_id}/front`,
   } }) });
-  await enter(h, [1, 2]);
-  await h.page.handleArmSwitch(2);
+  await enter(h, [ARM1_ROW_ID, ARM2_ROW_ID]);
+  await h.page.handleArmSwitch(ARM2_ROW_ID);
   // 图纸模式下要先等基准锁定才允许下发，否则算不出应到
   drawingArmFeedback(h, 2, [30, 5, 9]);
   drawingArmFeedback(h, 2, [40, 7, 11]);
   drawingStillness(h, [[2, [40, 7, 11]]]);
   h.page.armList.device[0].adjust = 2;
   await h.page.confirmAdjustments();
-  assert.equal(h.page.batchState.value.unit_id, 64);
-  assert.equal(h.page.armProfiles['2'].drawingId, 7);
-  await h.page.handleArmSwitch(1);
+  assert.equal(h.page.batchState.value.unit_id, 22);
+  assert.equal(h.page.armProfiles[String(ARM2_ROW_ID)].drawingId, 7);
+  await h.page.handleArmSwitch(ARM1_ROW_ID);
 
   session = 2;
   h.page.openDrawingDialog();
@@ -2151,10 +2178,10 @@ test('a new initial configuration clears prior arm profiles and shares its newly
   assert.equal(h.page.isReady.value, true);
   assert.equal(h.page.initConfig.drawingId, 9);
   assert.equal(h.calls.coordinates.length, 2);
-  await h.page.handleArmSwitch(2);
-  assert.equal(h.page.initConfig.unitId, 64);
+  await h.page.handleArmSwitch(ARM2_ROW_ID);
+  assert.equal(h.page.initConfig.unitId, 22);
   assert.equal(h.page.initConfig.drawingId, 9);
-  assert.equal(h.page.armProfiles['2'].drawingId, 9);
+  assert.equal(h.page.armProfiles[String(ARM2_ROW_ID)].drawingId, 9);
   assert.match(h.page.pointCloudViews.value[0].url, /session-2\/drawing-9\/front/);
   assert.equal(h.calls.adjusts.length, 1);
 });
@@ -2172,12 +2199,12 @@ for (const target of ['same arm', 'another arm']) {
           steps: payload.adjustments.map(item => ({ ...item, device_id: 1, status: submissions === 1 ? 'completed' : 'pending' })),
         }) };
       } });
-      await enter(h, [1, 2]);
+      await enter(h, [ARM1_ROW_ID, ARM2_ROW_ID]);
       h.page.armList.device[0].adjust = 2;
       await h.page.confirmAdjustments();
       const previous = h.page.batchState.value;
       const polling = h.page.pollBatch();
-      if (target === 'another arm') await h.page.handleArmSwitch(2);
+      if (target === 'another arm') await h.page.handleArmSwitch(ARM2_ROW_ID);
       h.page.armList.device[0].adjust = 3;
       await h.page.confirmAdjustments();
       const current = h.page.batchState.value;
@@ -2189,7 +2216,7 @@ for (const target of ['same arm', 'another arm']) {
       assert.equal(h.page.batchState.value, current);
       assert.equal(h.page.batchState.value.id, 'batch-2');
       assert.equal(h.page.batchState.value.message, 'batch 2');
-      assert.equal(h.page.batchState.value.unit_id, target === 'same arm' ? 32 : 64);
+      assert.equal(h.page.batchState.value.unit_id, target === 'same arm' ? 21 : 22);
       assert.equal(h.page.busy.value, true);
       assert.equal(h.page.armList.device[0].adjust, 3);
       assert.equal(h.calls.adjusts.length, 2);
@@ -2202,18 +2229,18 @@ for (const outcome of ['empty', 'error']) {
   test(`a late ${outcome} query after changing to an arm with no batch leaves its context empty`, async t => {
     const pending = deferred();
     const h = setup(t, { debug: true, poll: () => pending.promise });
-    await enter(h, [1, 2]);
+    await enter(h, [ARM1_ROW_ID, ARM2_ROW_ID]);
     h.page.armList.device[0].adjust = 2;
     await h.page.confirmAdjustments();
     const polling = h.page.pollBatch();
-    await h.page.handleArmSwitch(2);
+    await h.page.handleArmSwitch(ARM2_ROW_ID);
     assert.equal(h.page.batchState.value, null);
     if (outcome === 'error') pending.reject(new Error('old arm query failed'));
     else pending.resolve(null);
     await polling;
     assert.equal(h.page.batchState.value, null);
     assert.equal(h.page.busy.value, false);
-    assert.equal(h.page.initConfig.unitId, 64);
+    assert.equal(h.page.initConfig.unitId, 22);
     assert.equal(h.calls.adjusts.length, 1);
   });
 }
@@ -2258,13 +2285,13 @@ test('0.01-degree angular increments reach batch submission without truncation',
 const SESSION_SETTINGS = { 'mes.finetuning.session.settings': JSON.stringify({ enabled: true, ttlMinutes: 30 }) };
 const heldSession = overrides => ({
   id: 'session-1', module_id: 0, device_id: 0, x: 1, y: 1, seg: 3,
-  unit_ids: [32, 64], connection_revision: 0, ...overrides,
+  unit_ids: [21, 22], connection_revision: 0, ...overrides,
 });
-const snapshotOf = (rowId = 1) => ({
+const snapshotOf = (rowId = ARM1_ROW_ID) => ({
   selectedArmRowId: rowId,
   armProfiles: {
     [rowId]: {
-      unitRowId: rowId, unitId: 32, drawingId: 0, drawingSource: 'database', drawingSimulated: false, configured: true,
+      unitRowId: rowId, unitId: ARM1_ID, drawingId: 0, drawingSource: 'database', drawingSimulated: false, configured: true,
       device: [
         { deviceId: 1, initial: 10, adjust: 1.5, current: 12, initialLocked: true, label: '底座旋转调整值' },
         { deviceId: 2, initial: 2, adjust: 0, current: 2, initialLocked: true, label: '摆动调整值' },
@@ -2272,7 +2299,7 @@ const snapshotOf = (rowId = 1) => ({
         { deviceId: 21, initial: 0, current: 0.4 },
       ],
       imu: { swingAngle: 1, rotationAngle: 2, x: 0, y: 0, z: 0 },
-      pressureSensorId: 49, feedbackMarks: {}, pointCloudViews: [], showPointCloudViews: false, batch: null, ackEvents: [],
+      pressureSensorId: 31, feedbackMarks: {}, pointCloudViews: [], showPointCloudViews: false, batch: null, ackEvents: [],
     },
   },
 });
@@ -2292,7 +2319,7 @@ test('valid held session resumes without sending module confirm', async t => {
   assert.equal(h.calls.resumes, 1);
   assert.equal(h.page.initDialogVisible.value, false);
   assert.equal(h.page.confirmedSeg.value, 3);
-  assert.deepEqual(Array.from(h.page.confirmedUnitIds.value), [32, 64]);
+  assert.deepEqual(Array.from(h.page.confirmedUnitIds.value), [21, 22]);
   assert.equal(h.page.resumedFromSession.value, true);
   assert.equal(h.page.activeSession.value.id, 'session-1');
   assert.equal(h.page.armIdList.value.length, 2);
@@ -2300,7 +2327,7 @@ test('valid held session resumes without sending module confirm', async t => {
 
 test('resume restores per-arm snapshot values and stays locked out of a new handshake', async t => {
   const session = heldSession();
-  const snapshotStore = memoryStorage({ 'mes.finetuning.session.snapshot.session-1': JSON.stringify(snapshotOf(1)) });
+  const snapshotStore = memoryStorage({ 'mes.finetuning.session.snapshot.session-1': JSON.stringify(snapshotOf(ARM1_ROW_ID)) });
   const h = setup(t, {
     debug: true,
     localStorage: memoryStorage(SESSION_SETTINGS),
@@ -2312,10 +2339,10 @@ test('resume restores per-arm snapshot values and stays locked out of a new hand
   await h.mount();
 
   assert.equal(h.calls.confirms.length, 0);
-  assert.equal(h.page.selectedArmRowId.value, 1);
+  assert.equal(h.page.selectedArmRowId.value, ARM1_ROW_ID);
   assert.equal(h.page.armList.device[0].adjust, 1.5);
   assert.equal(h.page.armList.device[0].initial, 10);
-  assert.equal(h.page.armProfiles['1'].configured, true);
+  assert.equal(h.page.armProfiles[String(ARM1_ROW_ID)].configured, true);
   assert.equal(h.page.displayAxisFeedback(0), '—');
   assert.equal(h.page.axisFeedbackLabel(0), '等待本次下发');
 });
@@ -2336,11 +2363,11 @@ test('session snapshots preserve the latest measured relative motion and restore
   h.page.persistSnapshot();
   const snapshotText = h.storages.session.getItem('mes.finetuning.session.snapshot.session-1');
   const stored = JSON.parse(snapshotText);
-  assert.equal(stored.armProfiles['1'].device[0].current, 14);
-  assert.equal(stored.armProfiles['1'].device[0].referencePosition, 12);
-  assert.equal(stored.armProfiles['1'].device[0].requestedDelta, 2);
-  assert.equal(stored.armProfiles['1'].device[0].referenceReady, true);
-  assert.equal(stored.armProfiles['1'].imu.x, 12);
+  assert.equal(stored.armProfiles[String(ARM1_ROW_ID)].device[0].current, 14);
+  assert.equal(stored.armProfiles[String(ARM1_ROW_ID)].device[0].referencePosition, 12);
+  assert.equal(stored.armProfiles[String(ARM1_ROW_ID)].device[0].requestedDelta, 2);
+  assert.equal(stored.armProfiles[String(ARM1_ROW_ID)].device[0].referenceReady, true);
+  assert.equal(stored.armProfiles[String(ARM1_ROW_ID)].imu.x, 12);
 
   const session = heldSession({ seg: 0 });
   const resumed = setup(t, { debug: true,
@@ -2407,13 +2434,13 @@ test('continuous telemetry and page hiding persist the latest fixed drawing base
   h.flushTimeouts();
   const key = 'mes.finetuning.session.snapshot.session-1';
   let saved = JSON.parse(h.storages.session.getItem(key));
-  assert.equal(saved.drawingBaselines['32'].values[0], 20);
-  assert.equal(saved.armProfiles['1'].device[0].current, 20);
+  assert.equal(saved.drawingBaselines['21'].values[0], 20);
+  assert.equal(saved.armProfiles[String(ARM1_ROW_ID)].device[0].current, 20);
   drawingArmFeedback(h, 1, [23, 6, 9]);
   h.windowEvents.get('pagehide')();
   saved = JSON.parse(h.storages.session.getItem(key));
-  assert.equal(saved.drawingBaselines['32'].values[0], 20);
-  assert.equal(saved.armProfiles['1'].device[0].current, 23);
+  assert.equal(saved.drawingBaselines['21'].values[0], 20);
+  assert.equal(saved.armProfiles[String(ARM1_ROW_ID)].device[0].current, 23);
 });
 
 test('unfinished drawing baselines restart the full ten-second observation after a refresh', async t => {
@@ -2446,7 +2473,7 @@ test('completed legacy snapshots refresh relative results without clearing new d
   const session = heldSession();
   const oldWarning = '到位角 14.45 与期望 14.00 相差 +0.45';
   const cached = snapshotOf();
-  cached.armProfiles['1'].batch = batch({ id: 'old-batch', request_id: 'old-request',
+  cached.armProfiles[String(ARM1_ROW_ID)].batch = batch({ id: 'old-batch', request_id: 'old-request',
     status: 'completed', target_locked: false, message: `轴 1 已观测到运行、到位及空闲；${oldWarning}`,
     steps: [{ parameter_name: 'rotation', device_id: 1, position: 2, status: 'completed',
       expected_position: 14, observed_angle: 14.45, warning: oldWarning }],
@@ -2465,8 +2492,8 @@ test('completed legacy snapshots refresh relative results without clearing new d
   assert.equal(h.page.batchState.value.steps[0].warning, undefined);
   assert.equal(h.page.batchState.value.message, '正在读取历史批次的相对运动结果');
   h.page.armList.device[0].adjust = 3;
-  pending.resolve({ ...cached.armProfiles['1'].batch, message: '历史相对结果已读取', steps: [{
-    ...cached.armProfiles['1'].batch.steps[0], start_position: 12, observed_delta: 2.45,
+  pending.resolve({ ...cached.armProfiles[String(ARM1_ROW_ID)].batch, message: '历史相对结果已读取', steps: [{
+    ...cached.armProfiles[String(ARM1_ROW_ID)].batch.steps[0], start_position: 12, observed_delta: 2.45,
     warning: '本次实际转动 2.45°，指令增量 2.00°，相差 +0.45°',
   }] });
   await new Promise(resolve => setImmediate(resolve));
@@ -2552,7 +2579,7 @@ test('handshake registers session and persists a local snapshot for the next vis
 
 test('ending the session closes the record and drops the local snapshot', async t => {
   const session = heldSession();
-  const snapshotStore = memoryStorage({ 'mes.finetuning.session.snapshot.session-1': JSON.stringify(snapshotOf(1)) });
+  const snapshotStore = memoryStorage({ 'mes.finetuning.session.snapshot.session-1': JSON.stringify(snapshotOf(ARM1_ROW_ID)) });
   const h = setup(t, {
     debug: true,
     localStorage: memoryStorage(SESSION_SETTINGS),

@@ -545,6 +545,10 @@ const moduleDisplay = ref("");
 const moduleX = ref<number | null>(null);
 const moduleY = ref<number | null>(null);
 const sessionStore = useFineTuningSessionStore();
+let isComponentUnmounted = false;
+let mountedAuthEpoch = sessionStore.authEpoch;
+const isPageAlive = (epoch = mountedAuthEpoch) =>
+  !isComponentUnmounted && sessionStore.authEpoch === epoch;
 const activeSession = ref<ControlSession | null>(null);
 const resumedFromSession = ref(false);
 const sessionVerifyError = ref('');
@@ -1541,13 +1545,19 @@ const clearFeedbackReconnect = () => {
   if (feedbackReconnectTimer !== null) { clearTimeout(feedbackReconnectTimer); feedbackReconnectTimer = null; }
 };
 const scheduleFeedbackReconnect = () => {
-  if (noRosDebug) return;
+  if (noRosDebug || !isPageAlive()) return;
+  const reconnectEpoch = mountedAuthEpoch;
   clearFeedbackReconnect();
-  feedbackReconnectTimer = setTimeout(() => { feedbackReconnectTimer = null; connectFeedbackSocket(); }, feedbackReconnectDelay);
+  feedbackReconnectTimer = setTimeout(() => {
+    feedbackReconnectTimer = null;
+    if (!isPageAlive(reconnectEpoch)) return;
+    connectFeedbackSocket();
+  }, feedbackReconnectDelay);
   feedbackReconnectDelay = Math.min(feedbackReconnectDelay * 2, 5000);  // 1s→2s→4s→5s 封顶
 };
 
 const connectFeedbackSocket = () => {
+  if (!isPageAlive()) return;
   // 无 ROS 调试模式：不连接真实反馈 WebSocket，方便只调页面跳转和微调交互。
   if (noRosDebug) {
     feedbackConnected.value = false;
@@ -1560,15 +1570,28 @@ const connectFeedbackSocket = () => {
   }
 
   if (feedbackSocket) {
-    feedbackSocket.close();
+    const oldSocket = feedbackSocket;
+    feedbackSocket = null;
+    oldSocket.close();
   }
 
   invalidateBatchPosition();
+  const socketEpoch = mountedAuthEpoch;
   const socket = new WebSocket(getFeedbackWsUrl());
   feedbackSocket = socket;
-  socket.onopen = () => { if (feedbackSocket === socket) { feedbackConnected.value = true; feedbackReconnectDelay = 1000; } };
+  socket.onopen = () => {
+    if (!isPageAlive(socketEpoch) || feedbackSocket !== socket) {
+      socket.close();
+      return;
+    }
+    feedbackConnected.value = true;
+    feedbackReconnectDelay = 1000;
+  };
   socket.onmessage = (event) => {
-    if (feedbackSocket !== socket) return;
+    if (!isPageAlive(socketEpoch) || feedbackSocket !== socket) {
+      socket.close();
+      return;
+    }
     try {
       applyFeedback(JSON.parse(event.data));
     } catch (err) {
@@ -1577,15 +1600,16 @@ const connectFeedbackSocket = () => {
   };
   socket.onclose = () => {
     if (feedbackSocket !== socket) return;  // 被取代或手动关闭：不自动重连
+    feedbackSocket = null;
+    if (!isPageAlive(socketEpoch)) return;
     interruptPendingDrawingBaselines();
     invalidateBatchPosition();
     feedbackConnected.value = false;
     feedbackClock.value = performance.now();
-    feedbackSocket = null;
     scheduleFeedbackReconnect();  // 当前活跃连接意外断开：自动重连，不再永久断流
   };
   socket.onerror = () => {
-    if (feedbackSocket !== socket) return;
+    if (!isPageAlive(socketEpoch) || feedbackSocket !== socket) return;
     invalidateBatchPosition();
     feedbackConnected.value = false;
     interruptPendingDrawingBaselines();
@@ -1614,7 +1638,7 @@ const handleDialogCancel = () => {
 };
 
 const handleArmSwitch = async (rowId: number) => {
-  if (busy.value || !isReady.value || Number(rowId) === Number(initConfig.unitRowId)) return;
+  if (!isPageAlive() || busy.value || !isReady.value || Number(rowId) === Number(initConfig.unitRowId)) return;
   const target = armIdList.value.find((item: any) => Number(item.id) === Number(rowId));
   if (!target || !confirmedUnitIds.value.includes(Number(target.Unit_ID))) return;
   saveActiveProfile();
@@ -1627,8 +1651,11 @@ const handleArmSwitch = async (rowId: number) => {
   }
   // 尚未操作过的已确认臂继承本次模式及首次图纸（调试模式图纸为空）。
   // 机械臂切换是运行态状态切换，不重新打开初始化弹窗。
+  const opEpoch = mountedAuthEpoch;
+  const opGeneration = configurationGeneration;
+  const targetRowId = Number(rowId);
   resetControlState();
-  initConfig.unitRowId = Number(rowId);
+  initConfig.unitRowId = targetRowId;
   initConfig.unitId = Number(target.Unit_ID);
   initConfig.drawingId = isDebugMode.value ? 0 : Number(sharedDrawingId.value);
   initConfig.drawingSource = isDebugMode.value ? 'database' : sharedDrawingSource.value;
@@ -1638,17 +1665,20 @@ const handleArmSwitch = async (rowId: number) => {
   busy.value = true;
   try {
     await loadSensorsForUnit(initConfig.unitRowId);
+    if (!isPageAlive(opEpoch) || configurationGeneration !== opGeneration || Number(initConfig.unitRowId) !== targetRowId) {
+      return;
+    }
     if (noRosDebug) connectFeedbackSocket();
     syncActiveDrawingSamples();
     saveActiveProfile(true);
     syncTabWorkflowFromFineTuning(3);
   } finally {
-    busy.value = false;
+    if (!isComponentUnmounted) busy.value = false;
   }
 };
 
 const confirmInitConfig = async () => {
-  if (busy.value || moduleId.value === null) return;
+  if (!isPageAlive() || busy.value || moduleId.value === null) return;
   const selectedRowIds = dialogMode.value === "initial"
     ? [...draftInitConfig.unitRowIds]
     : [Number(draftInitConfig.unitRowId)];
@@ -1671,8 +1701,9 @@ const confirmInitConfig = async () => {
     return;
   }
 
+  const opEpoch = mountedAuthEpoch;
   const operationGeneration = ++configurationGeneration;
-  const operationIsCurrent = () => configurationGeneration === operationGeneration;
+  const operationIsCurrent = () => isPageAlive(opEpoch) && configurationGeneration === operationGeneration;
   let drawingGeneration: string | null = null;
   let drawingScope: number[] = [];
   let drawingSeg: number | null = null;
@@ -1856,6 +1887,7 @@ const confirmInitConfig = async () => {
         ? "已重新下发作业图纸，正在观察全部已绑机械臂运动并重新锁定基准"
         : `已确认 ${confirmedUnits.length} 台机械臂并完成图纸下发`);
   } catch (err: any) {
+    if (!isPageAlive(opEpoch)) return;
     if (drawingGeneration !== null) {
       for (const unitId of drawingScope) {
         const baseline = drawingBaselines[String(unitId)];
@@ -1869,11 +1901,13 @@ const confirmInitConfig = async () => {
     const detail = err.response?.data?.detail;
     ElMessage.error(typeof detail === 'string' ? detail : detail?.reason || err.message || "机械臂确认或图纸下发失败");
   } finally {
-    busy.value = Boolean(batchState.value?.target_locked);
+    if (!isComponentUnmounted) {
+      busy.value = Boolean(batchState.value?.target_locked);
+    }
   }
 };
 const applyBatch = (batch: FineTuningBatch, preserveDrafts = false) => {
-  if (moduleId.value === null || batch.module_id !== moduleId.value || batch.unit_id !== Number(initConfig.unitId)) return;
+  if (!isPageAlive() || moduleId.value === null || batch.module_id !== moduleId.value || batch.unit_id !== Number(initConfig.unitId)) return;
   batchState.value = batch;
   recordTuningTotals(batch);
   busy.value = batch.target_locked;
@@ -1934,14 +1968,18 @@ const batchStatusLabels: Record<string, string> = {
 };
 
 const pollBatch = async (silent = true) => {
+  if (!isPageAlive()) return;
   if (!silent) {
     if (batchPolling) { ElMessage.info('正在刷新，请稍候'); return; }
     if (!batchState.value) { ElMessage.info('当前没有可刷新的批次'); return; }
     if (noRosDebug && batchState.value.simulated) { ElMessage.info('当前为无 ROS 模拟批次，状态由本页模拟推进'); return; }
   }
   if (batchPolling || !batchState.value || (noRosDebug && batchState.value.simulated)) return;
+  const pollEpoch = mountedAuthEpoch;
+  const pollGeneration = configurationGeneration;
   const requestedBatch = batchState.value;
-  const isCurrent = () => batchState.value === requestedBatch &&
+  const isCurrent = () => isPageAlive(pollEpoch) && configurationGeneration === pollGeneration &&
+    batchState.value === requestedBatch &&
     moduleId.value !== null && requestedBatch.module_id === moduleId.value && requestedBatch.unit_id === Number(initConfig.unitId);
   batchPolling = true;
   try {
@@ -1962,7 +2000,8 @@ const pollBatch = async (silent = true) => {
       if (!silent) ElMessage.warning('没有查到这条批次记录，结果仍需现场核实');
     }
   } catch {
-    if (isCurrent()) requestedBatch.message = '执行状态查询失败；不会重发指令，请恢复连接后查询';
+    if (!isCurrent()) return;
+    requestedBatch.message = '执行状态查询失败；不会重发指令，请恢复连接后查询';
     if (!silent) ElMessage.error('执行状态查询失败；未重发任何指令');
   } finally {
     batchPolling = false;
@@ -1970,12 +2009,26 @@ const pollBatch = async (silent = true) => {
 };
 
 const startBatchPolling = () => {
-  if (batchTimer !== undefined) clearInterval(batchTimer);
-  if (batchState.value?.target_locked) batchTimer = setInterval(() => { void pollBatch(); }, 1000);
+  if (batchTimer !== undefined) {
+    clearInterval(batchTimer);
+    batchTimer = undefined;
+  }
+  if (!isPageAlive() || !batchState.value?.target_locked) return;
+  const pollEpoch = mountedAuthEpoch;
+  batchTimer = setInterval(() => {
+    if (!isPageAlive(pollEpoch)) {
+      if (batchTimer !== undefined) {
+        clearInterval(batchTimer);
+        batchTimer = undefined;
+      }
+      return;
+    }
+    void pollBatch();
+  }, 1000);
 };
 
 const refreshLegacyBatch = async (cached: FineTuningBatch) => {
-  if (cached.finetuning_preflight_enabled === false) return;
+  if (!isPageAlive() || cached.finetuning_preflight_enabled === false) return;
   const needsRefresh = cached.id && cached.steps.some(step => step.status !== 'pending' &&
     (finiteFeedbackNumber(step.start_position) === null ||
       (step.status === 'completed' && finiteFeedbackNumber(step.observed_delta) === null)) &&
@@ -1985,9 +2038,12 @@ const refreshLegacyBatch = async (cached: FineTuningBatch) => {
     if (step.warning && cached.message.includes(step.warning)) cached.message = '正在读取历史批次的相对运动结果';
     delete step.warning;
   }
+  const opEpoch = mountedAuthEpoch;
+  const opGeneration = configurationGeneration;
   const revision = confirmedConnectionRevision.value;
   const seg = confirmedSeg.value;
-  const isCurrent = () => batchState.value === cached && confirmedConnectionRevision.value === revision &&
+  const isCurrent = () => isPageAlive(opEpoch) && configurationGeneration === opGeneration &&
+    batchState.value === cached && confirmedConnectionRevision.value === revision &&
     confirmedSeg.value === seg && confirmedUnitIds.value.includes(cached.unit_id);
   try {
     const result = await getFineTuningBatch(cached.id);
@@ -2000,6 +2056,7 @@ const refreshLegacyBatch = async (cached: FineTuningBatch) => {
 };
 
 const restoreBatch = async (unit: any, batch: FineTuningBatch) => {
+  if (!isPageAlive()) return;
   initConfig.unitRowId = Number(unit.id);
   initConfig.unitId = Number(unit.Unit_ID);
   selectedArmRowId.value = initConfig.unitRowId;
@@ -2018,13 +2075,16 @@ const restoreBatch = async (unit: any, batch: FineTuningBatch) => {
 };
 
 const readConnectionContext = async () => {
+  const opEpoch = mountedAuthEpoch;
   const value = (await getConnectionSettings()).data;
+  if (!isPageAlive(opEpoch)) return;
   isDebugMode.value = value.drawing_mode === 'skip';
   finetuningPreflightEnabled.value = value.finetuning_preflight_enabled !== false;
   drawingContextRevision.value = value.revision;
 };
 
 const redirectToWorkbench = () => {
+  if (!isPageAlive()) return;
   if (typeof router.replace === 'function') router.replace('/ModuleManagement');
   else router.push('/ModuleManagement');
 };
@@ -2035,7 +2095,7 @@ const openConfiguration = async () => {
 };
 
 const confirmAdjustments = async () => {
-  if (busy.value || !isReady.value || moduleId.value === null) return;
+  if (!isPageAlive() || busy.value || !isReady.value || moduleId.value === null) return;
   if (hasLocalStop.value) {
     ElMessage.warning('该模块处于局部停状态，请先清除局部停记录再下发');
     return;
@@ -2076,12 +2136,20 @@ const confirmAdjustments = async () => {
   batchState.value = { id: '', request_id: requestId, module_id: Number(moduleId.value), unit_id: Number(initConfig.unitId), seg: Number(confirmedSeg.value),
     status: 'submitting', message: '正在登记本次调整', target_locked: true, steps: pending.map(item => ({ ...item, device_id: 0, status: 'pending' })) };
   const submittingBatch = batchState.value;
+  const submitEpoch = mountedAuthEpoch;
+  const submitGeneration = configurationGeneration;
+  const submitSessionId = activeSession.value?.id ?? null;
   const requestedRevision = confirmedConnectionRevision.value;
   const requestedSeg = confirmedSeg.value;
-  const isCurrent = () => batchState.value === submittingBatch &&
+  const isCurrent = () => isPageAlive(submitEpoch) && configurationGeneration === submitGeneration &&
+    (activeSession.value?.id ?? null) === submitSessionId &&
+    batchState.value === submittingBatch &&
     confirmedConnectionRevision.value === requestedRevision && confirmedSeg.value === requestedSeg &&
     confirmedUnitIds.value.includes(submittingBatch.unit_id);
   busy.value = true;
+  // 提交前即以同一 request_id 写入活动档案与同标签页内存，便于离页后返回按原 request_id 轮询交接，不重复下发。
+  saveActiveProfile();
+  syncTabWorkflowFromFineTuning(3);
   try {
     const result = await submitFineTuningBatch({ request_id: requestId, module_id: Number(moduleId.value), unit_id: Number(initConfig.unitId), adjustments: pending,
       ...(confirmedConnectionRevision.value !== null ? { connection_revision: confirmedConnectionRevision.value } : {}) });
@@ -2107,21 +2175,35 @@ const confirmAdjustments = async () => {
       busy.value = false;
     }
     batchState.value.message = error.response?.data?.detail || '提交结果待确认，请查询本次请求；不会自动重发';
+    saveActiveProfile();
+    syncTabWorkflowFromFineTuning(3);
   }
+  if (!isPageAlive(submitEpoch) || configurationGeneration !== submitGeneration) return;
   startBatchPolling();
 };
 
 const interruptBatch = async () => {
-  if (batchState.value?.id) applyBatch((await interruptFineTuningBatch(batchState.value.id)).data);
+  if (!isPageAlive() || !batchState.value?.id) return;
+  const opEpoch = mountedAuthEpoch;
+  const opGeneration = configurationGeneration;
+  const targetBatchId = batchState.value.id;
+  const res = await interruptFineTuningBatch(targetBatchId);
+  if (!isPageAlive(opEpoch) || configurationGeneration !== opGeneration || batchState.value?.id !== targetBatchId) return;
+  applyBatch(res.data);
 };
 
 const acknowledgeBatch = async () => {
-  if (!batchState.value?.id) return;
+  if (!isPageAlive() || !batchState.value?.id) return;
+  const opEpoch = mountedAuthEpoch;
+  const opGeneration = configurationGeneration;
+  const targetBatchId = batchState.value.id;
   try {
     await ElMessageBox.confirm(batchState.value.simulated
       ? '请核对模拟批次的已执行项与未执行项。此操作只关闭模拟记录，不修改真实设备急停或故障状态，也不会重发指令。'
       : '请先在现场确认该机械臂已停止，并核对已执行的增量。此操作只关闭 MES 待核实记录，不解除急停或轴故障，也不会重发指令。', batchState.value.simulated ? '模拟记录确认' : '现场核实确认', { type: 'warning' });
-    const result = await acknowledgeFineTuningBatch(batchState.value.id);
+    if (!isPageAlive(opEpoch) || configurationGeneration !== opGeneration || batchState.value?.id !== targetBatchId) return;
+    const result = await acknowledgeFineTuningBatch(targetBatchId);
+    if (!isPageAlive(opEpoch) || configurationGeneration !== opGeneration || batchState.value?.id !== targetBatchId) return;
     for (const step of result.data.steps) {
       const index = adjustmentKeys.indexOf(step.parameter_name as AxisParameterName);
       if (index >= 0 && step.status !== 'pending') armList.device[index].adjust = 0;
@@ -2144,7 +2226,7 @@ const buildCalibrationNote = () => {
 };
 
 const handleSaveConfig = async () => {
-  if (busy.value || moduleId.value === null) return;
+  if (!isPageAlive() || busy.value || moduleId.value === null) return;
   if (!isReady.value) {
     ElMessage.warning(isDebugMode.value ? "请先完成机械臂确认" : "请先确认机械臂并完成图纸下发");
     return;
@@ -2154,6 +2236,8 @@ const handleSaveConfig = async () => {
     return;
   }
 
+  const opEpoch = mountedAuthEpoch;
+  const opGeneration = configurationGeneration;
   busy.value = true;
   try {
     const savedAt = performance.now();
@@ -2201,6 +2285,7 @@ const handleSaveConfig = async () => {
     };
 
     const res: any = await saveFineTuningConfig(payload);
+    if (!isPageAlive(opEpoch) || configurationGeneration !== opGeneration) return;
     if (res && res.code === 200) {
       const calibrated = calibrateMode.value;
       // 保存成功即复位，避免下一组微调值被误标成校零
@@ -2217,6 +2302,7 @@ const handleSaveConfig = async () => {
       ElMessage.error(res?.message || res?.msg || "配置保存失败");
     }
   } catch (err: any) {
+    if (!isPageAlive(opEpoch) || configurationGeneration !== opGeneration) return;
     console.error("配置保存失败：", err.response?.data || err);
     ElMessage.error(
       err.response?.data?.detail ||
@@ -2224,7 +2310,7 @@ const handleSaveConfig = async () => {
         "配置保存失败，请检查后端服务"
     );
   } finally {
-    busy.value = false;
+    if (!isComponentUnmounted) busy.value = false;
   }
 };
 
@@ -2234,13 +2320,13 @@ const goBack = () => {
   explicitWorkbenchReturn = true;
   syncTabWorkflowFromFineTuning(1);
   persistSnapshot();
-  if (activeSession.value?.id) {
+  if (sessionStore.enabled && activeSession.value?.id) {
     router.push({
       path: "/ModuleManagement",
       query: { step: "1", session: activeSession.value.id },
     });
   } else {
-    router.push("/ModuleManagement");
+    router.push({ path: "/ModuleManagement", query: {} });
   }
 };
 
@@ -2306,7 +2392,9 @@ const buildCurrentFineTuningQuery = (): TabFineTuningRouteQuery | null => {
 
 const syncTabWorkflowFromFineTuning = (step: 1 | 2 | 3 = 3) => {
   const session = activeSession.value;
-  if (!session?.id || sessionVerifyError.value || moduleId.value === null) return;
+  if (!session?.id || sessionVerifyError.value || moduleId.value === null || sessionStore.authEpoch !== mountedAuthEpoch) {
+    return;
+  }
   const snapshot = buildSessionSnapshot();
   const query = buildCurrentFineTuningQuery();
   const existingStep2 = sessionStore.tabWorkflow?.sessionId === session.id
@@ -2344,20 +2432,22 @@ const syncTabWorkflowFromFineTuning = (step: 1 | 2 | 3 = 3) => {
     fineTuningQuery: query,
     ...(step2Patch ? { step2: step2Patch } : {}),
     fineTuningSnapshot: snapshot,
-  });
+  }, mountedAuthEpoch);
 };
 
 let snapshotTimer: ReturnType<typeof setTimeout> | undefined;
 const persistSnapshot = () => {
   const id = activeSession.value?.id;
-  if (!id || !sessionStore.enabled) return;
-  sessionStore.saveSnapshot(id, buildSessionSnapshot());
+  if (!id || !sessionStore.enabled || sessionStore.authEpoch !== mountedAuthEpoch) return;
+  sessionStore.saveSnapshot(id, buildSessionSnapshot(), mountedAuthEpoch);
 };
 
 watch(buildSessionSnapshot, () => {
-  if (!activeSession.value || !sessionStore.enabled || snapshotTimer !== undefined) return;
+  if (!isPageAlive() || !activeSession.value || !sessionStore.enabled || snapshotTimer !== undefined) return;
+  const watchEpoch = mountedAuthEpoch;
   snapshotTimer = setTimeout(() => {
     snapshotTimer = undefined;
+    if (!isPageAlive(watchEpoch)) return;
     persistSnapshot();
   }, 500);
 }, { deep: true });
@@ -2408,6 +2498,10 @@ const restoreBindingTotals = (snapshot: any, binding: ControlSessionBinding, sin
 };
 
 const restoreSessionContext = async (session: ControlSession, expectedModuleId: number | null = null) => {
+  const opEpoch = mountedAuthEpoch;
+  const opGeneration = configurationGeneration;
+  const isRestoreCurrent = () => isPageAlive(opEpoch) && configurationGeneration === opGeneration;
+  if (!isRestoreCurrent()) return false;
   const tabSnapshot = sessionStore.loadTabFineTuningSnapshot<any>(session.id);
   const storageSnapshot = sessionStore.loadSnapshot<any>(session.id);
   const snapshot = tabSnapshot ?? storageSnapshot;
@@ -2432,13 +2526,16 @@ const restoreSessionContext = async (session: ControlSession, expectedModuleId: 
 
   // 模式与连接版本以服务端当前配置为准，不用快照里的旧值覆盖
   await readConnectionContext();
+  if (!isRestoreCurrent()) return false;
   if (!isDebugMode.value) {
     // 真实模式需要图纸列表才能重新下发；拉取失败不阻断续接，只是暂时不能下发图纸
     try {
       const drawingRes: any = await getFineTuningDrawingOptions();
+      if (!isRestoreCurrent()) return false;
       const drawings = Array.isArray(drawingRes) ? drawingRes : Array.isArray(drawingRes?.data) ? drawingRes.data : [];
       drawingList.value = drawings.filter((item: any) => Number.isFinite(Number(item.drawingId)));
     } catch {
+      if (!isRestoreCurrent()) return false;
       drawingList.value = [];
     }
   }
@@ -2483,6 +2580,7 @@ const restoreSessionContext = async (session: ControlSession, expectedModuleId: 
   Object.assign(drawingBaselines, crossModuleDrawingBaselines[resolvedSeg]);
 
   const units = await loadModuleUnits(resolvedSeg);
+  if (!isRestoreCurrent()) return false;
   const bound = units.filter((item: any) => confirmedUnitIds.value.includes(Number(item.Unit_ID)));
   armIdList.value = bound.length ? bound : units;
   if (!armIdList.value.length) {
@@ -2525,6 +2623,7 @@ const restoreSessionContext = async (session: ControlSession, expectedModuleId: 
     armList.id = initConfig.unitId;
     lastLoadedUnitRowId = initConfig.unitRowId;
     await loadSensorsForUnit(initConfig.unitRowId);
+    if (!isRestoreCurrent()) return false;
     // 该臂的绑定仍在，标记为已配置但图纸为空；真实模式下必须重新下发图纸才能下发调整
     armProfiles[String(initConfig.unitRowId)] = {
       unitRowId: initConfig.unitRowId,
@@ -2601,6 +2700,7 @@ const restoreSessionContext = async (session: ControlSession, expectedModuleId: 
       if (targetArm) {
         selectedArmRowId.value = Number(targetArm.id);
         await handleArmSwitch(Number(targetArm.id));
+        if (!isRestoreCurrent()) return false;
       }
     }
   }
@@ -2608,7 +2708,7 @@ const restoreSessionContext = async (session: ControlSession, expectedModuleId: 
     // 关闭续接时，sessionStorage 账本只用于当次交接。保留快照里的基准，避免下一次把上次交接的初始零误作历史累计。
     // 同标签页内存快照由 tabWorkflow 独立维护，不写入 sessionStorage。
     delete storageSnapshot.tuningTotals;
-    sessionStore.saveSnapshot(session.id, storageSnapshot);
+    sessionStore.saveSnapshot(session.id, storageSnapshot, opEpoch);
   }
   syncTabWorkflowFromFineTuning(3);
   return true;
@@ -2639,15 +2739,14 @@ const goToWorkbenchStep = (step: 1 | 2) => {
   persistSnapshot();
   router.push({
     path: '/ModuleManagement',
-    query: {
-      step: String(step),
-      ...(activeSession.value?.id ? { session: activeSession.value.id } : {}),
-    },
+    query: sessionStore.enabled && activeSession.value?.id
+      ? { step: String(step), session: activeSession.value.id }
+      : {},
   });
 };
 
 const switchToBoundArm = async (binding: ControlSessionBinding, targetUnitId: number) => {
-  if (busy.value) return;
+  if (!isPageAlive() || busy.value) return;
   const targetSeg = parseSeg(binding.module_id);
   if (targetSeg === null) {
     ElMessage.warning("目标模块 SEG 编号无效，无法切换");
@@ -2658,12 +2757,13 @@ const switchToBoundArm = async (binding: ControlSessionBinding, targetUnitId: nu
     if (matched) await handleArmSwitch(Number(matched.id));
     return;
   }
+  const opEpoch = mountedAuthEpoch;
   const targetDevice = Number(binding.device_id ?? targetSeg);
   const bindingSeg = parseSeg(binding.seg) ?? targetSeg;
   const switchGeneration = ++configurationGeneration;
   try {
     const units = await loadModuleUnits(targetSeg);
-    if (configurationGeneration !== switchGeneration || busy.value) return;
+    if (!isPageAlive(opEpoch) || configurationGeneration !== switchGeneration || busy.value) return;
     const unitIds = (binding.unit_ids || binding.arm_ids || []).map(Number);
     const boundUnits = units.filter((item: any) => unitIds.includes(Number(item.Unit_ID)));
     const targetUnit = boundUnits.find((item: any) => Number(item.Unit_ID) === Number(targetUnitId));
@@ -2722,18 +2822,19 @@ const switchToBoundArm = async (binding: ControlSessionBinding, targetUnitId: nu
       armList.id = initConfig.unitId;
       lastLoadedUnitRowId = initConfig.unitRowId;
       await loadSensorsForUnit(initConfig.unitRowId);
-      if (configurationGeneration !== switchGeneration) return;
+      if (!isPageAlive(opEpoch) || configurationGeneration !== switchGeneration) return;
       saveActiveProfile(true);
     }
     void loadStopHolds();
     syncTabWorkflowFromFineTuning(3);
     const previousBatch = batchState.value;
     const active = await getActiveFineTuningBatch(moduleId.value, Number(initConfig.unitId));
-    if (configurationGeneration !== switchGeneration || Number(initConfig.unitRowId) !== Number(targetUnit.id) ||
+    if (!isPageAlive(opEpoch) || configurationGeneration !== switchGeneration || Number(initConfig.unitRowId) !== Number(targetUnit.id) ||
         previousBatch !== batchState.value) return;
     if (active?.data) applyRecoveredBatch(active.data, true);
     ElMessage.info(`已切换至 模块 ${targetSeg} · 机械臂 ${armNumber(targetUnit.Unit_ID)}`);
   } catch {
+    if (!isPageAlive(opEpoch) || configurationGeneration !== switchGeneration) return;
     ElMessage.error(`切换到模块 ${targetSeg} 失败，请重试`);
   }
 };
@@ -2743,20 +2844,27 @@ const tryResumeSession = async (expectedModuleId: number | null, explicitSession
   lastResumeNotified = false;
   lastResumeVerifyError = false;
   const fromWorkbench = route.query.from_workbench === '1';
-  if (!sessionStore.enabled && !fromWorkbench && !explicitSessionId) return false;
+  const tabWf = sessionStore.tabWorkflow;
+  const hasMatchingTabWorkflow = Boolean(
+    tabWf?.sessionId && (!explicitSessionId || tabWf.sessionId === explicitSessionId),
+  );
+  // 关闭「会话保持」时，仅允许同标签页内存 tabWorkflow 触发恢复；冷刷新即使地址栏仍带 session/from_workbench 也回到初始态。
+  if (!sessionStore.enabled && !hasMatchingTabWorkflow) return false;
+  const resumeEpoch = mountedAuthEpoch;
   const resumeGeneration = configurationGeneration;
-  let targetId = explicitSessionId || '';
+  const isResumeCurrent = () => isPageAlive(resumeEpoch) && resumeGeneration === configurationGeneration;
+  let targetId = explicitSessionId || (hasMatchingTabWorkflow ? tabWf!.sessionId : '');
   try {
-    // 没有显式会话参数时先看是否有可续接记录，避免每次进页面都发两个请求
+    // 没有显式会话参数且无内存工作流时（仅会话保持开启的冷刷新）：向后端查询是否存在可续接记录
     if (!targetId) {
       const state = (await getControlSession(sessionStore.ttlSeconds)).data;
-      if (resumeGeneration !== configurationGeneration) return false;
+      if (!isResumeCurrent()) return false;
       if (!state.session) return false;
       targetId = state.session.id;
     }
     // 有效性以服务端判定为准，并滑动有效期（从最后一次续接起算）
     const result = (await resumeControlSession(targetId, sessionStore.ttlSeconds)).data;
-    if (resumeGeneration !== configurationGeneration) return false;
+    if (!isResumeCurrent()) return false;
     if (!result?.valid || !result.session) {
       sessionVerifyError.value = '';
       sessionStore.clearTabWorkflow(targetId);
@@ -2778,15 +2886,17 @@ const tryResumeSession = async (expectedModuleId: number | null, explicitSession
       return false;
     }
     if (!(await restoreSessionContext(session, expectedModuleId))) {
+      if (!isResumeCurrent()) return false;
       lastResumeNotified = true;
       return false;
     }
-    if (resumeGeneration !== configurationGeneration) return false;
+    if (!isResumeCurrent()) return false;
     if (!fromWorkbench) {
       ElMessage.success("已续接上次微调会话，未重新握手");
     }
     return true;
   } catch (err: any) {
+    if (!isResumeCurrent()) return false;
     console.error("[FineTuningSession] 续接会话失败：", err?.response?.data || err);
     const detail = err?.response?.data?.detail || err?.response?.data?.message || err?.message;
     // 同标签页内存在对应活跃工作流时，临时网络/5xx 故障不清空现场、不强退回 01
@@ -2810,30 +2920,33 @@ const tryResumeSession = async (expectedModuleId: number | null, explicitSession
 };
 
 const retrySessionVerification = async () => {
-  if (sessionVerifyBusy.value) return;
+  if (!isPageAlive() || sessionVerifyBusy.value) return;
   const targetId = verifyExplicitSessionId || activeSession.value?.id || sessionStore.tabWorkflow?.sessionId;
   if (!targetId) {
     sessionVerifyError.value = '';
     return;
   }
+  const opEpoch = mountedAuthEpoch;
   sessionVerifyBusy.value = true;
   try {
     const ok = await tryResumeSession(verifyExpectedModuleId, targetId);
+    if (!isPageAlive(opEpoch)) return;
     if (!ok && !lastResumeVerifyError) {
       redirectToWorkbench();
     }
   } finally {
-    sessionVerifyBusy.value = false;
+    if (!isComponentUnmounted) sessionVerifyBusy.value = false;
   }
 };
 
 const endSession = async () => {
   const session = activeSession.value;
-  if (!session) return;
+  if (!isPageAlive() || !session) return;
   if (busy.value) {
     ElMessage.warning("存在执行中的调整，请处理完成后再结束会话");
     return;
   }
+  const opEpoch = mountedAuthEpoch;
   try {
     await ElMessageBox.confirm(
       "结束会话将清除 MES 的本次联调与续接记录并返回绑定页，不会解绑设备、不会发送任何指令。下次进入微调需要重新握手。",
@@ -2843,11 +2956,13 @@ const endSession = async () => {
   } catch {
     return;
   }
+  if (!isPageAlive(opEpoch)) return;
   try {
     await closeControlSession(session.id);
   } catch {
     /* 拦截器已提示；仍清除本机快照，避免用失效记录误导下次续接 */
   }
+  if (!isPageAlive(opEpoch)) return;
   explicitWorkbenchReturn = true;
   sessionStore.clearSnapshot(session.id);
   sessionStore.clearTabWorkflow(session.id);
@@ -2884,19 +2999,24 @@ const localStopText = computed(() =>
 );
 
 const loadStopHolds = async () => {
+  if (!isPageAlive()) return;
+  const opEpoch = mountedAuthEpoch;
   try {
-    stopHolds.value = (await getLocalStopHolds()).data.holds ?? [];
+    const res = await getLocalStopHolds();
+    if (!isPageAlive(opEpoch)) return;
+    stopHolds.value = res.data.holds ?? [];
   } catch {
     /* 读取失败已由拦截器提示；不假设“没有局部停”而放开下发 */
   }
 };
 
 const sendLocalStop = async (payload: { scope: 'module' | 'axis'; device_id?: number }) => {
-  if (stopBusy.value) return;
+  if (!isPageAlive() || stopBusy.value) return;
   if (moduleId.value === null) {
     ElMessage.warning('未进入模块会话，无法执行局部停');
     return;
   }
+  const opEpoch = mountedAuthEpoch;
   stopBusy.value = true;
   try {
     const res = await requestLocalStop({
@@ -2906,14 +3026,16 @@ const sendLocalStop = async (payload: { scope: 'module' | 'axis'; device_id?: nu
         ? { connection_revision: confirmedConnectionRevision.value }
         : {}),
     });
+    if (!isPageAlive(opEpoch)) return;
     ElMessage.warning(res.message || '局部停已记录');
     await loadStopHolds();
-    if (batchState.value?.id) void pollBatch();
+    if (isPageAlive(opEpoch) && batchState.value?.id) void pollBatch();
   } catch {
+    if (!isPageAlive(opEpoch)) return;
     // 发送失败同样会留 MES 锁，刷新以显示真实状态
     await loadStopHolds();
   } finally {
-    stopBusy.value = false;
+    if (!isComponentUnmounted) stopBusy.value = false;
   }
 };
 
@@ -2927,7 +3049,8 @@ const stopAxis = (index: number) => {
 };
 
 const clearLocalStops = async () => {
-  if (stopBusy.value || moduleId.value === null) return;
+  if (!isPageAlive() || stopBusy.value || moduleId.value === null) return;
+  const opEpoch = mountedAuthEpoch;
   try {
     await ElMessageBox.confirm(
       '清除只恢复 MES 的下发能力，不会发送解除或运动指令。若设备侧仍锁存，需要按现场规程处理后再运动。',
@@ -2937,21 +3060,24 @@ const clearLocalStops = async () => {
   } catch {
     return;
   }
+  if (!isPageAlive(opEpoch)) return;
   stopBusy.value = true;
   try {
     const res = await clearLocalStopHolds(moduleId.value);
+    if (!isPageAlive(opEpoch)) return;
     ElMessage.success(`已清除 ${res.data.cleared} 条局部停记录；未发送任何指令`);
     await loadStopHolds();
   } catch {
     /* 拦截器已提示 */
   } finally {
-    stopBusy.value = false;
+    if (!isComponentUnmounted) stopBusy.value = false;
   }
 };
 
 
 // ========== 6. 页面初始化 ==========
 const connectionChanged = (event?: Event) => {
+  if (!isPageAlive()) return;
   const config = (event as CustomEvent<ConnectionSettings> | undefined)?.detail;
   if (config) {
     const incomingRev = typeof config.revision === 'number' && Number.isFinite(config.revision)
@@ -2989,35 +3115,92 @@ const connectionChanged = (event?: Event) => {
   drawingSimulated.value = false;
   resetControlState(busy.value);
   clearFeedbackReconnect();
-  if (feedbackSocket) { feedbackSocket.close(); feedbackSocket = null; }
+  if (feedbackSocket) {
+    const oldSocket = feedbackSocket;
+    feedbackSocket = null;
+    oldSocket.close();
+  }
   if (!busy.value) batchState.value = null;
   ElMessage.warning('连接设置已变更，请重新配置并确认机械臂');
 };
 
 onMounted(async () => {
+  isComponentUnmounted = false;
+  mountedAuthEpoch = sessionStore.authEpoch;
+  const mountEpoch = mountedAuthEpoch;
   window.addEventListener?.('pagehide', persistSnapshot);
   window.addEventListener?.('ros-connection-changed', connectionChanged);
   feedbackTimer = setInterval(() => {
+    if (!isPageAlive(mountEpoch)) {
+      if (feedbackTimer !== undefined) {
+        clearInterval(feedbackTimer);
+        feedbackTimer = undefined;
+      }
+      return;
+    }
     feedbackClock.value = performance.now();
     Object.values(drawingBaselines).forEach(baseline => tickDrawingBaseline(baseline, feedbackClock.value));
   }, 500);
   // 局部停记录按环境保存在后端：进入页面先读一次，随后低频刷新以反映其他窗口的操作
   void loadStopHolds();
-  stopHoldTimer = setInterval(() => { void loadStopHolds(); }, 8000);
+  stopHoldTimer = setInterval(() => {
+    if (!isPageAlive(mountEpoch)) {
+      if (stopHoldTimer !== undefined) {
+        clearInterval(stopHoldTimer);
+        stopHoldTimer = undefined;
+      }
+      return;
+    }
+    void loadStopHolds();
+  }, 8000);
   const qModuleId = Array.isArray(route.query.module_id) ? route.query.module_id[0] : route.query.module_id;
   const qDeviceId = route.query.device_id ?? route.query.Device_ID;
   const qX = route.query.x;
   const qY = route.query.y;
-  const qSession = typeof route.query.session === 'string' ? route.query.session : undefined;
+  const qSessionRaw = typeof route.query.session === 'string' ? route.query.session.trim() : '';
+  const qSession = qSessionRaw || undefined;
+  const qBatchId = typeof route.query.batch_id === 'string' ? route.query.batch_id.trim() : '';
   const expectedModuleId = parseSeg(qModuleId);
 
   // 优先恢复已绑定会话；三步工作台下不再允许未绑定直接弹出旧版 0/5 握手弹窗
   explicitWorkbenchReturn = false;
   if (await tryResumeSession(expectedModuleId, qSession)) return;
-  if (lastResumeVerifyError) return;
+  if (!isPageAlive(mountEpoch) || lastResumeVerifyError) return;
 
-  // 若目标模块仍存在进行中/待核实的微调批次，允许直接恢复以供现场核实或中止
-  if (expectedModuleId !== null) {
+  // 允许显式独立活动批次入口（携带 batch_id，或不带 session/from_workbench 的直接模块入口）恢复进行中/待核实批次；
+  // 关闭会话保持且冷刷新带残留 session/from_workbench 的工作台地址时，不再借活动批次悄悄恢复步骤 03。
+  const allowActiveBatchRecovery = Boolean(qBatchId) || (!qSession && route.query.from_workbench !== '1');
+  if (allowActiveBatchRecovery && qBatchId) {
+    try {
+      await readConnectionContext();
+      if (!isPageAlive(mountEpoch)) return;
+      const batchRes = await getFineTuningBatch(qBatchId);
+      if (!isPageAlive(mountEpoch)) return;
+      const targetBatch = batchRes?.data;
+      const targetMod = parseSeg(targetBatch?.module_id ?? expectedModuleId);
+      if (targetBatch && targetMod !== null) {
+        moduleId.value = targetMod;
+        initConfig.deviceId = Number(qDeviceId ?? targetMod);
+        moduleX.value = qX ? Number(qX) : null;
+        moduleY.value = qY ? Number(qY) : null;
+        moduleDisplay.value = moduleX.value !== null && moduleY.value !== null
+          ? `模块 ${moduleId.value} (${moduleX.value},${moduleY.value})`
+          : `模块 ${moduleId.value}`;
+        const availableUnits = await loadModuleUnits(targetMod);
+        if (!isPageAlive(mountEpoch)) return;
+        armIdList.value = availableUnits;
+        const unit = availableUnits.find((item: any) => Number(item.Unit_ID) === Number(targetBatch.unit_id));
+        if (unit) {
+          await restoreBatch(unit, targetBatch);
+          return;
+        }
+      }
+    } catch (err: any) {
+      if (!isPageAlive(mountEpoch)) return;
+      console.error("读取指定微调批次失败：", err?.response?.data || err);
+    }
+  }
+  if (allowActiveBatchRecovery && expectedModuleId !== null) {
     moduleId.value = expectedModuleId;
     initConfig.deviceId = Number(qDeviceId ?? expectedModuleId);
     moduleX.value = qX ? Number(qX) : null;
@@ -3027,17 +3210,25 @@ onMounted(async () => {
       : `模块 ${moduleId.value}`;
     try {
       await readConnectionContext();
+      if (!isPageAlive(mountEpoch)) return;
       const availableUnits = await loadModuleUnits(expectedModuleId);
+      if (!isPageAlive(mountEpoch)) return;
       armIdList.value = availableUnits;
       for (const unit of availableUnits) {
         const active = await getActiveFineTuningBatch(expectedModuleId, Number(unit.Unit_ID));
-        if (active.data) { await restoreBatch(unit, active.data); return; }
+        if (!isPageAlive(mountEpoch)) return;
+        if (active.data && (!qBatchId || active.data.id === qBatchId)) {
+          await restoreBatch(unit, active.data);
+          return;
+        }
       }
     } catch (err: any) {
+      if (!isPageAlive(mountEpoch)) return;
       console.error("检查活动微调批次失败：", err?.response?.data || err);
     }
   }
 
+  if (!isPageAlive(mountEpoch)) return;
   // 无有效绑定会话且无进行中批次：统一拦截回 01 逐台绑定页，彻底收口旧版 0/5 弹窗
   if (!lastResumeNotified) {
     ElMessage.warning("请先在工作台完成机械臂逐台绑定后再进入微调");
@@ -3046,22 +3237,36 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
-  configurationGeneration++;
+  const canWriteBack = sessionStore.authEpoch === mountedAuthEpoch;
   if (snapshotTimer !== undefined) clearTimeout(snapshotTimer);
   snapshotTimer = undefined;
-  if (!explicitWorkbenchReturn && activeSession.value?.id && !sessionVerifyError.value) {
+  if (canWriteBack && !explicitWorkbenchReturn && activeSession.value?.id && !sessionVerifyError.value) {
     syncTabWorkflowFromFineTuning(3);
   }
-  persistSnapshot();
+  if (canWriteBack) {
+    persistSnapshot();
+  }
+  isComponentUnmounted = true;
+  configurationGeneration++;
   window.removeEventListener?.('pagehide', persistSnapshot);
   window.removeEventListener?.('ros-connection-changed', connectionChanged);
-  if (batchTimer !== undefined) clearInterval(batchTimer);
-  if (feedbackTimer !== undefined) clearInterval(feedbackTimer);
-  if (stopHoldTimer !== undefined) clearInterval(stopHoldTimer);
+  if (batchTimer !== undefined) {
+    clearInterval(batchTimer);
+    batchTimer = undefined;
+  }
+  if (feedbackTimer !== undefined) {
+    clearInterval(feedbackTimer);
+    feedbackTimer = undefined;
+  }
+  if (stopHoldTimer !== undefined) {
+    clearInterval(stopHoldTimer);
+    stopHoldTimer = undefined;
+  }
   clearFeedbackReconnect();
   if (feedbackSocket) {
-    feedbackSocket.close();
+    const oldSocket = feedbackSocket;
     feedbackSocket = null;
+    oldSocket.close();
   }
 });
 </script>

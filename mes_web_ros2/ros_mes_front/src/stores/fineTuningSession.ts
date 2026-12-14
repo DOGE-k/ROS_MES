@@ -1,4 +1,4 @@
-import { defineStore } from 'pinia';
+import { defineStore, getActivePinia } from 'pinia';
 import { computed, ref } from 'vue';
 import type { ControlSessionBinding } from '@/api/session';
 
@@ -96,6 +96,19 @@ const SETTINGS_KEY = 'mes.finetuning.session.settings';
 const SNAPSHOT_PREFIX = 'mes.finetuning.session.snapshot.';
 const DEFAULT_TTL_MINUTES = 30;
 
+export const clearStoredFineTuningSnapshots = () => {
+  try {
+    const keys: string[] = [];
+    for (let index = 0; index < sessionStorage.length; index += 1) {
+      const key = sessionStorage.key(index);
+      if (key && key.startsWith(SNAPSHOT_PREFIX)) keys.push(key);
+    }
+    keys.forEach((key) => sessionStorage.removeItem(key));
+  } catch {
+    /* 清理失败不阻断流程 */
+  }
+};
+
 interface StoredSettings {
   enabled: boolean;
   ttlMinutes: number;
@@ -122,6 +135,10 @@ export const useFineTuningSessionStore = defineStore('fineTuningSession', () => 
   const initial = readSettings();
   const enabled = ref(initial.enabled);
   const ttlMinutes = ref(initial.ttlMinutes);
+  // 登录周期代次：退出登录或收到 401 时立即递增，拦截旧组件卸载回写与迟到异步回调。
+  const authEpoch = ref(0);
+  const isEpochValid = (expectedEpoch?: number) =>
+    expectedEpoch === undefined || expectedEpoch === authEpoch.value;
   // null 表示不限时；后端按本次请求传入的秒数判定有效期。
   const ttlSeconds = computed<number | null>(() =>
     ttlMinutes.value > 0 ? ttlMinutes.value * 60 : null,
@@ -151,8 +168,8 @@ export const useFineTuningSessionStore = defineStore('fineTuningSession', () => 
   };
 
   // 各臂的输入值、点云与回执记录只在本机缓存；跨端只恢复模块与工程臂绑定。
-  const saveSnapshot = (sessionId: string, data: unknown) => {
-    if (!sessionId) return;
+  const saveSnapshot = (sessionId: string, data: unknown, expectedEpoch?: number) => {
+    if (!sessionId || !isEpochValid(expectedEpoch)) return;
     try {
       sessionStorage.setItem(`${SNAPSHOT_PREFIX}${sessionId}`, JSON.stringify(data));
     } catch {
@@ -176,12 +193,7 @@ export const useFineTuningSessionStore = defineStore('fineTuningSession', () => 
         sessionStorage.removeItem(`${SNAPSHOT_PREFIX}${sessionId}`);
         return;
       }
-      const keys: string[] = [];
-      for (let index = 0; index < sessionStorage.length; index += 1) {
-        const key = sessionStorage.key(index);
-        if (key && key.startsWith(SNAPSHOT_PREFIX)) keys.push(key);
-      }
-      keys.forEach((key) => sessionStorage.removeItem(key));
+      clearStoredFineTuningSnapshots();
     } catch {
       /* 清理失败不阻断流程 */
     }
@@ -190,8 +202,8 @@ export const useFineTuningSessionStore = defineStore('fineTuningSession', () => 
   // 同标签页内存活跃联调进度（独立于「会话保持」开关，不落盘，F5 刷新自然清空）。
   const tabWorkflow = ref<TabWorkflowState | null>(null);
 
-  const upsertTabWorkflow = (patch: TabWorkflowUpsertPatch) => {
-    if (!patch.sessionId) return;
+  const upsertTabWorkflow = (patch: TabWorkflowUpsertPatch, expectedEpoch?: number) => {
+    if (!patch.sessionId || !isEpochValid(expectedEpoch)) return;
     const prev = tabWorkflow.value && tabWorkflow.value.sessionId === patch.sessionId
       ? tabWorkflow.value
       : null;
@@ -247,8 +259,11 @@ export const useFineTuningSessionStore = defineStore('fineTuningSession', () => 
     sessionId: string,
     step: TabWorkflowStep,
     fineTuningQuery?: TabFineTuningRouteQuery | null,
+    expectedEpoch?: number,
   ) => {
-    if (!sessionId || !tabWorkflow.value || tabWorkflow.value.sessionId !== sessionId) return;
+    if (!sessionId || !isEpochValid(expectedEpoch) || !tabWorkflow.value || tabWorkflow.value.sessionId !== sessionId) {
+      return;
+    }
     tabWorkflow.value = {
       ...tabWorkflow.value,
       step,
@@ -258,16 +273,20 @@ export const useFineTuningSessionStore = defineStore('fineTuningSession', () => 
     };
   };
 
-  const updateTabStep2 = (sessionId: string, patch: Partial<TabStep2State>) => {
-    if (!sessionId || !tabWorkflow.value || tabWorkflow.value.sessionId !== sessionId) return;
-    upsertTabWorkflow({ sessionId, step2: patch });
+  const updateTabStep2 = (sessionId: string, patch: Partial<TabStep2State>, expectedEpoch?: number) => {
+    if (!sessionId || !isEpochValid(expectedEpoch) || !tabWorkflow.value || tabWorkflow.value.sessionId !== sessionId) {
+      return;
+    }
+    upsertTabWorkflow({ sessionId, step2: patch }, expectedEpoch);
   };
 
   const finishTabStep2Dispatch = (
     sessionId: string,
     generation: string,
     result: TabStep2DispatchFinish,
+    expectedEpoch?: number,
   ) => {
+    if (!isEpochValid(expectedEpoch)) return false;
     const current = tabWorkflow.value;
     if (!current || current.sessionId !== sessionId) return false;
     if (current.step2.dispatchGeneration !== generation) return false;
@@ -310,8 +329,14 @@ export const useFineTuningSessionStore = defineStore('fineTuningSession', () => 
     return true;
   };
 
-  const saveTabFineTuningSnapshot = (sessionId: string, data: Record<string, unknown>) => {
-    if (!sessionId || !tabWorkflow.value || tabWorkflow.value.sessionId !== sessionId) return;
+  const saveTabFineTuningSnapshot = (
+    sessionId: string,
+    data: Record<string, unknown>,
+    expectedEpoch?: number,
+  ) => {
+    if (!sessionId || !isEpochValid(expectedEpoch) || !tabWorkflow.value || tabWorkflow.value.sessionId !== sessionId) {
+      return;
+    }
     tabWorkflow.value = {
       ...tabWorkflow.value,
       fineTuningSnapshot: cloneJson(data),
@@ -330,10 +355,17 @@ export const useFineTuningSessionStore = defineStore('fineTuningSession', () => 
     }
   };
 
+  const clearForLogout = () => {
+    authEpoch.value += 1;
+    tabWorkflow.value = null;
+    clearSnapshot();
+  };
+
   return {
     enabled,
     ttlMinutes,
     ttlSeconds,
+    authEpoch,
     setEnabled,
     setTtlMinutes,
     saveSnapshot,
@@ -347,5 +379,15 @@ export const useFineTuningSessionStore = defineStore('fineTuningSession', () => 
     saveTabFineTuningSnapshot,
     loadTabFineTuningSnapshot,
     clearTabWorkflow,
+    clearForLogout,
   };
 });
+
+export const clearFineTuningSessionForLogout = () => {
+  const pinia = getActivePinia();
+  if (pinia) {
+    useFineTuningSessionStore(pinia).clearForLogout();
+    return;
+  }
+  clearStoredFineTuningSnapshots();
+};
