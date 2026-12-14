@@ -353,7 +353,7 @@ TABLES = [
             Tasks_tracing_id INTEGER PRIMARY KEY,                   -- 任务跟踪ID号
             Task_id          INTEGER NOT NULL,
             Operate_type     INTEGER NOT NULL,
-            Workflow_id      INTEGER NOT NULL,
+            Workflow_id      INTEGER,                               -- 操作时未绑定工作流则为 NULL
             Operator_id      INTEGER NOT NULL,                      -- 操作人（原拼写 operater 已修正）
             Operate_time     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             Notes            TEXT,

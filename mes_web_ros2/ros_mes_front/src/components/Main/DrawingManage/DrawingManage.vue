@@ -375,7 +375,7 @@ async function handleImport() {
     ElMessage.warning('请输入图纸名称');
     return;
   }
-  if (!currentFile.value && !uploadRef.value?.uploadFiles?.length) {
+  if (!currentFile.value) {
     ElMessage.warning('请选择 JSON 文件');
     return;
   }

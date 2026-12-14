@@ -1,10 +1,19 @@
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
-class DeviceBase(BaseModel):
+class GridAddress(BaseModel):
+    @field_validator("DeviceAddress", check_fields=False)
+    @classmethod
+    def validate_address(cls, value):
+        if value is None or not 1 <= value >> 4 <= 15 or not (value & 15):
+            raise ValueError("网格坐标 X、Y 均须为 1~15 的整数")
+        return value
+
+
+class DeviceBase(GridAddress):
     Model_ID: int
     Devicedescript: Optional[str] = None
     DeviceAddress: int
@@ -16,7 +25,7 @@ class DeviceCreate(DeviceBase):
     creater_id: int = 1
 
 
-class DeviceUpdate(BaseModel):
+class DeviceUpdate(GridAddress):
     Model_ID: Optional[int] = None
     Devicedescript: Optional[str] = None
     DeviceAddress: Optional[int] = None

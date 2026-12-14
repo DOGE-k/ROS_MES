@@ -31,8 +31,12 @@ def get_device_by_model_and_address(db: Session, model_id: int, address: int):
     ).first()
 
 
+def segment_reserved(db: Session, seg: int) -> bool:
+    return db.query(models.Module).filter(models.Module.Module_id == seg).first() is not None
+
+
 def create_device(db: Session, data: schemas.DeviceCreate):
-    if db.query(models.Module).filter(models.Module.Module_id == data.Module_id).first():
+    if segment_reserved(db, data.Module_id):
         raise HTTPException(409, "该 CAN SEG 已登记，不能重复使用")
     existing = get_device_by_model_and_address(db, data.Model_ID, data.DeviceAddress)
     if existing:
@@ -56,12 +60,11 @@ def update_device(db: Session, device_id: int, data: schemas.DeviceUpdate):
     if not db_item:
         return None
     update_data = data.model_dump(exclude_unset=True)
-    if "DeviceAddress" in update_data and "Model_ID" in update_data:
-        existing = get_device_by_model_and_address(db, update_data["Model_ID"], update_data["DeviceAddress"])
-        if existing and existing.Module_ID != device_id:
-            return False
-    elif "DeviceAddress" in update_data:
-        existing = get_device_by_model_and_address(db, db_item.Type_ID, update_data["DeviceAddress"])
+    if "DeviceAddress" in update_data or "Model_ID" in update_data:
+        existing = get_device_by_model_and_address(
+            db, update_data.get("Model_ID", db_item.Type_ID),
+            update_data.get("DeviceAddress", db_item.ModuleAddress),
+        )
         if existing and existing.Module_ID != device_id:
             return False
     field_map = {

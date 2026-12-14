@@ -34,7 +34,15 @@ class V2ContractTest(unittest.TestCase):
                     column = table.c[field]
                     expected = {'int': 'INTEGER', 'bool': 'BOOLEAN'}.get(sql_type.lower(), sql_type.upper())
                     self.assertEqual(expected, str(column.type))
-                    self.assertEqual(nullable, column.nullable)
+                    # 保留原 Excel 快照，单独验证 2026-12-14 批准的可空性变化。
+                    if (name, field) == ("Tasks_tracing", "Workflow_id"):
+                        self.assertEqual((row, nullable), (70, False))
+                        self.assertTrue(column.nullable)
+                        self.assertIsNone(column.default)
+                        self.assertEqual([fk.target_fullname for fk in column.foreign_keys],
+                                         ["Workflows.Workflow_id"])
+                    else:
+                        self.assertEqual(nullable, column.nullable)
                     self.assertEqual('主键' in key, column.primary_key)
                     if '外键' in key:
                         self.assertTrue(column.foreign_keys)

@@ -76,7 +76,7 @@ class DatabasePoolTest(unittest.TestCase):
             "sqlite:///" + os.path.join(self.tmp, "file.db").replace(os.sep, "/"): True,
             "sqlite://": False,
             "sqlite:///:memory:": False,
-            "sqlite:///file:memdb1?mode=memory&cache=shared": False,
+            "sqlite:///file:memdb1?mode=memory&cache=shared&uri=true": False,
             "postgresql://user:pass@localhost/db": False,
         }
         for url, expected in cases.items():
@@ -95,7 +95,7 @@ class DatabasePoolTest(unittest.TestCase):
         urls = (
             "sqlite://",
             "sqlite:///:memory:",
-            f"sqlite:///file:memdb_{uuid4().hex}?mode=memory&cache=shared",
+            f"sqlite:///file:memdb_{uuid4().hex}?mode=memory&cache=shared&uri=true",
         )
         for url in urls:
             with self.subTest(url=url):

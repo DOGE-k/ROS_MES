@@ -601,6 +601,16 @@ export function getDevicesByModelApi(modelId: number) {
 	});
 }
 
+// 软删与从未登记都返回 404。只将明确的未登记结果视为空闲，其他情况不推荐。
+export async function isSegmentFree(seg: number) {
+	const result = await request<unknown, ApiResponse<unknown> | { detail: string }>({
+		url: `/device/${seg}`,
+		method: 'get',
+		validateStatus: status => status === 200 || status === 404,
+	});
+	return 'detail' in result && result.detail === '模块不存在';
+}
+
 export function getDeviceApi(id: number) {
 	return request<any, ApiResponse<any>>({
 		url: `/device/${id}`,

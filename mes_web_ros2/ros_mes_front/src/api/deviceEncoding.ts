@@ -55,3 +55,42 @@ export function axisDeviceId(armIndex: number, parameter: AxisParameterName): nu
 export function armLevelDeviceId(armIndex: number): number {
   return ARM_LEVEL_BASE + armIndex;
 }
+
+// 设备管理只在读取边界兼容旧键。Unit_id 和 Sensor_id 始终是行主键。
+export function unitFields(row: Record<string, unknown>) {
+  const id = row.Unit_id ?? row.id;
+  const arm = row.Arm_id ?? row.Unit_ID;
+  const seg = parseSeg(row.Module_id ?? row.Module_ID ?? row.Device_ID);
+  if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0 ||
+      typeof arm !== 'number' || !Number.isInteger(arm) || arm < 21 || arm > 25 || seg === null) {
+    throw new Error('机械臂编号或所属模块未知');
+  }
+  return {
+    ...row, id, Unit_ID: arm, Device_ID: seg,
+    UnitDescript: row.Unit_descript ?? row.UnitDescript,
+    creater_id: row.Creator_id ?? row.creater_id,
+    Createtime: row.Create_time ?? row.Createtime,
+  };
+}
+
+export function sensorFields(row: Record<string, unknown>) {
+  return {
+    ...row, id: row.Sensor_id ?? row.id, Unit_ID: row.Arm_id ?? row.Unit_ID,
+    Device_ID: parseSeg(row.Module_id ?? row.Module_ID ?? row.Device_ID),
+    sensor_ID: row.Device_id ?? row.sensor_ID,
+    sensordescript: row.Sensor_descript ?? row.sensordescript,
+    IsRead: row.Is_read ?? row.IsRead,
+    creater_id: row.Creator_id ?? row.creater_id,
+    Createtime: row.Create_time ?? row.Createtime,
+  };
+}
+
+export function gridAddress(x: number, y: number) {
+  return [x, y].every(n => Number.isInteger(n) && n >= 1 && n <= 15) ? (x << 4) | y : null;
+}
+
+export function gridCoords(value: unknown) {
+  const addr = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+  if (typeof addr !== 'number' || gridAddress(addr >> 4, addr & 15) !== addr) return null;
+  return { x: addr >> 4, y: addr & 15 };
+}
