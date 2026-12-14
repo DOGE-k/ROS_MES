@@ -20,10 +20,39 @@ function coordinate(value: unknown) {
   throw new Error('列、行均需填写 1 至 8 的整数');
 }
 
-export function parseGridCoords(gridX: unknown, gridY: unknown, sizeX = 10, sizeY = 50) {
+export function inferGridBaseOrigin(
+  existingModules: Pick<DrawingPreviewModuleItem, 'grid_x' | 'grid_y' | 'origin_cm'>[],
+  sizeX = 10,
+  sizeY = 50,
+): [number, number] {
+  const anchor = existingModules.find(
+    m => Array.isArray(m.origin_cm)
+      && m.origin_cm.length === 2
+      && Number.isFinite(m.origin_cm[0])
+      && Number.isFinite(m.origin_cm[1])
+      && Number.isFinite(m.grid_x)
+      && Number.isFinite(m.grid_y),
+  );
+  if (!anchor) return [0, 0];
+  return [
+    Number((anchor.origin_cm[0] - (anchor.grid_x - 1) * sizeX).toFixed(6)),
+    Number((anchor.origin_cm[1] - (anchor.grid_y - 1) * sizeY).toFixed(6)),
+  ];
+}
+
+export function parseGridCoords(
+  gridX: unknown,
+  gridY: unknown,
+  sizeX = 10,
+  sizeY = 50,
+  baseOrigin: [number, number] = [0, 0],
+) {
   const grid_x = coordinate(gridX);
   const grid_y = coordinate(gridY);
-  const origin_cm: [number, number] = [(grid_x - 1) * sizeX, (grid_y - 1) * sizeY];
+  const origin_cm: [number, number] = [
+    Number((baseOrigin[0] + (grid_x - 1) * sizeX).toFixed(6)),
+    Number((baseOrigin[1] + (grid_y - 1) * sizeY).toFixed(6)),
+  ];
   return { grid_x, grid_y, module_id: encodeModuleId(grid_x, grid_y), origin_cm };
 }
 
@@ -48,7 +77,8 @@ export function buildManualModule(
   gridX: unknown, gridY: unknown, existingModules: DrawingPreviewModuleItem[], spec: ModuleSpec,
 ) {
   const { size_x_cm: sx, size_y_cm: sy } = spec;
-  const module = { ...parseGridCoords(gridX, gridY, sx, sy), point_count: 0 };
+  const baseOrigin = inferGridBaseOrigin(existingModules, sx, sy);
+  const module = { ...parseGridCoords(gridX, gridY, sx, sy, baseOrigin), point_count: 0 };
   if (existingModules.some(m => m.module_id === module.module_id)) {
     throw new Error(`${formatModuleLabel(module.module_id, module.grid_x, module.grid_y)} 已存在`);
   }

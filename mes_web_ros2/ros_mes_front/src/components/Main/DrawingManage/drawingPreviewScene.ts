@@ -173,6 +173,7 @@ export function createPreviewScene(host: HTMLElement, data: DrawingPreview3D, as
     if (frame || isDisposed) return;
     frame = requestAnimationFrame(() => {
       frame = 0;
+      if (isDisposed) return;
       if (controls.autoRotate) controls.update();
       render();
     });
@@ -251,7 +252,9 @@ export function createPreviewScene(host: HTMLElement, data: DrawingPreview3D, as
   function dispose() {
     if (isDisposed) return;
     isDisposed = true;
+    controls.autoRotate = false;
     cancelAnimationFrame(frame);
+    frame = 0;
     observer.disconnect();
     canvas.removeEventListener('webglcontextlost', onLost);
     controls.removeEventListener('change', schedule);

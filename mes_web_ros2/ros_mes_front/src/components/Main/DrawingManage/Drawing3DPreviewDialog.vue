@@ -209,7 +209,8 @@ watch(() => props.drawingId, () => {
 });
 
 async function loadPreview() {
-  loadController?.abort();
+  // 切换图纸或重新加载前立即停止自动旋转并释放旧场景与在途请求，防止遗留旧渲染循环。
+  dispose();
   const controller = new AbortController();
   loadController = controller;
   const current = ++revision;

@@ -15,7 +15,7 @@
 
 ## 2026-12-14（ROS2 图纸管理 3D 离线预览前端移植、10.0 cm 零位网格校准及 PR #66 复核修复，已完成，未合并）
 
-- 基线 `origin/main` `8a73264cf0f86bb44551b81ee151f6905990e4ec`（独立分支 `feat/ros2-frontend-3d-preview`，PR #66 待复核，不合并）。来源为 ROS1 `a7f230af0b15328ac51d5c4ad376f2179d432c28`（PR #54），接口契约与几何参数严格对齐 ROS2 后端 PR #64（`origin/DOGE-k/ros2-3d-control-backend` `009b046c70f37379dda46122e1b007b36833789a`）。本次未触碰 `mes_web/`、`mes_web_ros2/ros_mes_hou/`、ROS 侧目录、任何 `.db`/`.env` 以及并行移植中的 `FineTuningPage.vue`、`ModuleManagement.vue`、`MainPage.vue`、`stores/fineTuningSession.ts`。
+- 基线 `origin/main` `308fd388a36755b467f150131772078609470905`（独立分支 `feat/ros2-frontend-3d-preview`，PR #66 待复核，不合并）。来源为 ROS1 `a7f230af0b15328ac51d5c4ad376f2179d432c28`（PR #54），接口契约与几何参数严格对齐 ROS2 后端 PR #64（已合入主线）。本次未触碰 `mes_web/`、`mes_web_ros2/ros_mes_hou/`、ROS 侧目录、任何 `.db`/`.env` 以及并行移植中的 `FineTuningPage.vue`、`ModuleManagement.vue`、`MainPage.vue`、`stores/fineTuningSession.ts`。
 - **契约与界面移植**：
   - `src/api/types.ts`、`src/api/rosApi.ts` 与 `src/utils/request.ts`：新增 `DrawingPreview3D` 系列类型与 `getDrawingPreview3DApi(drawingId, { signal })`（调用 `GET /api/drawing/{drawing_id}/preview-3d`，走 Bearer 鉴权，无请求体、无写入，并启用 `suppressErrorMessage: true` 由弹窗统一展示错误）。`utils/request.ts` 记录发出时 `_authToken` 快照：收到 401 仅在请求令牌与当前活跃 `localStorage.token` 一致（或当前无新令牌）时才清理登录态并跳登录，防止旧请求迟到 401 注销新会话；主动取消（`ERR_CANCELED`/`CanceledError`/`AbortError`）静默放行；非静默接口收到数组型 422 `detail` 格式化为可读文本，不弹空提示。
   - `src/components/Main/DrawingManage/DrawingManage.vue`：操作列放宽至 `348px` 并异步懒加载 `Drawing3DPreviewDialog.vue`（「3D 预览」按钮）。
@@ -25,13 +25,14 @@
   - 实测解包原 CAD 网格发现：`3_Link` 原杆顶 `11.98 cm`（加 `0.5 cm` 垫片为 `12.48 cm`，相对 ROS2 `10.0 cm` 零位差 `-2.48 cm`），`2_Link` 外套筒顶高达 `11.48 cm`，且固定杆长在短行程 `J3=-20 mm` 时杆底会落入 `1_Link` 肩部（原初版复核检出 `1_Link`/`3_Link` 最多 128 对三角形相交）。
   - `drawingPreviewArm.ts` 改为按 `module_spec` 极限下限（`8.0 cm`）自适应等比缩放底座/肩部/套筒（`bodyScale = 0.6359`，`scaledPivotZ = 2.5690 cm`，`1_Link` 顶 `2.7597 cm`，套筒顶 `7.3000 cm`），并使 `3_Link` 在短行程时沿套筒内腔分节收短（底端不低于 `minShaftBottomRelPivot = 0.5652 cm`），名义杆长 `5.0516 cm` 保证最大伸出时在 `2_Link` 内保持充分搭接；吸盘底面挂于 `j3Group` 原点、不吸附 `target_cm`，仅由 `(j1_deg, j2_deg, j3_mm)` 刚体正运动学驱动。
 - **离线验证结果**（Node + Three.js 离线单测与 TypeScript/Vite 构建）：
-  - `tests/drawing-preview.test.mjs` 实测（10 项）：
+  - `tests/drawing-preview.test.mjs` 实测（11 项）：
     - 真实变换后三角形求交回归（`J3 ∈ [-20,-19,-18,-17,0,+20] mm × J2 ∈ [-20,0,+20]°` 共 18 组）：`1_Link` 与 `3_Link` **0 对三角形相交**，`2_Link` 与吸盘垫片 **0 对三角形相交**，伸缩杆底与肩部顶真实顶点最小净空 `+0.1516 cm`；
     - 224 组 `j1×j2×j3` 全包络运动学与真实顶点（含吸盘垫片）校验：零位 `[5, 25, 10]`、单点 `[[0,0,0]]` `j3=+10 mm` `[5, 25, 11]`、极限 `j3=-20/+20 mm`（`8.0/12.0 cm`）及 `j2=±20°` 运动学最大误差 `maxXY = 5.96e-15 cm`、`maxZ = 1.78e-15 cm`；套筒顶距吸盘底最小净空 `+0.2000 cm`、杆底在套筒内最小咬合 `+0.6564 cm`、杆底距套筒底最小余量 `+1.0422 cm`；真实变换顶点最低世界 `Z` 分别为 `2_Link` 套筒 `1.9487 cm`、`3_Link` 伸缩杆 `2.9113 cm`（高于 `1_Link` 顶 `2.7597 cm`）、吸盘垫片 `6.6259 cm`；真实欧氏径向半径 `max(hypot(dx, dy))` 分别为 `2_Link` `3.7744 cm`、`3_Link` `4.1759 cm`、吸盘垫片 `4.8631 cm`（全部 `< 5.0 cm` 半臂距，无相邻臂干涉）；
     - 401/取消/422 回归：验证过期令牌迟到 401 不清空新会话或跳登录、活跃会话 401 正常退出并跳 `/login`、关闭/重开弹窗通过 `AbortController` 中止旧请求且静默忽略取消错误、3D 预览 422 字符串/数组 `detail` 仅在弹窗内单次格式化展示（全局拦截器 0 重复/空弹窗）。
-  - 全量前端测试与构建：`npm run test:drawing` 22/22 通过、`npm run test:device-task` 5/5 通过、`npm run test:finetuning` 186/186 通过（总计 213/213，0 失败）；`npm run build`（`vue-tsc` 两份配置 + `vite build`）0 错误通过。
+  - 全量前端测试与构建：`npm run test:drawing` 23/23 通过、`npm run test:device-task` 5/5 通过、`npm run test:finetuning` 186/186 通过（总计 214/214，0 失败）；`npm run build`（`vue-tsc` 两份配置 + `vite build`）0 错误通过。
   - 仓库文档核查：`tools/check_docs.py`（含 `--worktree` 与 `--base origin/main --head HEAD`）0 错误、`git diff --check` 通过。同步更新[ROS2 移植清单](ROS2_移植清单.md)。
-- ??? 待验证项：本次未启动真实后端进行在线 HTTP 联调，未在真实浏览器中目视核验 WebGL 渲染效果，也未接入真实 ROS2 节点或真机硬件。
+- **#64 合入后的追加复核**：按已有格反推两轴公共起点，四角补 33 的 X 为 0，五臂 X 均为 5 cm。切图和重试前执行 dispose，释放旋转、归零回调、场景和在途请求。Chrome 加载 dist，拦截预览 GET 转入隔离 FastAPI TestClient（抽取原端点函数和预览服务，替身鉴权与数据），验证合成 Bearer、缺 NumPy 503 单次中文提示、重试及四角、15 点、单点。两次旋转切图后关闭，三个 WebGL 上下文均释放，离屏 drawElements 为 0。构建有大分块提示。
+- ??? 待验证项：完整服务与真实账号、实际图纸及现场浏览器显示仍待验收。未连接业务库、ROS 节点或真机。
 
 ---
 

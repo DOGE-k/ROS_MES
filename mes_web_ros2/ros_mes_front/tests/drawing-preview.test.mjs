@@ -175,6 +175,22 @@ test('网格编码、坐标、文案与 ROS2 臂序号语义映射', () => {
   assert.deepEqual([1, 2, 3, 4, 5].map(h.ros2ArmNumber), [21, 22, 23, 24, 25]);
 });
 
+test('#64 12×40 cm 四角补格与密集 15 点共享首格坐标，单点仍从零开始', () => {
+  const grid = (x, count) => ({
+    module_id: x * 16 + 1, grid_x: x, grid_y: 1, origin_cm: [(x - 2) * 10, 0], point_count: count,
+  });
+  const sparse = [grid(3, 2), grid(1, 2)];
+  const { module, arms } = h.buildManualModule(2, 1, sparse, ros2Spec);
+  assert.deepEqual(module, grid(2, 0));
+  assert.deepEqual(arms.map(a => a.base_cm), [5, 15, 25, 35, 45].map(y => [5, y, 0]));
+  const dense = [grid(1, 3), grid(2, 6), grid(3, 6)];
+  assert.throws(() => h.buildManualModule(2, 1, dense, ros2Spec), /已存在/);
+  assert.deepEqual(h.buildManualModule(4, 1, dense, ros2Spec).module, grid(4, 0));
+  assert.deepEqual(h.buildManualModule(2, 1, [{ ...grid(1, 1), origin_cm: [0, 0] }], ros2Spec).module.origin_cm, [10, 0]);
+  const offset = [{ ...grid(3, 2), grid_y: 2, module_id: 50, origin_cm: [10, 0] }];
+  assert.deepEqual(h.buildManualModule(1, 1, offset, ros2Spec).module.origin_cm, [-10, -50]);
+});
+
 test('防重及无效行列不产生局部模块', () => {
   for (const bad of [0, -1, 9, null, true, 1.2, '', ' ', '1e0', '0x2', NaN, Infinity]) {
     assert.throws(() => h.parseGridCoords(1, bad), /整数/);
@@ -401,7 +417,8 @@ test('3D 预览弹窗关闭或重开时通过 AbortController 中止旧请求，
   const calls = [];
   const props = vue.reactive({ drawingId: 1, drawingName: '测试工件' });
   const module = { exports: {} };
-  const bindings = 'Object.assign(module.exports, { loadPreview, dispose, error, preview });';
+  const scenes = [];
+  const bindings = 'Object.assign(module.exports, { loadPreview, dispose, error, preview, host, toggleRotation, isRotating });';
   const scope = vue.effectScope();
   t.after(() => scope.stop());
 
@@ -419,7 +436,18 @@ test('3D 预览弹窗关闭或重开时通过 AbortController 中止旧请求，
       if (name === '@element-plus/icons-vue') return { Aim: {}, Box: {}, FullScreen: {}, Plus: {}, WarningFilled: {} };
       if (name === './drawingPreviewHelper') return h;
       if (name === './drawingPreviewArm') return { loadArmAsset: () => Promise.resolve({}) };
-      if (name === './drawingPreviewScene') return { createPreviewScene: () => ({ dispose() {}, setStyle() {} }), middleHeight: () => 11 };
+      if (name === './drawingPreviewScene') return {
+        createPreviewScene() {
+          const state = { disposed: 0, rotating: false };
+          scenes.push(state);
+          return {
+            dispose() { state.disposed++; },
+            rotate(value) { state.rotating = value; },
+            setStyle() {},
+          };
+        },
+        middleHeight: () => 11,
+      };
       if (name === '@/api/rosApi') {
         return {
           getDrawingPreview3DApi(drawingId, options) {
@@ -453,7 +481,8 @@ test('3D 预览弹窗关闭或重开时通过 AbortController 中止旧请求，
   assert.equal(calls.length, 3);
   assert.equal(calls[1].signal.aborted, true, '重新加载应中止上一次未完成请求');
   assert.equal(calls[2].signal.aborted, false);
-  calls[2].resolve({
+  dialog.host.value = {};
+  const success = {
     code: 200,
     message: 'ok',
     data: {
@@ -472,10 +501,29 @@ test('3D 预览弹窗关闭或重开时通过 AbortController 中止旧请求，
         strategy: 'normal', unreachable_reason: '',
       }],
     },
-  });
+  };
+  calls[2].resolve(success);
   await Promise.all([secondRun, thirdRun]);
   assert.equal(dialog.error.value, '');
   assert.equal(dialog.preview.value?.drawing_id, 1);
+  dialog.toggleRotation();
+  assert.equal(scenes[0].rotating, true);
+  props.drawingId = 2;
+  await vue.nextTick();
+  assert.equal(calls[3].drawingId, 2);
+  assert.equal(scenes[0].disposed, 1);
+  assert.equal(dialog.isRotating.value, false);
+  const detail = '图纸 3D 预览缺少 NumPy，请在后端环境执行 pip install -r requirements.txt';
+  calls[3].reject({ response: { status: 503, data: { detail } } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(dialog.error.value, detail);
+  const retry = dialog.loadPreview();
+  calls[4].resolve({ ...success, data: { ...success.data, drawing_id: 2 } });
+  await retry;
+  assert.equal(dialog.error.value, '');
+  assert.equal(dialog.preview.value.drawing_id, 2);
+  dialog.dispose();
+  assert.deepEqual(scenes.map(s => s.disposed), [1, 1]);
 });
 
 test('预览接口走 Bearer 鉴权路径、带静默错误与 AbortSignal，且前端组件保持纯只读离线预演', () => {
