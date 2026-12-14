@@ -28,18 +28,25 @@ if not _running_under_tests():
 def _find_project_root(start_dir: str) -> str:
     """从 start_dir 逐级向上查找仓库根目录。
 
-    判定标记：目录下存在 robot_control_backend（ROS 端包）或 .git。
-    这样前后端文件夹无论放在仓库哪一层，都无需修改层级数字。
+    判定标记与 ROS 侧 ros2_robot_control_backend/scripts/db_path.py 对齐：
+    ros2_robot_control_backend、mes_web_ros2、sqlite_create_ros2.py、
+    robot_control_backend、.git。全部未命中时回退到 start_dir 向上两级
+    （mes_web_ros2/ros_mes_hou → 仓库根），绝不退回到盘符根。
     """
+    markers = (
+        "ros2_robot_control_backend",
+        "mes_web_ros2",
+        "sqlite_create_ros2.py",
+        "robot_control_backend",
+        ".git",
+    )
     current = os.path.abspath(start_dir)
     while True:
-        if os.path.isdir(os.path.join(current, "robot_control_backend")) or os.path.isdir(
-            os.path.join(current, ".git")
-        ):
+        if any(os.path.exists(os.path.join(current, marker)) for marker in markers):
             return current
         parent = os.path.dirname(current)
         if parent == current:
-            return current
+            return os.path.abspath(os.path.join(start_dir, "..", ".."))
         current = parent
 
 
@@ -50,11 +57,13 @@ class Settings:
     BACKEND_ROOT: str = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     # 仓库根目录：向上自动查找，也可用环境变量 PROJECT_ROOT 直接指定
     PROJECT_ROOT: str = os.getenv("PROJECT_ROOT") or _find_project_root(BACKEND_ROOT)
-    # 数据库文件位于仓库根目录。
-    # ROS2 线独立库 ros_database_v2.db，绝不与 ROS1 线的 ros_database.db 共用。
-    # 用绝对路径，避免从不同工作目录启动时 SQLite 把库建到别处。
+    # 数据库文件位于仓库根目录，ROS2 默认使用 ros_database.db（2026-12-14 统一路径）。
+    # 唯一 ROS2 建库入口是仓库根 sqlite_create_ros2.py；与 ROS1 默认同文件但表结构不同，
+    # 两条线不可同时运行，否则启动防呆会拒绝旧 V1 结构与未初始化库。
+    # 用绝对路径，避免从不同工作目录启动时 SQLite 把库建到别处；
+    # 测试隔离与部署覆盖仍可用 PROJECT_ROOT / DATABASE_URL 环境变量。
     DATABASE_URL: str = os.getenv(
-        "DATABASE_URL", f"sqlite:///{os.path.join(PROJECT_ROOT, 'ros_database_v2.db')}"
+        "DATABASE_URL", f"sqlite:///{os.path.join(PROJECT_ROOT, 'ros_database.db')}"
     )
     # ROS2 端脚本目录（ros2_robot_control_backend/scripts），供按需拉起底层脚本；
     # 换位置时用环境变量 ROS_SCRIPTS_DIR 覆盖即可

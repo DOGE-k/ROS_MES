@@ -698,7 +698,7 @@ ROS2 `/hardware/vacuum_loss` 按 [VacuumLoss.msg](../../ros2_robot_control_backe
 
 ## 10. 数据库表字段（ROS2 V2，2026-12-03）
 
-ROS2 的 `app/db/models.py` 已按用户提供的《数据库设计V2.0（统一ID命名版）》Excel 对齐为 23 张表、230 个字段，数据库默认 `ros_database_v2.db`。字段类型、可空性、默认值及约束见自动生成的[数据库表结构](ROS_MES_数据库表结构.md)。飞书与源 Excel 均只读。
+ROS2 的 `app/db/models.py` 已按用户提供的《数据库设计V2.0（统一ID命名版）》Excel 对齐为 23 张表、230 个字段，数据库默认仓库根 `ros_database.db`（与 ROS1 同文件、结构不同，不可同时运行；唯一建库入口 `sqlite_create_ros2.py`，可用 `PROJECT_ROOT` / `DATABASE_URL` 覆盖）。字段类型、可空性、默认值及约束见自动生成的[数据库表结构](ROS_MES_数据库表结构.md)。飞书与源 Excel 均只读。
 
 | 对象 | 数据库行主键 | 硬件/协议编号与接口兼容名 |
 |---|---|---|

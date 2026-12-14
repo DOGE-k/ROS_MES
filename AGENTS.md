@@ -6,11 +6,11 @@
 |---|---|---|
 | 定位 | **主力开发**，新功能先做这里 | 平行推进，靠清单追平 |
 | 后端 / 前端端口 | 8000 / 5173 | 8001 / 5174 |
-| 数据库 | 根 `ros_database.db` | 根 `ros_database_v2.db` |
+| 数据库 | 根 `ros_database.db` | 根 `ros_database.db`（与 ROS1 同文件、结构不同，不可同时运行） |
 | `ROS_VERSION` | 1 | 2 |
 | AI 入口 | [mes_web/AGENTS.md](mes_web/AGENTS.md) | [mes_web_ros2/AGENTS.md](mes_web_ros2/AGENTS.md) |
 
-两条线代码互不引用、数据库互不共用、端口互不冲突，可同时运行。
+两条线代码互不引用、端口互不冲突；默认数据库同为仓库根 `ros_database.db`（表结构不同，二选一运行，不可同时启动）。ROS2 唯一建库入口是根 `sqlite_create_ros2.py`。
 
 ## 先确认在改哪条线
 
@@ -34,7 +34,7 @@
 
 `robot_control_backend/`、`ros2_robot_control_backend/` 是 ROS 团队维护的节点、消息、launch 和硬件配置，**不由前后端修改**。发现协议不一致，先核查本侧适配层能否兼容；确实需要 ROS 侧调整的，记录证据与缺口，交回 ROS 团队。
 
-`docs/`（共享契约、ROS/CAN 资料、跨系统报告）、`deploy/`、根数据库、`sqlite_create.py`、`sqlite_create_ros2.py` 和 `sqlite_create_v2.py` 是共享资源，按任务明确范围处理，不擅自重写、不自动跑建库/种子脚本、不清理无关数据。
+`docs/`（共享契约、ROS/CAN 资料、跨系统报告）、`deploy/`、根数据库、`sqlite_create.py` 和 `sqlite_create_ros2.py` 是共享资源，按任务明确范围处理，不擅自重写、不自动跑建库/种子脚本、不清理无关数据。
 
 ## 新增字段前必须先经用户审核（硬约束）
 
@@ -68,5 +68,5 @@
 
 - **两个目录结构完全相同**，`grep`、全局搜索会同时命中两份。看到重复结果先分清是哪条线，别在两份里各改一半。
 - **端口别撞**：同时启动时 ROS1 用 8000/5173，ROS2 用 8001/5174；`rosbridge` 端口也要区分。
-- **分别核对库路径**，两线独立配置 `DATABASE_URL`。ROS2 [模型](mes_web_ros2/ros_mes_hou/app/db/models.py)已按 V2 定义，[启动流程](mes_web_ros2/ros_mes_hou/app/main.py)会执行 `create_all()` 和 `ensure_schema()`，不能据此迁移 V1 数据。根目录两份 ROS2 建库脚本并存，差异及待决事项见 [ROS2 入口](mes_web_ros2/AGENTS.md)。不要用启动服务来探测库结构。
+- **分别核对库路径**：ROS2 默认库已统一为仓库根 `ros_database.db`（与 ROS1 同文件、结构不同，不可同时运行），可用 `DATABASE_URL` / `PROJECT_ROOT` 覆盖。ROS2 [模型](mes_web_ros2/ros_mes_hou/app/db/models.py)已按 V2 定义，[启动流程](mes_web_ros2/ros_mes_hou/app/main.py)先只读防呆（拦截旧 ROS1(V1) 结构库与未初始化空库），再执行 `create_all()` 和 `ensure_schema()`，不能据此迁移 V1 数据。根目录唯一 ROS2 建库入口是 `sqlite_create_ros2.py`（原 `sqlite_create_v2.py` 已删除），详见 [ROS2 入口](mes_web_ros2/AGENTS.md)。不要用启动服务来探测库结构。
 - **别跨线复制粘贴当“同步”**：跨线同步走移植清单，逐条确认语义。

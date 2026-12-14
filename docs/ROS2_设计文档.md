@@ -17,7 +17,7 @@
 | ROS2 版本 | ROS2 Jazzy（重构目标） |
 | 硬件平台 | 5 臂 × 3 轴（J1 旋转 / J2 摆动 / J3 伸缩），共 15 轴 |
 | 总线协议 | CAN 2.0B，29 位扩展帧，500 kbps |
-| 数据库 | SQLite（ROS1: `ros_database.db` / ROS2: `ros_database_v2.db`） |
+| 数据库 | SQLite（ROS1/ROS2 默认均为仓库根 `ros_database.db`，结构不同，不可同时运行；ROS2 唯一建库入口 `sqlite_create_ros2.py`） |
 | Web 桥接 | rosbridge_websocket 端口 9010（两线共用，不可同启） |
 
 **核心结论：ROS2 重构不改变业务逻辑，只解决三件事：**
@@ -193,7 +193,7 @@ feedback_node（换算后）
 
 | 项目 | ROS1 | ROS2 | 差异说明 |
 |------|------|------|---------|
-| 数据库文件 | `ros_database.db` | `ros_database_v2.db` | 两线独立，不共用 |
+| 数据库文件 | `ros_database.db` | `ros_database.db` | 默认仓库根同文件，表结构不同，不可同时运行；ROS2 建库入口 `sqlite_create_ros2.py` |
 | 表名命名 | snake_case（`sensor_log`, `can_event_log`） | CamelCase（`Sensor_logs`, `Can_event_log`） | 跨线抄 SQL 需注意表名 |
 | 主键 | 部分表联合主键 | 统一自增主键 `*_id` | ROS2 表 `Point_data_id`, `Calculation_id` |
 | 时间精度 | 秒级 `YYYY-MM-DD HH:MM:SS` | 微秒级 `YYYY-MM-DD HH:MM:SS.ffffff` | 避免同秒同 sensor_ID 主键冲突 |

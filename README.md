@@ -28,17 +28,18 @@
 | `ros2_robot_control_backend/` | ROS2（rclpy）迁移副本，未作为现网入口；部分脚本/launch 仍保留 ROS1 写法 | ROS2 · rclpy（迁移中） |
 | `docs/` | 双方共享的接口契约、ROS/CAN 资料、跨系统报告及整仓历史归档 | — |
 | `deploy/` | 部署配置与说明（V1.1 指南见 `deploy/README_DEPLOY.md`；Ubuntu 一键安装 `install_all.sh`、自检 `check_deploy.sh`） | — |
-| `sqlite_create.py` | 首次部署的数据库初始化脚本（种子数据 + 部分建表，生成仓库根 `ros_database.db`）；表结构以 `models.py` 为准，缺失的表由后端启动时补建 | Python · SQLite |
+| `sqlite_create.py` | ROS1 首次部署的数据库初始化脚本（种子数据 + 部分建表，生成仓库根 `ros_database.db`）；表结构以 `models.py` 为准，缺失的表由后端启动时补建 | Python · SQLite |
+| `sqlite_create_ros2.py` | ROS2 线唯一建库入口（生成仓库根 `ros_database.db`，含 V2 种子数据；与 ROS1 同文件、结构不同，不可同时运行；原 `sqlite_create_v2.py` 已删除） | Python · SQLite |
 
 ### 两条前后端线
 
-ROS1 与 ROS2 的前后端已拆成两个独立目录，代码互不引用、数据库互不共用、端口互不冲突，可同时运行。
+ROS1 与 ROS2 的前后端已拆成两个独立目录，代码互不引用、端口互不冲突；默认数据库同为仓库根 `ros_database.db`（表结构不同，二选一运行，不可同时启动）。
 
 | 项目 | `mes_web/`（ROS1 线） | `mes_web_ros2/`（ROS2 线） |
 |---|---|---|
 | 后端端口 | 8000 | 8001 |
 | 前端端口 | 5173 | 5174 |
-| 数据库 | 根 `ros_database.db` | 根 `ros_database_v2.db` |
+| 数据库 | 根 `ros_database.db` | 根 `ros_database.db`（与 ROS1 同文件、结构不同，不可同时运行） |
 | `ROS_VERSION` | 1 | 2 |
 | `ROS_SCRIPTS_DIR` | `robot_control_backend/scripts` | `ros2_robot_control_backend/scripts` |
 | 定位 | 当前主力开发 | 并行推进，进度见移植清单 |
@@ -93,7 +94,7 @@ npm run dev
 
 ### ROS2 线启动（端口 8001 / 5174）
 
-ROS2 线的 `venv/`、`node_modules/` 未随目录复制，首次需自行安装。`.env` 与 `.env.development` 已预置好 ROS2 配置，无需改代码。
+ROS2 线的 `venv/`、`node_modules/` 未随目录复制，首次需自行安装。`.env` 与 `.env.development` 已预置好 ROS2 配置，无需改代码。首次初始化数据库请在仓库根执行 `python sqlite_create_ros2.py`（唯一 ROS2 建库入口，生成仓库根 `ros_database.db`）；启动前只读防呆会拒绝旧 ROS1(V1) 结构库与未初始化空库。
 
 ```powershell
 # 后端（首次先建 venv 并装依赖）
@@ -110,7 +111,7 @@ npm install
 npm run dev          # 起在 5174
 ```
 
-两条线可同时运行，互不干扰。ROS2 线当前进度与阻塞项见 [ROS2 移植清单](mes_web_ros2/docs/ROS2_移植清单.md)。
+两条线端口不冲突，但默认共用仓库根 `ros_database.db`（结构不同），只能二选一运行。ROS2 线当前进度与阻塞项见 [ROS2 移植清单](mes_web_ros2/docs/ROS2_移植清单.md)。
 
 ## 文档索引
 
