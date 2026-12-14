@@ -211,6 +211,13 @@ def create_tracing_record(
     return record
 
 
+def begin_sqlite_write_lock(db: Session):
+    """SQLite 默认 SELECT 不开启写事务。在首次业务查询前取得写锁，避免校验与写入之间的 TOCTOU。"""
+    conn = db.connection()
+    if conn.dialect.name == "sqlite" and not conn.connection.driver_connection.in_transaction:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+
+
 @router.post("/create")
 def create_task(
     data: TaskCreate,
@@ -220,6 +227,26 @@ def create_task(
     if not data.Taskname or not data.Taskname.strip():
         raise HTTPException(status_code=400, detail="任务名称不能为空")
 
+    try:
+        begin_sqlite_write_lock(db)
+        task = _create_task_locked(db, data, current_user)
+        db.commit()
+        db.refresh(task)
+        return {
+            "code": 200,
+            "message": "创建任务成功",
+            "data": task_to_dict(task),
+        }
+    except Exception:
+        db.rollback()
+        raise
+
+
+def _create_task_locked(
+    db: Session,
+    data: TaskCreate,
+    current_user: models.User,
+):
     _validate_active_workflow(db, data.Workflow_ID)
     initial_status = (
         TASK_STATUS_ASSIGNED
@@ -237,16 +264,8 @@ def create_task(
         del_flag=False,
         Notes=data.Notes.strip() if data.Notes else None,
     )
-
     db.add(task)
-    db.commit()
-    db.refresh(task)
-
-    return {
-        "code": 200,
-        "message": "创建任务成功",
-        "data": task_to_dict(task),
-    }
+    return task
 
 
 @router.get("/list")
@@ -321,6 +340,27 @@ def update_task(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
+    try:
+        begin_sqlite_write_lock(db)
+        task = _update_task_locked(db, task_id, data, current_user)
+        db.commit()
+        db.refresh(task)
+        return {
+            "code": 200,
+            "message": "更新任务成功",
+            "data": task_to_dict(task),
+        }
+    except Exception:
+        db.rollback()
+        raise
+
+
+def _update_task_locked(
+    db: Session,
+    task_id: int,
+    data: TaskUpdate,
+    current_user: models.User,
+):
     task = db.query(models.Task).filter(
         models.Task.Task_ID == task_id,
         models.Task.del_flag == False,
@@ -372,15 +412,7 @@ def update_task(
         current_user.User_ID,
         "编辑任务",
     )
-
-    db.commit()
-    db.refresh(task)
-
-    return {
-        "code": 200,
-        "message": "更新任务成功",
-        "data": task_to_dict(task),
-    }
+    return task
 
 
 @router.delete("/{task_id}")
@@ -589,10 +621,7 @@ def dispatch_task(
     current_user: models.User = Depends(get_current_user),
 ):
     try:
-        # SQLite 默认 SELECT 不开启写事务。先取得写锁，再复查目标与全部运行项。
-        conn = db.connection()
-        if conn.dialect.name == "sqlite" and not conn.connection.driver_connection.in_transaction:
-            conn.exec_driver_sql("BEGIN IMMEDIATE")
+        begin_sqlite_write_lock(db)
         result = _dispatch_locked(db, task_id, current_user)
         db.commit()
         return result

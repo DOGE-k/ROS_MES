@@ -10,6 +10,7 @@ from app.api.endpoints.task import (
     TASK_STATUS_PAUSED,
     TASK_STATUS_RUNNING,
     TASK_STATUS_UNASSIGNED,
+    begin_sqlite_write_lock,
 )
 from app.db import models
 from app.db.database import get_db
@@ -439,6 +440,17 @@ def delete_workflow(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
+    try:
+        begin_sqlite_write_lock(db)
+        result = _delete_workflow_locked(db, workflow_id)
+        db.commit()
+        return result
+    except Exception:
+        db.rollback()
+        raise
+
+
+def _delete_workflow_locked(db: Session, workflow_id: int):
     wf = (
         db.query(models.Workflow)
         .filter(
@@ -481,8 +493,6 @@ def delete_workflow(
     for rel in relations:
         rel.del_flag = True
         rel.Modifytime = datetime.now(timezone.utc)
-
-    db.commit()
 
     return {
         "code": 200,

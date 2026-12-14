@@ -13,6 +13,12 @@
 
 ---
 
+## 2026-12-14（PR #62 追加修复：工作流删除与任务绑定/改绑的 SQLite 并发 TOCTOU，已完成，未合并）
+
+- 基线 `de01ea1`（PR #62 未合并，本任务不合并）。文件型 SQLite 开启外键 + 两个独立连接/HTTP 请求交错复现（`probe.py` 删除先到、`reverse.py` 绑定先到）：修复前 4 组（删除先到×新建 14、删除先到×改绑 15、新建先到×删除 14、改绑先到×删除 15）双方均返回 200，终态留下 `Status=0` 任务指向 `Del_flag=1` 工作流，外键检查为空。
+- 修复：在 `task.py` 提取 `begin_sqlite_write_lock(db)`（与 `dispatch_task` 同一套 `BEGIN IMMEDIATE`），并让 `create_task`、`update_task` 与 `workflow.py` 的 `delete_workflow` 在首次业务查询前取得写锁，锁内重新读取/校验后提交，异常回滚；`dispatch_task` 复用同一助手。不改数据库结构、不加字段/表。修复后同脚本复现：删除先到场景删除 200、迟到新建/改绑 409；绑定先到场景新建/改绑 200、迟到删除 409，`PRAGMA foreign_key_check` 为空，不再残留孤儿任务。
+- 新增 `tests/test_task_workflow_concurrency.py`（文件型 SQLite + 真实双连接/HTTP，4 项）：`test_delete_first_then_create_rejects_late_binding`、`test_create_first_then_delete_rejects_late_deletion`、`test_delete_first_then_rebind_rejects_late_update`、`test_rebind_first_then_delete_rejects_late_deletion`，均断言不存在 `Status=0` 且指向软删工作流的任务。默认环境实测：`pytest tests -q` 419 passed + 811 subtests、`python -m unittest discover -s tests` 417 OK；前端未改动未重跑（基线 203）；`python tools/check_docs.py --worktree` 0 错误；`git diff --check` 通过。同步[接口文档](ROS_MES_前后端接口字段文档.md) §9.2 并发说明与[移植清单](ROS2_移植清单.md)。未测项：未操作真实数据库、未接真实 ROS/硬件、未合并 PR。
+
 ## 2026-12-14（PR #62 复核修复：软删工作流后的任务生命周期与在用工作流删除拦截，已完成，未合并）
 
 - 基线 `51a81ae`（PR #62 未合并，本任务不合并）。隔离合成 SQLite（`PRAGMA foreign_keys=ON`）+ FastAPI `TestClient` 真实 HTTP 复现：创建任务 A→10、B→11，启动 A 后 `DELETE /api/workflow/10` 返回 200，随后暂停 A、调度 B、结束 A 全部 409，终态 A=2、B=0；对照 `main` `e3c2f91` 同一序列暂停/调度/结束均 200，终态 A=3、B=2，追踪写入原编号 10/11。确认该阻塞为 PR #62 引入的回归。
