@@ -5,6 +5,7 @@ import type {
 	DrawingFileContent,
 	DrawingForm,
 	DrawingItem,
+	DrawingPreview3D,
 	FineTuningConfigItem,
 	FineTuningItem,
 	LoginForm,
@@ -256,6 +257,13 @@ export const sendCoordination = sendCoordinate;
 export const saveFineTuningConfig = saveFineTuningConfigApi;
 
 // ==================== 图纸管理 ====================
+export function getDrawingPreview3DApi(drawingId: number) {
+	return request<any, ApiResponse<DrawingPreview3D>>({
+		url: `/drawing/${drawingId}/preview-3d`,
+		method: 'get',
+	});
+}
+
 export function getDrawingListApi(params?: Record<string, any>) {
 	return request<any, ApiResponse<DrawingItem[]>>({
 		url: '/drawing/',

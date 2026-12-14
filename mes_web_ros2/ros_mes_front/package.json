@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "test:drawing": "node --test tests/drawing-manage.test.mjs",
+    "test:drawing": "node --test tests/drawing-manage.test.mjs tests/drawing-preview.test.mjs",
     "test:device-task": "node --test tests/device-task.test.mjs",
     "test:finetuning": "node --test tests/finetuning-debug.test.mjs tests/emergency-stop.test.mjs tests/control-auth.test.mjs tests/connection-settings.test.mjs tests/local-stop-panel.test.mjs tests/drawing-baseline.test.mjs tests/can-and-overlimit.test.mjs",
     "build": "vue-tsc --noEmit -p tsconfig.app.json && vue-tsc --noEmit -p tsconfig.node.json && vite build --configLoader runner",
@@ -19,11 +19,13 @@
     "element-plus": "^2.13.6",
     "pinia": "^3.0.4",
     "qs": "^6.15.0",
+    "three": "^0.187.0",
     "vue": "^3.5.30",
     "vue-router": "^5.0.4"
   },
   "devDependencies": {
     "@types/node": "^24.12.0",
+    "@types/three": "^0.187.0",
     "@vitejs/plugin-vue": "^5.2.4",
     "@vue/tsconfig": "^0.9.0",
     "typescript": "~5.9.3",

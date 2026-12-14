@@ -13,6 +13,25 @@
 
 ---
 
+## 2026-12-14（ROS2 图纸管理 3D 离线预览前端移植与 10.0 cm 零位网格校准，已完成，未合并）
+
+- 基线 `origin/main` `8a73264cf0f86bb44551b81ee151f6905990e4ec`（独立分支 `feat/ros2-frontend-3d-preview`，待交叉复核，不合并）。来源为 ROS1 `a7f230af0b15328ac51d5c4ad376f2179d432c28`（PR #54），接口契约与几何参数严格对齐 ROS2 后端 PR #64（`origin/DOGE-k/ros2-3d-control-backend` `009b046c70f37379dda46122e1b007b36833789a`）。本次未触碰 `mes_web/`、`mes_web_ros2/ros_mes_hou/`、ROS 侧目录、任何 `.db`/`.env` 以及并行移植中的 `FineTuningPage.vue`、`ModuleManagement.vue`、`MainPage.vue`、`stores/fineTuningSession.ts`。
+- **契约与界面移植**：
+  - `src/api/types.ts` 与 `src/api/rosApi.ts`：新增 `DrawingPreview3D` / `DrawingPreviewModuleItem` / `DrawingPreviewArmItem` 类型与 `getDrawingPreview3DApi(drawingId)`（调用 `GET /api/drawing/{drawing_id}/preview-3d`，走 Bearer 鉴权，无请求体、无写入）。
+  - `src/components/Main/DrawingManage/DrawingManage.vue`：操作列放宽至 `348px` 并异步懒加载 `Drawing3DPreviewDialog.vue`（「3D 预览」按钮）。
+  - `Drawing3DPreviewDialog.vue`、`drawingPreviewHelper.ts`、`drawingPreviewScene.ts`、`drawingPreview.css`：纯只读离线仿真预演（不引入 `rosbridge`、不下发任何指令，顶部固定离线仿真提示）；统一使用 `module_id + arm_index`（`M{module_id}-{arm_index}`）作为渲染与姿态键，避免跨格重复 `unit_id`（`32/64/96/128/160`）冲突；界面显式区分逻辑网格编号（首格 `17` 非硬件 SEG `0~14`）与 ROS2 臂序号对应关系（`arm_index 1~5` → ROS2 臂 `21~25`）；兼容 `no_material`/`unreachable` 的 `null` 目标与三轴角；手动调参支持 ROS2 摆动范围 `-swing_max_deg ~ +swing_max_deg`（`±20°`）；新增 `formatPreviewError()` 稳健解析字符串及 FastAPI 422 数组型 `detail` 错误响应，不崩溃。
+- **本地网格与 ROS2 `10.0 cm` 零位/极限行程无穿模校准**：
+  - 移植 `public/sim/arm_meshes.json` 至 `mes_web_ros2/ros_mes_front/public/sim/arm_meshes.json`，安装 `three@^0.187.0` 与 `@types/three@^0.187.0` 并更新 `package-lock.json`。
+  - 实测解包原 CAD 网格发现：`3_Link` 原杆顶 `11.98 cm`（加 `0.5 cm` 垫片为 `12.48 cm`，相对 ROS2 `10.0 cm` 零位差 `-2.48 cm`），而 `2_Link` 外套筒顶部高达 `11.48 cm`。在 ROS2 `10.0 cm` 零位（极限 `8.0 ~ 12.0 cm`）下若仅平移 `3_Link`，`2_Link` 将在零位、单点 `[[0,0,0]]`（`11.0 cm`）与 `j3=-20 mm`（`8.0 cm`）处严重穿入吸盘与工件，且 `3_Link` 底部在 `-20 mm` 时会穿出套筒底部进入基座。
+  - `drawingPreviewArm.ts` 改为按 `module_spec` 极限下限（`8.0 cm`）与 `0.5 cm` 垫片自适应等比缩放底座/肩部/套筒（`bodyScale = 0.6359`，`scaledPivotZ = 2.5690 cm`，套筒顶 `7.300 cm`），并匹配 `3_Link` 有效杆长（`5.0516 cm`），同时保持 `j3Group` 原点对齐吸盘底面、不吸附 `target_cm`，仅由 `(j1_deg, j2_deg, j3_mm)` 刚体正运动学驱动。
+- **离线验证结果**（Node + Three.js 离线单测与 TypeScript/Vite 构建）：
+  - `tests/drawing-preview.test.mjs` 实测（7 项，含 224 组 `j1×j2×j3` 全包络网格校验）：零位 `[5, 25, 10]`、单点 `[[0,0,0]]` `j3=+10 mm` `[5, 25, 11]`、极限 `j3=-20 mm`（`8.0 cm`）/`+20 mm`（`12.0 cm`）及 `j2=±20°` 运动学最大误差 `maxXY = 5.96e-15 cm`、`maxZ = 1.78e-15 cm`；套筒顶距吸盘底最小净空 `+0.2000 cm`、杆底在套筒内最小咬合 `+0.6564 cm`、杆底距套筒底最小余量 `+0.3564 cm`、连杆世界最低 `Z` 为 `1.1625 cm`（套筒）/`2.4128 cm`（伸缩杆）、套筒横向最大半径 `3.9240 cm < 5.0 cm`（无相邻臂干涉）。
+  - 全量前端测试与构建：`npm run test:drawing` 19/19 通过、`npm run test:device-task` 5/5 通过、`npm run test:finetuning` 186/186 通过（总计 210/210，0 失败）；`npm run build`（`vue-tsc` 两份配置 + `vite build`）0 错误通过。
+  - 仓库文档核查：`tools/check_docs.py`（含 `--worktree`）0 错误、`git diff --check` 通过。同步更新[ROS2 移植清单](ROS2_移植清单.md)（标记「图纸管理 3D 离线预览」为进行中并在「二、已完成」单列前端已完成范围）。
+- ??? 待验证项：后端 PR #64 尚未合入 `main`，本次未启动真实后端进行在线 HTTP 联调，未在真实浏览器中目视核验 WebGL 渲染效果，也未接入真实 ROS2 节点或真机硬件。
+
+---
+
 ## 2026-12-14（ROS2 启动防呆、根路径识别与 v2 建库契约测试，已完成，未合并）
 
 - 基线 `f0fb452`（已含 Ryan 删除 `sqlite_create_v2.py`、`sqlite_create_ros2.py` 回退 `<仓库根>/ros_database_v2.db` 与 ROS1 库名/23 表守卫；PR 未合并，本任务不合并）。本分支按用户拍板的 v2 口径重做，未改库名，未修改 `sqlite_create_ros2.py`、`sqlite_create.py`、ROS 侧、`deploy/`、`mes_web/` 或真实数据库。
