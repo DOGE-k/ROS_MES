@@ -13,6 +13,55 @@
 
 ---
 
+## 2026-12-15（PR #65 登录身份变更后的工作台隔离，前端已完成，未合并）
+
+- 复核基线 `9e9ca8c`。新登录、显式退出和当前 401 统一清理工作流与快照，隔离旧组件、旧请求及跨标签身份变化。用户管理先核对管理员权限，资料失败可重试，不加载未授权列表。见[接口说明 §2.8、§9.1](ROS_MES_前后端接口字段文档.md)和[移植清单](ROS2_移植清单.md)。
+- 仅用本次登录的内存进度或本账号在当前标签页登记的快照核对会话。首次绑定快照用 null 避免误判为旧版累计。无新增接口、持久化数据字段或 ROS 契约变更。
+- 离线微调 251/251、图纸 12/12、设备任务 5/5，两个 vue-tsc 和 Vite 通过，有大分块提示。Chrome 使用拦截请求和替身 WS 验证 500、断网、401、显式退出、直接登录、跨标签登录、同账号返回及保持开关。B 无旧绑定，未发 A 的恢复请求。
+- ??? 后端会话归属与真实多账号鉴权待独立验证。#66 汇合时保留请求发出前身份检查、登录代次与旧令牌过滤、当前 401 清理和预览错误处理。未接真实服务或硬件。
+
+## 2026-12-14（PR #65 合入 #64 基线后复核，软件已完成，未合并）
+
+- 合入 main `308fd388`，保留两侧登记。会话卡片直接恢复与绑定互斥，连接切换释放旧操作，旧登录的带令牌请求迟到 401 不再清除新登录。同步[接口说明](ROS_MES_前后端接口字段文档.md)、[反馈边界](后端与ROS接口对接状态清单.md)和[移植清单](ROS2_移植清单.md)。
+- 离线真实组件脚本覆盖 03 恢复中卸载、无坐标 0/14 与网格 3 混绑、同臂 21 不连续行号、完成 +20° 后未完成轴再移动 +2°，累计 +20°、实测 +22°。Chrome 离线拦截全部请求，模拟绑定进入 02/03 后刷新均回 01，旧 02 地址也回 01。
+- 锁文件安装后微调 247/247、图纸 12/12、设备任务 5/5，两份 vue-tsc 和 Vite 通过，有大分块提示。
+- ??? 未接真实认证、ROS、硬件或生产服务。#66 合入时需复验共享 request.ts 的登录清理与预览请求。
+
+---
+
+## 2026-12-14（PR #65 复核修复：退出/401 防卸载回写、`/resume` 并发代次、卸载异步守卫、关保持 F5 语义与 V2 测试替身对齐，已完成，未合并）
+
+- **基线与边界**：基于 `feat/ros2-frontend-workbench-port`（`9c3902fe`）完成 GPT 复核定位的 4 项 P1 并发/生命周期缺陷与 1 项 P2 测试替身对齐；仅改动 `mes_web_ros2/ros_mes_front/` 与本线两份文档（[移植清单](ROS2_移植清单.md)与本记录），未触碰 `mes_web/`、ROS2 后端 `ros_mes_hou/`、ROS 侧包或任何数据库/配置文件，无新增接口或数据库字段。
+- **1. [P1] 退出登录 / 401 防卸载与异步回写**：在 `stores/fineTuningSession.ts` 新增登录周期代次 `authEpoch`、`clearForLogout()` 及导出助手 `clearFineTuningSessionForLogout()`，为 `saveSnapshot`/`upsertTabWorkflow`/`updateTabStep`/`updateTabStep2`/`finishTabStep2Dispatch`/`saveTabFineTuningSnapshot` 增加 `expectedEpoch` 校验；`MainPage.vue` 的 `handleLogout()` 与 `utils/request.ts` 的 401/缺令牌路径在路由跳 `/login` 前先递增 `authEpoch` 并清空 `tabWorkflow` 与 `sessionStorage` 快照；`ModuleManagement.vue` 与 `FineTuningPage.vue` 在卸载及全部异步回调前核对 `authEpoch`，严禁注销/401 后回写进度或快照。
+- **2. [P1] `/resume` 迟到响应不覆盖新绑定会话**：`ModuleManagement.vue` 在首次需要恢复校验的 `loadInitialData()` 阶段于首个 `await` 前即置位 `sessionVerifyBusy`，模板同步禁用绑定按钮、臂卡片、步骤条与下一步按钮，`handleBindSingleArm()` 入口显式拦截 `sessionVerifyBusy || sessionVerifyError`；引入递增 `sessionOpSeq` 与 `initLoadSeq`，`verifyAndRestoreSession()` 与 `handleBindSingleArm()`/`handleResumeSessionDirect()`/`handleCloseSession()`/`handleConnectionChanged()` 在所有 `await` 后及异常分支严格比对代次与序号，丢弃迟到成功或报错响应。
+- **3. [P1] 离页卸载后阻断迟到定时器/WS/路由与重复下发**：`ModuleManagement.vue` 与 `FineTuningPage.vue` 统一维护 `isComponentUnmounted`、`mountedAuthEpoch` 与请求/配置代次；卸载后迟到的 `/resume` 绝不再启 `step2TickTimer`、开 WS 或触发 `router.replace`；`FineTuningPage.vue` 的 `confirmAdjustments()` 在提交前即以同一 `request_id` 写入活动档案与 `tabWorkflow` 实现同标签页返回轮询交接（不重复下发），卸载或代次失效后迟到返回立即中止且绝不再启 `batchTimer`、建 WS 或写回已清空 store。
+- **4. [P1] 关闭「会话保持」后 F5 冷刷新回归干净初始态**：明确区分同标签页内存交接（`tabWorkflow`）与冷刷新（全新 Pinia）；关闭会话保持时 `ModuleManagement.vue` 不向 URL 写 `step`/`session`（并清理残留 query），`FineTuningPage.vue` 退出步骤条也不拼写 `step`/`session`；冷刷新即使保留原 URL（如 `?step=2&session=...` 或 `/FineTuningPage?module_id=0&session=...&from_workbench=1`）在关保持时一律回到干净步骤 01，开启保持时正常恢复 02/03，并保留显式独立活动批次入口（如 `?batch_id=...` 或无 `session`/`from_workbench` 的直接模块入口）。
+- **5. [P2] 测试替身对齐 ROS2 V2 实际语义**：`tests/finetuning-debug.test.mjs` 默认夹具改用非连续行主键（`Unit_id: 101/105`）、臂号 `Arm_id: 21~25` 与失压/压力传感器 `31~35`（清除 ROS1 `32/64` 单位编号残留）；`tests/workbench-nav-restore.test.mjs` 对齐后端 `control_session.py:329-348` 的「最后追加模块作为顶层主模块」规则（`0 -> 3 -> 14` 主模块依次更新为 `14`，`bindings` 保持 `[0, 3, 14]`）。
+- **离线验证结果**（隔离单测与模拟替身，未接真实 ROS2 / 真机）：
+  - `npm run test:finetuning`：242/242 通过（含 `control-auth.test.mjs` 401 清理回归与 `workbench-nav-restore.test.mjs` 新增 10 项针对 P1-1~P1-4、P2-5 回归用例）。
+  - `npm run test:drawing`：12/12 通过；`npm run test:device-task`：5/5 通过（前端全量 10 份测试共 259/259 通过）。
+  - `npm run build`：`vue-tsc --noEmit -p tsconfig.app.json` 与 `tsconfig.node.json` 均 0 错误，`vite build` 成功（2355 modules）。
+  - `python tools/check_docs.py --worktree` 与 `--base origin/main --head HEAD` 0 错误、`git diff --check` 通过。
+- **??? 待验边界**：未接入真实 ROS2 / `rosbridge` / 物理设备现场验证；PR #65 仅推送更新不合并，待复核。
+
+---
+
+## 2026-12-14（ROS2 前端移植：微调总量累计、同轴实时位置同步、离页自动恢复与无网格坐标模块入口，已完成，未合并）
+
+- **基线与边界**：基于含 PR #63 的 `origin/main`（`8a73264`）在独立分支 `feat/ros2-frontend-workbench-port` 完成纯前端移植与适配，仅修改 `mes_web_ros2/ros_mes_front/` 与本线两份文档（[移植清单](ROS2_移植清单.md)与本记录）；未触碰 `mes_web/`、ROS2 后端 `ros_mes_hou/`、ROS 侧包及任何 `.db`/`.env` 文件，无新增后端接口字段或数据库表/字段（`tuningTotals` `schemaVersion: 2` 仅浏览器会话缓存）。完整保留 ROS2 V2 适配（`SEG 0~14` 防假值、`Unit_id`/`Arm_id (21~25)` 区分、失压 `31~35` 归属、CAN 鉴权 WS、无 `/module/seg_map`、后端 ISO 8601 `started_at` 兼容与 `vue-tsc` 零错误）。
+- **1. 微调总量累计升级（对照 ROS1 `4c4274118f58415b69dac84aec0929b81c3f3a83`）**：新增 `src/api/tuningTotals.ts`，更新 `FineTuningPage.vue` 与 `ModuleManagement.vue`；`recordTuningTotals()` 严格按 `step.status === 'completed' && step.outcome !== 'no_motion'` 逐轴累计，浏览器会话账本使用 `schemaVersion: 2` 与 `moduleId:seg:unitId` 键（含 `SEG 0` 与 V2 `Arm_id 21~25`），支持跨模块及多臂往返、重下图纸 `excludedBatchIds` 排除旧批次、中断半路失败轴撤销「未动」不虚加及调试实测固定原点证据链。
+- **2. 微调进度条同轴实时位置同步（对照 ROS1 `1f559e212838a59ddd9e33231235eee058e05ba9`）**：更新 `FineTuningPage.vue` 的 `batchPositionFeedback`、`applyAxisPositionFeedback()`、`batchAxisMatches()`、`stepProgressInfo()` 与 `batchSteps`，严格核对批次、SEG（含 0）、V2 臂号与轴归属及坐标系方向，两处 `started_at` 均沿用 ROS2 `parseStepStartedAtSeconds()` 兼容 ISO 8601 字符串，保留每秒批次轮询、等待起步、实时过期回退与待核实历史采样。
+- **3. 联调与微调离页自动恢复原步骤（对照 ROS1 `d82fe4e4557fa20eed41960df8a48613028863ff` / PR #44）**：更新 `stores/fineTuningSession.ts`、`ModuleManagement.vue`、`FineTuningPage.vue`、`MainPage.vue` 与 `FineTuningSessionSettings.vue`；落地同标签页内存 `tabWorkflow`（不套 `<keep-alive>`，F5 会话保持保持默认关闭），切侧边栏/浏览器后退返回先调 `POST /control/session/{id}/resume` 核对并按步骤自动恢复 02（含选图、四态下发、在途防重复与 `step2Baselines` 重置 `stableSince`）或 03（保留微调总量与实测总量），网络异常保留现场并支持重试核对，同 `revision` 事件不误清、`superseded` 清理旧孤儿快照且不跨会话迁移累计。
+- **4. 无网格坐标 / 矩阵外模块可见入口**：复核发现 `ModuleManagement.vue` 原 `loadInitialData()` 按 `gridCoords()` 过滤掉了无网格坐标模块（例如 `sqlite_create_ros2.py` 默认建库种子 `Module_id=0, Module_address='0'`）且 8×8 矩阵无法直选 `9~15` 坐标模块。现已保留全部未删模块，在左侧模块卡片下方新增「无网格坐标 / 矩阵外模块」可见入口并支持无网格模块自动默认选中、手动切换、绑定提交（无网格坐标传 `x: 0, y: 0` 与真实 `module_id` 对齐当前后端 `POST /module/` 的 `x/y` 必填整数校验；矩阵外 `9~15` 保留真实坐标）及同标签页离页恢复。
+- **离线验证结果**（均使用模拟消息与隔离测试替身，未连接真实 ROS2 / `rosbridge` / 真机设备）：
+  - `npm run test:finetuning`：231/231 通过（8 个文件，含新增 `tests/workbench-nav-restore.test.mjs` 与扩充后的 `finetuning-debug.test.mjs`、`can-and-overlimit.test.mjs`，已挂入 `package.json`）。
+  - `npm run test:drawing`：12/12 通过；`npm run test:device-task`：5/5 通过（前端全量 10 份测试共 248/248 通过）。
+  - `npm run build`：`vue-tsc --noEmit -p tsconfig.app.json`、`vue-tsc --noEmit -p tsconfig.node.json` 均 0 错误，`vite build` 通过（2355 modules）。
+  - 文档与卫生：`python tools/check_docs.py` 与 `python tools/check_docs.py --worktree` 0 错误、`git diff --check` 通过。
+- **??? 待验与契约备注**：未接入真实 ROS2 节点、硬件或真机现场联调；另备注后端 `POST /module/` 当前仍强制要求 `x`/`y` 非空整数，前端对无网格坐标模块按 `x=0, y=0` + 显式 `module_id` 兼容提交（已与后端 `module.py` / `control_session.py` 核对），后续如后端放宽无坐标模块 `x`/`y` 可空可再同步精简。
+
+---
+
 ## 2026-12-14（PR #64 交叉复核追加修复，后端已完成，未合并）
 
 - NumPy 延迟导入，缺包时 app.main 可导入，普通图纸详情 200、未登录预览 401、删除图纸 404、有效图预览 503。按节点 15/35 cm 阈值分轴摆放，覆盖负首格和边界，保留最外缘。核对十个几何默认值、会话与批次轮询日志级别。见[预览契约与两项评估](ROS2_图纸3D预览与控制日志.md)。
@@ -24,6 +73,8 @@
 - ROS1 `a7f230a`、`f1d2367`。登录只读当前 V2 图纸，校验版本归属、文件边界及点云。新增 NumPy 依赖，预览零位 10 cm，留空 1 cm，显示上限 30000。逐台确认、会话、作业图纸和批次拦截补日志。详见[预览契约、几何与兼容评估](ROS2_图纸3D预览与控制日志.md)。
 - #63 合入后隔离回归，默认 unittest 448 OK，pytest 450 passed + 842 subtests。ROS_VERSION=2 对预览、日志、模块、会话、作业和启动契约运行 74 passed + 42 subtests，其中 6 个旧协议用例显式固定 ROS1 夹具。未接 ROS 或实库。
 - ??? 前端静态资产、吸盘端点和现场方向待验。漂移比对、运行期外键和旧接口鉴权仅评估，另拆。无新增 ROS 消息、数据库字段、设计稿归档。
+
+---
 
 ## 2026-12-14（ROS2 启动防呆、根路径识别与 v2 建库契约测试，已完成，未合并）
 

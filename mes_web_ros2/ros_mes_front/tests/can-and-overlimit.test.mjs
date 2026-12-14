@@ -196,6 +196,12 @@ test('over-limit cmd_ack opens centered ElMessageBox.alert and stepProgressInfo 
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     sessionStorage: { getItem: () => null, setItem() {}, removeItem() {}, length: 0, key: () => null },
   });
+  sessionModule.useFineTuningSessionStore(container).upsertTabWorkflow({
+    sessionId: 's1',
+    connectionRevision: 0,
+    bindings: [{ module_id: 0, module_row_id: 100, device_id: 100, x: 1, y: 1, seg: 0, arm_ids: [21], unit_ids: [21] }],
+    step: 3,
+  });
 
   const scope = vue.effectScope();
   t.after(() => scope.stop());
@@ -261,6 +267,7 @@ test('over-limit cmd_ack opens centered ElMessageBox.alert and stepProgressInfo 
     '@/api/deviceEncoding': evaluate(read('../src/api/deviceEncoding.ts'), {}),
     '@/api/feedbackState': evaluate(read('../src/api/feedbackState.ts'), {}),
     '@/api/drawingBaseline': evaluate(read('../src/api/drawingBaseline.ts'), {}),
+    '@/api/tuningTotals': evaluate(read('../src/api/tuningTotals.ts'), {}),
     '@/stores/debugSettings': debugModule,
   }, {
     window: { location: { protocol: 'http:', host: 'localhost:5174' }, addEventListener() {}, removeEventListener() {} },
@@ -309,14 +316,14 @@ test('over-limit cmd_ack opens centered ElMessageBox.alert and stepProgressInfo 
   assert.ok(info);
   assert.equal(info.phaseLabel, '运动中');
   assert.equal(info.percent, 50);
-  assert.match(info.summary, /10\.00 \/ 15\.00mm/);
+  assert.match(info.summary, /5\.00 \/ 10\.00mm · 批次采样/);
   assert.match(info.elapsedText, /^已耗时 \d+s$/);
 });
 
 test('workbench hides held session when off, validates on resume, and supports ROS2 V2 SEG 0 binding/routing', async (t) => {
   const { descriptor } = parse(read('../src/components/Main/ModulePage/ModuleManagement.vue'));
 
-  const runWorkbench = async ({ sessionHoldEnabled, resumeResult }) => {
+  const runWorkbench = async ({ sessionHoldEnabled, resumeResult, devices }) => {
     const container = pinia.createPinia();
     pinia.setActivePinia(container);
     const warnings = [];
@@ -333,9 +340,10 @@ test('workbench hides held session when off, validates on resume, and supports R
       expires_at: null, invalidated_at: null, invalid_reason: null,
     };
     const localMap = new Map(sessionHoldEnabled ? [['mes.finetuning.session.settings', JSON.stringify({ enabled: true, ttlMinutes: 30 })]] : []);
+    const snapshots = new Map();
     const sessionModule = evaluate(read('../src/stores/fineTuningSession.ts'), { vue, pinia }, {
       localStorage: { getItem: (k) => (localMap.has(k) ? localMap.get(k) : null), setItem: (k, v) => localMap.set(k, v), removeItem: (k) => localMap.delete(k) },
-      sessionStorage: { getItem: () => null, setItem() {}, removeItem() {}, length: 0, key: () => null },
+      sessionStorage: { getItem: (k) => snapshots.get(k) ?? null, setItem: (k, v) => snapshots.set(k, v), removeItem: (k) => snapshots.delete(k), length: 0, key: () => null },
     });
     const debugModule = evaluate(read('../src/stores/debugSettings.ts'), { vue, pinia });
     const scope = vue.effectScope();
@@ -345,23 +353,23 @@ test('workbench hides held session when off, validates on resume, and supports R
       'vue-router': { useRoute: () => ({ query: {} }), useRouter: () => ({ push: (to) => navigations.push(to) }) },
       'element-plus': { ElMessageBox: { confirm: async () => {} }, ElMessage: { success() {}, info() {}, warning: (m) => warnings.push(m), error() {} } },
       '@/api/rosApi': {
-        getDeviceListApi: async () => [{ Device_ID: 0, Module_ID: 0, DeviceAddress: 17, ModuleAddress: '17' }],
+        getDeviceListApi: async () => devices ?? [{ Device_ID: 0, Module_ID: 0, DeviceAddress: 17, ModuleAddress: '17' }],
         getUnitsByDeviceApi: async (seg) => {
           unitQueries.push(seg);
-          return { data: [{ Unit_id: 10, Module_id: 0, Arm_id: 21, Unit_descript: '1号机械臂' }] };
+          return { data: [{ Unit_id: 10 + seg, Module_id: seg, Arm_id: 21, Unit_descript: '1号机械臂' }] };
         },
         createModule: async (payload) => {
           confirms.push(payload);
           return {
             code: 200,
             data: {
-              seg: 0,
+              seg: payload.module_id,
               session_id: 'sess-new',
               session: {
-                id: 'sess-new', module_id: 0, device_id: 100, x: 1, y: 1, seg: 0, unit_ids: [21],
+                id: 'sess-new', module_id: payload.module_id, device_id: 100 + payload.module_id, x: payload.x, y: payload.y, seg: payload.module_id, unit_ids: [21],
                 bindings: [
                   { module_id: 2, module_row_id: 102, device_id: 102, x: 1, y: 2, seg: 2, arm_ids: [22], unit_ids: [22] },
-                  { module_id: 0, module_row_id: 100, device_id: 100, x: 1, y: 1, seg: 0, arm_ids: [21], unit_ids: [21] },
+                  { module_id: payload.module_id, module_row_id: 100 + payload.module_id, device_id: 100 + payload.module_id, x: payload.x, y: payload.y, seg: payload.module_id, arm_ids: [21], unit_ids: [21] },
                 ],
               },
             },
@@ -373,6 +381,7 @@ test('workbench hides held session when off, validates on resume, and supports R
       '@/api/connectionSettings': { getConnectionSettings: async () => ({ data: { revision: 1, drawing_mode: 'skip' } }) },
       '@/api/deviceEncoding': evaluate(read('../src/api/deviceEncoding.ts'), {}),
       '@/api/drawingBaseline': evaluate(read('../src/api/drawingBaseline.ts'), {}),
+      '@/api/tuningTotals': evaluate(read('../src/api/tuningTotals.ts'), {}),
       '@/api/session': {
         SESSION_REASON_LABELS: { connection_changed: '连接设置已变更', expired: '已超过保持时长', corrupted_bindings: '绑定记录已损坏' },
         getControlSession: async () => { sessionReads += 1; return { data: { session: held } }; },
@@ -386,9 +395,14 @@ test('workbench hides held session when off, validates on resume, and supports R
       performance: { now: () => 1000 },
       setInterval: () => 1, clearInterval() {},
       console: { warn() {}, error() {}, log() {} },
-    }, 'Object.assign(module.exports, { heldSession, handleResumeSessionDirect, loadInitialData, currentModuleId, currentModuleSeg, currentModuleUnits, handleBindSingleArm, boundCountForCell, enterFineTuningForArm });'));
+    }, `Object.assign(module.exports, {
+      heldSession, handleResumeSessionDirect, loadInitialData, currentModuleId, currentModuleSeg, currentModuleUnits,
+      handleBindSingleArm, boundCountForCell, boundCountForModule, enterFineTuningForArm,
+      activeSessionId, sessionBindings, drawingOptions, selectedDrawingKey, handleDispatchDrawing,
+      ungriddedDevices, selectedStandaloneModuleId, selectStandaloneModule, currentCoordText,
+    });`));
     await page.loadInitialData();
-    return { page, warnings, navigations, confirms, unitQueries, getCounts: () => ({ sessionReads, resumeCalls }) };
+    return { page, warnings, navigations, confirms, unitQueries, held, snapshots, getCounts: () => ({ sessionReads, resumeCalls }) };
   };
 
   // 会话保持关闭：绝不拉取旧会话，且 SEG 0（Device_ID=0）正常加载 V2 机械臂并可绑定、跳转模块 0
@@ -423,6 +437,102 @@ test('workbench hides held session when off, validates on resume, and supports R
   assert.equal(stale.navigations.length, 0);
   assert.equal(stale.page.heldSession.value, null);
   assert.ok(stale.warnings.some((w) => w.includes('连接设置已变更')));
+
+  await t.test('a fresh drawing starts current totals and entering again preserves same-generation history', async () => {
+    const { page, snapshots, held } = await runWorkbench({ sessionHoldEnabled: true, resumeResult: { valid: true } });
+    const snapshotKey = 'mes.finetuning.session.snapshot.sess-old';
+    snapshots.set(snapshotKey, JSON.stringify({
+      tuningTotals: { 21: { generation: 'old', sent: { 'done:rotation': 5 } } },
+      armProfiles: { 1: { unitId: 21, batch: { id: 'marked-no-motion', seg: 0 } } },
+    }));
+    page.activeSessionId.value = held.id;
+    page.sessionBindings.value = held.bindings;
+    page.drawingOptions.value = [{ drawingId: 7, drawingName: 'drawing', drawingSource: 'database' }];
+    page.selectedDrawingKey.value = 'database:7';
+    await page.handleDispatchDrawing();
+    page.enterFineTuningForArm();
+
+    const first = JSON.parse(snapshots.get(snapshotKey));
+    const totals = first.tuningTotals['0:0:21'];
+    assert.equal(totals.generation, first.drawingBaselines[21].generation);
+    assert.equal(totals.schemaVersion, 2);
+    assert.deepEqual(totals.sent, {});
+    assert.deepEqual(totals.excludedBatchIds, ['done', 'marked-no-motion']);
+
+    delete totals.schemaVersion;
+    totals.sent['legacy:rotation'] = 5;
+    snapshots.set(snapshotKey, JSON.stringify(first));
+    page.enterFineTuningForArm();
+    assert.deepEqual(JSON.parse(snapshots.get(snapshotKey)).tuningTotals['0:0:21'], totals);
+  });
+
+  await t.test('a workbench drawing starts separate ledgers for every bound module, SEG and arm', async () => {
+    const { page, snapshots, held } = await runWorkbench({ sessionHoldEnabled: true, resumeResult: { valid: true } });
+    const key = 'mes.finetuning.session.snapshot.sess-old';
+    page.activeSessionId.value = held.id;
+    page.sessionBindings.value = [...held.bindings, { module_id: 1, device_id: 101, seg: 1, unit_ids: [21, 22] }];
+    page.drawingOptions.value = [{ drawingId: 7, drawingName: 'drawing', drawingSource: 'database' }];
+    page.selectedDrawingKey.value = 'database:7';
+    await page.handleDispatchDrawing();
+    page.enterFineTuningForArm(0, 21);
+
+    const first = JSON.parse(snapshots.get(key));
+    const generation = first.drawingBaselines[21].generation;
+    for (const scope of ['0:0:21', '1:1:21', '1:1:22']) {
+      assert.equal(first.tuningTotals[scope].generation, generation);
+      assert.deepEqual(first.tuningTotals[scope].sent, {});
+    }
+    first.tuningTotals['1:1:21'].sent['old:rotation'] = 5;
+    first.armProfiles = { 3: { unitId: 21, batch: { id: 'old-partial', module_id: 1, seg: 1 } } };
+    snapshots.set(key, JSON.stringify(first));
+    page.enterFineTuningForArm(1, 22);
+    assert.equal(JSON.parse(snapshots.get(key)).tuningTotals['1:1:21'].sent['old:rotation'], 5);
+
+    await page.handleDispatchDrawing();
+    page.enterFineTuningForArm(0, 21);
+    const next = JSON.parse(snapshots.get(key));
+    assert.notEqual(next.tuningTotals['1:1:21'].generation, generation);
+    assert.deepEqual(next.tuningTotals['1:1:21'].sent, {});
+    assert.deepEqual(next.tuningTotals['1:1:21'].excludedBatchIds, ['old', 'old-partial']);
+    assert.deepEqual(next.tuningTotals['0:0:21'].excludedBatchIds, []);
+  });
+
+  await t.test('modules without grid coordinates or outside 8x8 matrix remain visible, selectable and bindable', async () => {
+    const seedOnly = await runWorkbench({
+      sessionHoldEnabled: false,
+      resumeResult: { valid: false, reason: 'missing', session: null },
+      devices: [
+        { Device_ID: 0, Module_ID: 0, DeviceAddress: 0, ModuleAddress: '0', Moduledescript: '一号模块' },
+        { Device_ID: 3, Module_ID: 3, DeviceAddress: (10 << 4) | 12, ModuleAddress: String((10 << 4) | 12), Moduledescript: '矩阵外模块' },
+      ],
+    });
+    assert.equal(seedOnly.page.ungriddedDevices.value.length, 2);
+    // 仅有无网格坐标模块时，默认自动选中首个可用模块（SEG 0）
+    assert.equal(seedOnly.page.selectedStandaloneModuleId.value, 0);
+    assert.equal(seedOnly.page.currentModuleId.value, 0);
+    assert.equal(seedOnly.page.currentModuleSeg.value, 0);
+    assert.equal(seedOnly.page.currentCoordText.value, '(无网格坐标)');
+    assert.equal(seedOnly.page.currentModuleUnits.value.length, 1);
+
+    await seedOnly.page.handleBindSingleArm();
+    assert.equal(seedOnly.confirms.length, 1);
+    assert.equal(seedOnly.confirms[0].module_id, 0);
+    assert.equal(seedOnly.confirms[0].x, 0);
+    assert.equal(seedOnly.confirms[0].y, 0);
+    assert.equal(seedOnly.page.boundCountForModule(0), 1);
+
+    // 切换到矩阵外坐标 (10,12) 模块（SEG 3），保留真实坐标提交
+    seedOnly.page.selectStandaloneModule(3);
+    await vue.nextTick();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(seedOnly.page.currentModuleId.value, 3);
+    assert.equal(seedOnly.page.currentCoordText.value, '(10,12)');
+    await seedOnly.page.handleBindSingleArm();
+    assert.equal(seedOnly.confirms.length, 2);
+    assert.equal(seedOnly.confirms[1].module_id, 3);
+    assert.equal(seedOnly.confirms[1].x, 10);
+    assert.equal(seedOnly.confirms[1].y, 12);
+  });
 });
 
 test('router guard protects FineTuningPage while preserving login, SEG 0 session, and SEG 0 batch recovery', () => {
