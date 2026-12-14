@@ -68,7 +68,7 @@
 | 2026-12-13 | ➖ ROS1 检查入口与多行提交标记 | `65eb594cbfa5a90e597b74baef972ef720c8b7d6` | [ROS1 规则](../../mes_web/AGENTS.md)仅补充运行和标记说明，ROS2 入口已单独更新，无业务功能需移植。 |
 | 2026-12-13 | ➖ ROS1 文档维护 V1.1 第 0、1 阶段 | `12a0fff834b3c2d3462c6a30ee91b75ec82a8b7d` | [ROS1 规则](../../mes_web/AGENTS.md)和记录更新，ROS2 入口已单独核对，无业务功能需要移植。 |
 | 2026-12-13 | ➖ ROS1 图纸管理 3D 预览设计稿入库 | `12a0fff834b3c2d3462c6a30ee91b75ec82a8b7d` | [设计稿](../../mes_web/docs/图纸管理3D预览功能设计方案.md)尚未实施，本次无功能移植。后续如实施，按实际改动另行登记。 |
-| 2026-12-13 | ➖ 归档 ROS1 设备告警设计稿 | `12a0fff834b3c2d3462c6a30ee91b75ec82a8b7d` | [原稿](../../mes_web/docs/archive/设备告警事件前端可见化设计.md)归档并校正 ROS1 现行 CAN 与告警卡片说明。无功能变更，无需移植。ROS2 同名文档保留原位，原有 CAN 前端待办不变。 |
+| 2026-12-13 | ➖ 归档 ROS1 设备告警设计稿 | `12a0fff834b3c2d3462c6a30ee91b75ec82a8b7d` | [原稿](../../mes_web/docs/archive/设备告警事件前端可见化设计.md)归档并校正 ROS1 现行 CAN 与告警卡片说明。无功能变更，无需移植。ROS2 同名文档保留原位；其 CAN 前端（顶栏胶囊/断线弹窗）已于 2026-12-14 完成，见上方「全局 CAN 连接状态前端」条目。 |
 | 2026-12-12 | ✅ 【上真机前 P0】`SEG 0` 局部停 422 修复（软件） | ➖ ROS2 专项 | `stop_holds.py` 与 `control.py` 统一停机和清锁的 SEG 0～14 校验，15 保留。侧栏、已登记坐标入口及微调页保留 0，按臂号定位轴。隔离 API 验证读取、拦截、清除、失败留锁、权限和目标隔离，现场待验。 |
 | 2026-12-12 | ✅ 【上真机前 P0】失压传感器编号归属修复（软件） | ➖ ROS2 专项 | `normalizer.py` 与 `finetuning_batch.py` 使用 ROS2 契约，将压力 31～35 分别对应机械臂 21～25。按发布格式模拟验证五臂、同 SEG 中止、跨臂与跨 SEG 隔离，真实报文及设备保护待验。 |
 | 2026-11-24 | **前后端分线（`mes_web` / `mes_web_ros2`）** | 本次 | 整目录复制 186 文件；端口 8000/5173 → 8001/5174；独立库 `ros_database_v2.db`；`ROS_VERSION=2`；`vite.config.ts` 支持 `VITE_DEV_PORT` |
@@ -165,7 +165,7 @@
 | **`Tasks_tracing.operate_type`** | ✅ | 用户提供Excel已列出0~6操作码，模型字段类型及说明已对齐 |
 | **`Tasks.Status` 语义** | ✅ | 2026-12-14 已完成 V2 整数五态（0待分配/1已分配/2进行中/3已完成/4已暂停）及 `Tasks_tracing` `Operate_type`（0~6）前后端适配与单元测试（保留原 JSON 键。追踪工作流列可空性单独获批，旧四态升级仍需核查） |
 | **V2 库防误对齐** | ✅ | 模型已为V2，专用拒绝护栏已移除；未知列拒绝重建和事务回滚保留。V1历史库的数据迁移仍需独立方案 |
-| **ROS 侧 13 个节点** | ⚠️ | 属 ROS 团队范围。ROS1 有 18 个节点，ROS2 只有 8 个（launch 里仅 3 个）：`control_node`、`rotation_node`、`swing_node`、`telescopic_node`、`module_confirme_node`、`sensor_control_node`、`softstop_node`、`axis_status_aggregator`、`imu_average_calculator_node`、`web_data_node`、`zlg_bus`、`tuo_luo_yi`、`rosbridge_wrapper` |
+| **ROS 侧 15 个业务节点** | ⚠️ | 属 ROS 团队范围。ROS1 `ros_robot.launch` 共 17 个 `<node>`（15 个业务节点 + `rosbridge_websocket` + `rosapi`）；ROS2 `ros_robot.launch.py` 已拉起同样的 15 个业务节点：`pointcloud_processor_node`（`data_process_node.py`）、`arm_point_selector`（`calculation_node.py`）、`arm_kinematics`（`kinematics_node.py`）、`arm_sequence_controller`（`control_node.py`）、`hardware_node`、`feedback_node`、`axis_status_aggregator`、`pressure_sensor_control_node`（`sensor_control_node.py`）、`pressure_average_calculator`（`sensor_average_calculator_node.py`）、`imu_angle_publisher`（`tuo_luo_yi.py`）、`rotation_simple_node`、`swing_simple_node`、`telescope_simple_node`、`module_confirme_node`、`softstop_node`。脚本目录另有 `rosbridge_gateway.py`（后端侧网关，非 ROS 节点）、`zlg_bus.py`、`db_path.py`；`ros2_robot_control_backend/launch/` 仍留有未安装的旧 ROS1 XML launch。已知缺口：`module_confirme_node` 仍是简化两阶段旧实现，未对接 V2.2 领号/SEG/ARM 会话握手；`sensor_control_node` 发 21~25 与 `hardware_node` 期望 31~40 不一致 |
 
 ---
 

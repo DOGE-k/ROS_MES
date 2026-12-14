@@ -13,7 +13,7 @@
 |------|------|
 | 系统名称 | ROS MES 机械臂控制系统 |
 | 包名 | `robot_control_backend`（ROS1/ROS2 同名） |
-| ROS1 版本 | ROS1 Melodic（现网运行） |
+| ROS1 版本 | ROS1 Noetic（现网运行） |
 | ROS2 版本 | ROS2 Jazzy（重构目标） |
 | 硬件平台 | 5 臂 × 3 轴（J1 旋转 / J2 摆动 / J3 伸缩），共 15 轴 |
 | 总线协议 | CAN 2.0B，29 位扩展帧，500 kbps |
@@ -22,7 +22,7 @@
 
 **核心结论：ROS2 重构不改变业务逻辑，只解决三件事：**
 1. **msg 统一**：ROS1 各轴消息字段不一致（有/无 request_id、压力 device_id 范围不同），ROS2 统一为标准格式
-2. **数据库 ID 统一**：ROS1 数据库表名 snake_case（`sensor_log`），ROS2 改为 CamelCase（`Sensor_logs`）；数据库主键自增、时间精度统一为微秒级
+2. **数据库 ID 统一**：ROS1 数据库表名 snake_case（`sensor_log`），ROS2 改为 CamelCase（`Sensor_logs`）；V2 归档表 `Sensor_logs`/`Calculation`/`Point_data` 用自增 `*_id` 主键，`Can_event_log` 仍为五列联合主键，`Fine_tuning_batches`/`Control_sessions` 用 UUID 主键；`Sensor_logs`/`Can_event_log`/轴节点归档为微秒级时间，`Calculation`/`Point_data` 仍写秒级时间
 3. **ROS API 适配**：rospy → rclpy，rospy.Publisher → create_publisher，rospy.Subscriber → create_subscription 等机械替换
 
 ---
@@ -55,25 +55,25 @@
 
 **与 ROS1 launch 的对应关系：**
 
-ROS1 `ros_robot.launch` 启动 14 个节点，ROS2 launch 目前只拉起 3 个（data_process / calculation / kinematics），其余需手动 `ros2 run`。节点数量和职责一一对应：
+ROS1 `ros_robot.launch` 共 15 个业务节点（另含 `rosbridge_websocket`、`rosapi`，合计 17 个 `<node>`）；ROS2 `ros_robot.launch.py` 已拉起同样的 15 个业务节点（含 control/三轴/传感器/模块确认/急停），`rosbridge` 需另行启动。节点数量和职责一一对应：
 
 | # | ROS1 launch 节点 | ROS2 对应节点 | 备注 |
 |---|-----------------|--------------|------|
 | 1 | `module_confirme_node` | `module_confirme_node.py` | 模块确认 |
 | 2 | `feedback_node` | `feedback_node.py` | 反馈换算 |
-| 2.1 | `axis_status_aggregator` | — | ROS2 尚未迁移 |
+| 2.1 | `axis_status_aggregator` | `axis_status_aggregator.py` | 轴状态聚合，已迁移并纳入 launch（旧描述过时） |
 | 3 | `stm32_bridge` | `hardware_node.py` | CAN 桥接 |
 | 5 | `pointcloud_processor_node` | `data_process_node.py` | 点云处理 |
 | 6 | `arm_point_selector` | `calculation_node.py` | αβ 选点 |
 | 7 | `arm_kinematics` | `kinematics_node.py` | 逆解 |
-| 8 | `arm_sequence_controller` | — | **ROS2 尚未迁移 control_node** |
+| 8 | `arm_sequence_controller` | `control_node.py` | 已迁移并纳入 launch（旧描述过时） |
 | 9 | `rotation_simple_node` | `rotation_node.py` | 旋转轴 |
 | 9 | `swing_simple_node` | `swing_node.py` | 摆动轴 |
 | 9 | `telescope_simple_node` | `telescopic_node.py` | 伸缩轴 |
-| 9 | `pressure_sensor_control_node` | — | ROS2 尚未迁移 |
+| 9 | `pressure_sensor_control_node` | `sensor_control_node.py` | 已迁移并纳入 launch（旧描述过时）；其命令 `device_id` 用 21~25，与 `hardware_node` 期望的 31~40 不一致，待修 |
 | 10 | `softstop_node` | `softstop_node.py` | 急停 |
-| 11 | `imu_angle_publisher` | — | ROS2 尚未迁移 tuo_luo_yi |
-| 12 | `pressure_average_calculator_node` | — | ROS2 尚未迁移 |
+| 11 | `imu_angle_publisher` | `tuo_luo_yi.py` | 已迁移并纳入 launch（旧描述过时） |
+| 12 | `pressure_average_calculator_node` | `sensor_average_calculator_node.py` | 已迁移并纳入 launch（旧描述过时） |
 | 12 | `rosbridge_websocket` | `rosbridge_gateway.py`（非节点，后端侧） | 后端网关 |
 
 ---
@@ -88,11 +88,11 @@ ROS1 `ros_robot.launch` 启动 14 个节点，ROS2 launch 目前只拉起 3 个�
 | `calculation_node` | 策略链选点：垂直区域 → 水平平面 → 曲面自适应；计算每臂最优托举点 α/β 法向量；发布 `arm_alpha_beta` | ✅ 同名同逻辑 |
 | `kinematics_node` | 3 自由度逆运动学解算；接收 αβ → 求解 J1/J2/J3 → 按增量限幅 → 发布三轴指令 | ✅ 同名同逻辑 |
 
-### 3.2 运动控制层（4 节点，ROS2 已迁移 3 个 + softstop）
+### 3.2 运动控制层（5 节点，均已迁移；control_node 的运行缺口见 10.3 节）
 
 | 节点 | 职责 | ROS1 同名？ |
 |------|------|------------|
-| `control_node` | **时序转发**：逆解指令按模块缓冲集齐 → 等待到位事件 → 逐阶段下发；前端微调转发；压力传感器触发管理 | ✅ 同名，**ROS2 尚未迁移** |
+| `control_node` | **时序转发**：逆解指令按模块缓冲集齐 → 等待到位事件 → 逐阶段下发；前端微调转发；压力传感器触发管理 | ✅ 同名，已迁移并纳入 launch（`control_node.py`） |
 | `rotation_node` | 旋转轴增量校验：累加位置变量 → 编码器限位检查 → 度换算为 0.01° 计数 → 转发到 `/hardware/rotation_output` | ✅ 同名同逻辑 |
 | `swing_node` | 摆动轴增量校验：累加位置变量 → 角度限位 → 度换算为 0.01° → 转发到 `/hardware/swing_output` | ✅ 同名同逻辑 |
 | `telescopic_node` | 伸缩轴增量校验：累加长度变量 → 行程限位 → mm 换算为 0.01° 计数 → 转发到 `/hardware/telescope_output` | ✅ 同名同逻辑 |
@@ -102,20 +102,20 @@ ROS1 `ros_robot.launch` 启动 14 个节点，ROS2 launch 目前只拉起 3 个�
 
 | 节点 | 职责 | ROS1 同名？ |
 |------|------|------------|
-| `hardware_node` | **唯一 CAN 出入口**：ROS 话题 ↔ CAN 帧双向桥接；29 位扩展帧构造与解析；相对增量分帧下发（50ms FIFO 节拍）；CAN 断线自动重连；数据库归档 | ✅ 同名，**ROS1 节点名 `can_bridge`，ROS2 改回 `hardware_node`** |
-| `feedback_node` | 反馈解析：订阅 `/hardware/all_feedback` → 按 device_id 分发至旋转/摆动/伸缩/压力话题；0.01°→° 换算；0.01mm→mm 换算；指令汇聚转发到 `/arm/cmd_vel` | ✅ 同名同逻辑 |
+| `hardware_node` | **唯一 CAN 出入口**：ROS 话题 ↔ CAN 帧双向桥接；29 位扩展帧构造与解析；相对增量分帧下发（50ms FIFO 节拍）；CAN 断线自动重连；数据库归档 | ✅ 同名（type 均为 `hardware_node.py`），**ROS1 launch 节点名 `stm32_bridge`，ROS2 节点名 `hardware_node`** |
+| `feedback_node` | 反馈分发：订阅 `/hardware/all_feedback` → 按 device_id 分发到旋转/摆动/伸缩/压力反馈话题；将各轴 `/hardware/*_output` 汇聚转发到 `/arm/cmd_vel`；单位换算已由 `hardware_node` 完成 | ✅ 同名同逻辑 |
 
 ### 3.4 模块确认层（1 节点，ROS2 已迁移）
 
 | 节点 | 职责 | ROS1 同名？ |
 |------|------|------------|
-| `module_confirme_node` | 两阶段确认：收到 `position=[100]` 触发 → 下发 stage 0 → 等待硬件反馈 → 下发 stage 1 → 发布成功/失败回执 | ✅ 同名，**实现方式不同但协议一致** |
+| `module_confirme_node` | 当前为简化两阶段旧实现（只读 `position[0]==100` 触发，发 `/hardware/module_cmd`，等 `/hardware/module_feedback`）；**尚未对接 V2.2 领号/SEG/ARM 会话握手，与 ROS1 V2.2 协议不一致** | ⚠ 同名，协议待对齐 |
 
 ---
 
 ## 4. 话题接口（ROS1/ROS2 话题名完全一致）
 
-> 话题命名规则全部来自 `rob_arm.env`，ROS1 和 ROS2 共用同一套话题名，前后端无感知差异。
+> 话题命名规则来自 `rob_arm.env`，ROS1 和 ROS2 共用同一套话题名，前后端无感知差异。现行完整话题以 `ros2_robot_control_backend/rob_arm.env`（ROS 侧）与 `mes_web_ros2/ros_mes_hou/app/ros/profile.py`（后端侧）为准；V2 新增话题包括 `imu_angles`、`pressure_avg`、`vacuum_loss`、`axis_fault`、`limit_event`、`can_fault`、`home_status`、`position_packed`、`module_status`、`seg_confirm` 等（见 `rob_arm.env` 第 167~179、293~295 行）。
 
 ### 4.1 下行指令链
 
@@ -125,7 +125,7 @@ kinematics_node
   → /control/kinematics_swing_cmd       (SwingCmd, 度)
   → /control/kinematics_telescopic_cmd (TelescopicCmd, mm)
 
-control_node（时序转发，ROS2 尚未迁移）
+control_node（时序转发）
   → /control/kinematics_rotation_cmd_sequenced     (RotationCmd, 度)
   → /control/kinematics_swing_cmd_sequenced       (SwingCmd, 度)
   → /control/kinematics_telescopic_cmd_sequenced  (TelescopicCmd, mm)
@@ -147,6 +147,7 @@ softstop_node（急停）
 ```
 CAN 帧 → hardware_node
   → /hardware/all_feedback       (Feedback, 0.01° 原始计数)
+  → /hardware/sensor_raw         (SensorCmd, 原始压力值)
   → /hardware/gyroscope_feedback (GyroFeedback, IMU 六轴)
   → /hardware/cmd_ack            (CmdAck)
   → /hardware/arrive_notification (ArriveNotification)
@@ -154,18 +155,17 @@ CAN 帧 → hardware_node
   → /hardware/axis_status        (AxisStatus)
   → /hardware/heartbeat          (Heartbeat)
 
-feedback_node（换算后）
+feedback_node（分发；换算已由 hardware_node 完成）
   → /hardware/rotation_feedback   (RotationCmd, 度)
   → /hardware/swing_feedback       (SwingCmd, 度)
   → /hardware/telescope_feedback   (TelescopicCmd, mm)
-  → /hardware/sensor_feedback      (SensorCmd, N)
-  → /hardware/sensor_raw           (SensorCmd, 原始值)
+  → /hardware/sensor_feedback      (SensorCmd, N，源自 /hardware/sensor_raw 的 31~35 N 值)
 ```
 
 ### 4.3 业务流水线
 
 ```
-前端 → /frontend_pointcloud_topic (String, 图纸路径)
+前端 → `/frontend_pointcloud_topic`（`std_msgs/String`，内容为 JSON 文本 `{"file_path": "<路径>"}`）
   → data_process_node → /module_arm_task (String, 模块切分)
   → calculation_node → /arm_alpha_beta (String, αβ 选点结果)
   → kinematics_node → 三轴指令（进入下行链）
@@ -195,8 +195,8 @@ feedback_node（换算后）
 |------|------|------|---------|
 | 数据库文件 | `ros_database.db` | `ros_database_v2.db` | 两线独立，不共用 |
 | 表名命名 | snake_case（`sensor_log`, `can_event_log`） | CamelCase（`Sensor_logs`, `Can_event_log`） | 跨线抄 SQL 需注意表名 |
-| 主键 | 部分表联合主键 | 统一自增主键 `*_id` | ROS2 表 `Point_data_id`, `Calculation_id` |
-| 时间精度 | 秒级 `YYYY-MM-DD HH:MM:SS` | 微秒级 `YYYY-MM-DD HH:MM:SS.ffffff` | 避免同秒同 sensor_ID 主键冲突 |
+| 主键 | 部分表联合主键 | V2 归档表 `Sensor_logs`/`Calculation`/`Point_data` 用自增 `*_id` 主键；`Can_event_log` 仍为五列联合主键，`Fine_tuning_batches`/`Control_sessions` 用 UUID 主键 | 见《ROS_MES_数据库表结构》 |
+| 时间精度 | 秒级 `YYYY-MM-DD HH:MM:SS` | `Sensor_logs`/`Can_event_log`/轴节点归档为微秒级 `YYYY-MM-DD HH:MM:SS.ffffff`；`Calculation`/`Point_data` 仍写秒级 | 避免同秒同 sensor_ID 主键冲突 |
 | `isread` 含义 | 1=上行, 2=下行 | 1=上行, 2=下行 | 无变化 |
 | DB_PATH 读取 | 硬编码或环境变量 | 统一从 `DB_PATH` 环境变量读取 | 换电脑不用改代码 |
 | WAL 模式 | 需手动配置 | 节点启动自动配置 + busy_timeout | 避免锁等待 |
@@ -287,20 +287,22 @@ Bit 5~2:   MSG（消息号）     功能子类型
 | 臂 4 | 10 | 11 | 12 | 10~12 |
 | 臂 5 | 13 | 14 | 15 | 13~15 |
 
-- `device_id` 直接等于 CAN AXIS 号（1~15）
-- 臂级压力传感器：device_id=31~35（臂号 = device_id - 30）
-- 臂级 IMU：device_id=36~40（臂号 = device_id - 35）
+- CAN AXIS：0 系统 / 1~15 轴 / 21~25 臂级传感器（总线寻址）
+- ROS 消息与 `Sensors.Device_id`：臂级压力 31~35（臂号 = device_id - 30）、臂级 IMU 36~40（臂号 = device_id - 35）
+- 数据库 `Arm_id`：21~25（硬件臂号）
+- `hardware_node` 在 31~40 与总线 21~25 之间换算
+- ⚠ `sensor_control_node` 当前发送 21~25，与 `hardware_node` 的 31~40 约定不一致，待修
 - 系统级：device_id=0（急停/解除/模块停）
 
 ---
 
-## 8. 软件限位（ROS1/ROS2 完全一致）
+## 8. 软件限位（以各线 `rob_arm.env` 为准）
 
 | 轴类型 | 限位范围 | 配置键 |
 |--------|----------|--------|
-| 旋转轴 | -180° ~ +180° | `ROTATION_MIN_ANGLE` / `ROTATION_MAX_ANGLE` |
-| 摆动轴 | -15° ~ +15° | `SWING_MIN_ANGLE` / `MAX_SWING_ANGLE` |
-| 伸缩轴 | -10mm ~ +20mm | `TELESCOPIC_MIN_MM` / `TELESCOPIC_MAX_MM` |
+| 旋转轴 | -180° ~ +180°（两线一致） | `ROTATION_MIN_ANGLE` / `ROTATION_MAX_ANGLE` |
+| 摆动轴 | ROS1 `-15° ~ +20°`；ROS2 `-20° ~ +20°`（有效工作范围 0~20°，负段供手动校零） | `SWING_MIN_ANGLE` / `MAX_SWING_ANGLE` |
+| 伸缩轴 | -20mm ~ +20mm（两线一致） | `TELESCOPIC_MIN_MM` / `TELESCOPIC_MAX_MM` |
 
 > 程序限位 ≠ 物理限位，程序限位仅为软件兜底，真限位靠人工在机械上设定。
 
@@ -330,7 +332,7 @@ Bit 5~2:   MSG（消息号）     功能子类型
 | Creator_id | INTEGER | 创建者 |
 | Work_id | INTEGER | 工单编号 |
 | Module_id | INTEGER | 模块编号 |
-| Unit_id | INTEGER | 单元编号（臂×32） |
+| Unit_id | INTEGER | `Unit` 表自增主键（V2；硬件臂号另见 `Arm_id` 21~25；`kinematics_node` 当前写入 21~25 的差异待代码侧修复） |
 | Device_id | INTEGER | 设备编号 |
 | Is_read | INTEGER | 读取标记 |
 | Coordinates | TEXT | 坐标 JSON |
@@ -343,53 +345,48 @@ Bit 5~2:   MSG（消息号）     功能子类型
 | 项目 | ROS1 | ROS2 |
 |------|------|------|
 | 表名 | `sensor_log` | `Sensor_logs` |
-| 联合主键 | (Createtime, sensor_ID) | (Createtime, sensor_ID) |
-| 时间精度 | 秒级 | **微秒级** |
+| 主键 | (Createtime, sensor_ID) 联合主键 | 自增主键 `Sensor_log_id`，普通联合索引 `(Sensor_id, Create_time)` |
+| 时间精度 | 秒级 | **微秒级**（`Create_time`） |
 | WAL 模式 | 需手动配置 | 节点自动配置 |
 
 ---
 
 ## 10. 启动流程
 
-### 10.1 ROS1（完整 14 节点）
+### 10.1 ROS1（15 个业务节点 + rosbridge + rosapi）
 
 ```bash
 roslaunch robot_control_backend ros_robot.launch
-# 一键启动全部 14 个节点 + rosbridge
+# 一键启动 15 个业务节点 + rosbridge_websocket + rosapi（共 17 个 <node>）
 ```
 
-### 10.2 ROS2（分批启动）
+### 10.2 ROS2（一条 launch 拉起全部业务节点）
 
 ```bash
-# 第一批：launch 拉起 3 个业务节点
 ros2 launch robot_control_backend ros_robot.launch.py
-# → data_process_node, calculation_node, kinematics_node
-
-# 第二批：手动启动硬件层
-ros2 run robot_control_backend hardware_node.py
-ros2 run robot_control_backend feedback_node.py
-ros2 run robot_control_backend module_confirme_node.py
-
-# 第三批：手动启动轴控制
-ros2 run robot_control_backend rotation_node.py
-ros2 run robot_control_backend swing_node.py
-ros2 run robot_control_backend telescopic_node.py
-ros2 run robot_control_backend softstop_node.py
+# → pointcloud_processor_node(data_process_node)、arm_point_selector(calculation_node)、
+#   arm_kinematics(kinematics_node)、arm_sequence_controller(control_node)、
+#   hardware_node、feedback_node、axis_status_aggregator、
+#   pressure_sensor_control_node(sensor_control_node)、
+#   pressure_average_calculator(sensor_average_calculator_node)、
+#   imu_angle_publisher(tuo_luo_yi)、rotation_simple_node、swing_simple_node、
+#   telescope_simple_node、module_confirme_node、softstop_node
+# rosbridge 需另行启动（rosbridge_gateway.py 是后端侧网关，不是 ROS 节点）
 ```
 
 ### 10.3 正常工作流（ROS1/ROS2 一致）
 
-1. **模块确认**：后端下发 `position=[100, seg, arm]` → module_confirme_node → hardware_node CAN 领号段握手 → 绑定 SEG
+1. **模块确认**：后端下发 `position=[100, seg, arm]` → module_confirme_node → hardware_node CAN 领号段握手 → 绑定 SEG（该流程目前仅 ROS1 V2.2 实现；ROS2 的 `module_confirme_node` 仍是简化两阶段旧实现，需先移植 ROS1 的 seg_assign/seg_bind 会话握手，见[移植清单](../mes_web_ros2/docs/ROS2_移植清单.md)）
 2. **图纸下发**：后端通过 rosbridge 发布 `/frontend_pointcloud_topic` → data_process_node 切分模块
 3. **αβ 选点**：calculation_node 接收模块任务 → 策略链选点
 4. **逆解下发**：kinematics_node 接收 αβ → 求解 → 发布三轴增量指令
 5. **轴校验**：rotation/swing/telescopic_node 校验限位 → 换算单位 → 转发
 6. **CAN 桥接**：hardware_node 收到 `/arm/cmd_vel` → 分帧 → CAN 发送
-7. **反馈上行**：CAN 帧 → hardware_node → feedback_node 换算 → 各反馈话题
+7. **反馈上行**：CAN 帧 → hardware_node（换算）→ feedback_node 分发 → 各反馈话题
 
 ---
 
-## 11. 关键配置参数（rob_arm.env，ROS1/ROS2 共用）
+## 11. 关键配置参数（ROS2 线 `ros2_robot_control_backend/rob_arm.env`；ROS1 见 `robot_control_backend/rob_arm.env`）
 
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
@@ -399,7 +396,7 @@ ros2 run robot_control_backend softstop_node.py
 | `CAN_MAX_DELTA_CENTIDEG` | 30000 | 单帧增量上限 |
 | `CAN_CHUNK_PERIOD` | 0.05 | 分帧周期 50ms |
 | `CAN_HOME_SUPPORTED` | true | 固件是否支持回零 |
-| `DB_PATH` | ros_database.db | SQLite 数据库路径 |
+| `DB_PATH` | `ros_database_v2.db` | SQLite 数据库路径（相对仓库根，由 `scripts/db_path.py` 解析；ROS1 同名文件写的是 ROS1 库路径，两文件不可混用） |
 | `CYCLE_INTERVAL` | 8.0 | 逆解指令周期间隔（秒） |
 | `SENSOR_DELAY` | 7.0 | 传感器延迟 |
 | `MAX_WORKERS` | 4 | 计算线程池大小 |
@@ -410,7 +407,7 @@ ros2 run robot_control_backend softstop_node.py
 
 1. **ROS1 与 ROS2 不能同时启动**，rosbridge 端口统一为 9010
 2. **hardware_node 是唯一 CAN 出入口**，其他节点禁止直接使用 python-can
-3. **回零命令固件返回 Result=3**，ROS 侧直接拒发不产生 CAN 帧
+3. **回零受 `CAN_HOME_SUPPORTED` 开关控制**：置 `false` 时 ROS 侧直接拒发、不产生 CAN 帧（当前固件会返回 Result=3）；两线 `rob_arm.env` 现均为 `true`，若要避免下发需改为 `false`（该配置待与 ROS/固件方确认后统一）
 4. **ZLG 后端 CAN 过滤器不生效**，依赖软件层二次过滤
 5. **到位检查收到通知即视为到位**，不使用 status_bits 位过滤
 6. **运动命令统一使用相对增量**，单位 0.01°，不再使用绝对角度命令

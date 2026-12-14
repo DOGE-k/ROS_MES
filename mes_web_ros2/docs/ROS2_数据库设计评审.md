@@ -1,9 +1,11 @@
 # ROS2 数据库设计评审（V2.0 统一 ID 命名版）
 
+> **历史评审（2026-11-24 基线），仅供追溯**：本文结论反映评审当时的状态。此后 `models.py` 已按 V2 Excel 落地 23 表 230 字段、`DATABASE_URL` 默认指向 `ros_database_v2.db`、编号适配（`resolve_arm_from_unit_id` 等）与 SEG 语义均已完成；现行状态请看 [ROS2 入口](../AGENTS.md)、[数据库表结构](ROS_MES_数据库表结构.md) 与 [移植清单](ROS2_移植清单.md)。
+
 **评审对象**：ROS 方提供的《数据库设计V2.0（统一ID命名版） - Sheet1.csv》
 **评审日期**：2026-11-24
 **评审范围**：MES 前后端视角的可用性、与 ROS1 现网库的冲突、字段缺失。不含 ROS 侧硬件协议设计。
-**对照基线**：`ros_mes_hou/app/db/models.py`（本线 22 张 ORM 表，与 ROS1 线相同）+ ROS1 线现网库 `ros_database.db` 实际结构（23 张表，含 `can_event_log`）。
+**对照基线**（评审当时）：`ros_mes_hou/app/db/models.py`（当时 22 张 ORM 表，与 ROS1 线相同）+ ROS1 线现网库 `ros_database.db` 实际结构（23 张表，含 `can_event_log`）。
 
 ---
 
@@ -238,11 +240,11 @@ V2 设计完全没有索引定义。建议至少：
 
 ---
 
-## 十、MES 侧的应对
+## 十、MES 侧的应对（2026-11-24 当时的决定，已作废）
 
-在 ROS 方修正前，ROS2 线（`../mes_web_ros2/`）采取：
+以下三条是评审当时的临时决定，**均已被后续实现取代**，保留仅作历史记录：
 
-1. **`models.py` 暂不改为 V2 结构**，仍用 V1 结构，避免与 ROS 方反复对不上。
-2. **`DATABASE_URL` 暂不指向 `ros_database_v2.db`**，或指向后不依赖 `ensure_schema()`（它会按 V1 结构改写 V2 库）。
-3. 编号适配（`resolve_arm_from_unit_id` 等）**等 V2 库定稿再改**，现在改会白做。
-4. 相关进度登记在 [ROS2 移植清单](ROS2_移植清单.md) 第 3.2 节。
+1. ~~`models.py` 暂不改为 V2 结构~~ → 已按用户提供的 V2 Excel 落地 23 表 230 字段（旧 Python 属性用 synonym 兼容）。
+2. ~~`DATABASE_URL` 暂不指向 `ros_database_v2.db`~~ → 现默认即 `ros_database_v2.db`，建库入口为 `sqlite_create_ros2.py`。
+3. ~~编号适配等 V2 库定稿再改~~ → `resolve_arm_from_unit_id`（支持 21~25）、`resolve_module_seg`（ROS2 下 `module_id` 即 SEG）等均已完成。
+4. 相关进度登记在 [ROS2 移植清单](ROS2_移植清单.md)。

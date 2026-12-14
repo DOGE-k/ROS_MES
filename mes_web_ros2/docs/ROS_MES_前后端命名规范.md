@@ -63,8 +63,8 @@ ROS 话题规范的思路是"**前缀定方向、名称按数据、后缀定类�
 | 对象 | 规范 | 正例（现有代码） | 反例/注意 |
 |---|---|---|---|
 | SQLAlchemy 模型类 | PascalCase 单数 | `User`、`Task`、`Drawing`、`Module`、`Unit`、`Sensor` | 类名单数、表名允许历史遗留 |
-| 数据库表名（新表） | snake_case | `fine_tuning`、`work_flow_relations`、`point_data` | 旧表 `Users`/`Drawings`/`works`/`Type` 大小写单复数混乱，**保留不改**（见 5 节） |
-| 列名（新表） | snake_case | `module_id`、`parameter_name`、`create_time` | 旧表 PascalCase 列（`User_ID`、`Drawingname`）保留不改 |
+| 数据库表名 | V2 全表沿用「首词大写+下划线」：`Fine_tuning`、`Work_flow_relations`、`Point_data`、`Control_stop_holds`；snake_case 只用于新 HTTP/接口层字段 | `Fine_tuning`、`Point_data` | 改动前以 `models.py` 和[数据库表结构](ROS_MES_数据库表结构.md)为准；旧表 `Users`/`Drawings`/`Works`/`Type` 保留不改（见 5 节） |
+| 列名 | V2 列为「首词大写+下划线」：`Module_id`、`Create_time`、`Work_id`；接口层 JSON 字段才用小写 snake_case | `Module_id`、`Create_time` | 旧表列如 `User_ID`、`Drawingname` 保留不改；Python 属性别名用 synonym 兼容 |
 | Pydantic 模型 | `<实体><Base\|Create\|Update\|Response>` | `DeviceCreate`、`UnitUpdate`、`FineTuningResponse`、`TokenData` | 实体名与模型类一致 |
 | CRUD 函数 | `<动词>_<实体>` 及 `<动词>_<实体>_by_<字段>` | `get_device_by_model_and_address`、`create_fine_tuning_record`、`update_unit`、`delete_device` | 动词固定：`get / create / update / delete / save / parse` |
 | 序列化函数 | `<实体>_to_dict` | `user_to_dict`、`task_to_dict`、`work_to_dict`、`workflow_to_dict`、`drawing_to_dict` | `serialize_model`/`serialize_device` 是旧风格，新代码用 `*_to_dict` |
@@ -134,9 +134,9 @@ ROS 话题规范的思路是"**前缀定方向、名称按数据、后缀定类�
 | 类别 | 规范 | 事例 |
 |---|---|---|
 | 业务五元组 | 固定为 `device_id / module_id / unit_id / unit_row_id / drawing_id`（snake_case） | `POST /coordination/send` 请求体、WS payload 的 `business` 字段 |
-| 坐标编码 | `module_id = x*16 + y`；模块表 `DeviceAddress = (x<<4) \| y` | 前端 `ModuleManagement.vue` 计算，后端/ROS 直接透传 |
+| 坐标编码 | ROS2 线已拆开：`module_id` 即 CAN SEG `0~14`（不再 `x*16+y`）；坐标地址仍用 `ModuleAddress`/`DeviceAddress = (x<<4) \| y` 表达；ROS1 兼容模式仍把 `module_id` 当业务号（`x*16+y`）再经映射转 SEG | 前端按页面模式取值；ROS2 下发不再依赖网格坐标 |
 | 微调参数名 | `parameter_name` ∈ {`rotation`, `swing`, `telescopic`} | 映射三个 `/control/adjust_*_cmd` 话题 |
-| WS 数据类型枚举 | `data_type` ∈ {`rotation_axis_encoder`, `swing_axis_encoder`, `telescope_axis_encoder`, `pressure_sensor`, `imu_pose`, `pressure_average`, `vacuum_loss_event`, `cmd_ack`, `error`, `unknown`} | 前端 `FineTuningPage.vue` 按此分发渲染，两端共用同一套枚举值 |
+| WS 数据类型枚举 | `data_type` ∈ {`rotation_axis_encoder`, `swing_axis_encoder`, `telescope_axis_encoder`, `pressure_sensor`, `imu_pose`, `pressure_average`, `vacuum_loss_event`, `cmd_ack`, `axis_status`, `arrive_notification`, `stop_notification`, `axis_fault`, `limit_event`, `can_fault`, `error`, `unknown`} | 前端 `FineTuningPage.vue` 按此分发渲染，两端共用同一套枚举值（与 `normalizer.py` 的 `FEEDBACK_LABELS`/事件分支一致） |
 | 别名兼容 | `Device_ID→device_id`、`new_value→position` 等双别名**仅限既有接口**；新增接口一个字段只允许一个名字 | `FineTuningCreate` 的 validator 兜底 |
 | 时间字段 | 接口层统一 ISO 字符串；字段名 `create_time`（新）/ 旧接口的 `Createtime` 保持不动 | `user_to_dict` 输出 `createtime` 属遗留 |
 
@@ -148,14 +148,14 @@ ROS 话题规范的思路是"**前缀定方向、名称按数据、后缀定类�
 
 | # | 现状 | 冲突点 | 新代码要求 |
 |---|---|---|---|
-| 1 | `works` 表同时有 `Module_ID` 与 `Device_id` 两列（同义） | 同一概念两个名字 | 统一用 `module_id`；`Device_id` 仅作响应兼容输出 |
+| 1 | `Works` 表 V2 只有 `Module_id`（引用 `Module.Module_id`，CAN SEG）；ROS1 线旧 `works` 表的 `Device_id` 是 `Module_ID` 的兼容别名，V2 已无该列 | 同一概念两个名字 | 统一用 `module_id`；`Device_id` 仅作响应兼容输出 |
 | 2 | `Device_ID` / `device_id` 双别名（schemas、`/module/` 请求体） | 大小写两套 | 新接口只收 `device_id` |
 | 3 | 路由前缀 `/sensors` 复数，其余单数（`/unit`、`/device`） | 单复数不一 | 保留现状，新增路由用单数 |
 | 4 | endpoints 文件名一半带 `_api`（`device_api.py`、`model_api.py`），一半不带（`task.py`、`drawing.py`） | 文件名风格不一 | 新文件不带 `_api` 后缀，与路由前缀同名 |
 | 5 | 序列化函数 `*_to_dict` 与 `serialize_*` 并存 | 函数命名两套 | 新代码用 `<实体>_to_dict` |
 | 6 | 前端 API 函数 `*Api` 后缀约一半带一半不带（`getUserListApi` vs `getDashboardStats`）；还有别名行 `sendCoordination = sendCoordinate` | 函数命名两套 | 新增一律带 `Api`；ROS 控制类（send/test/create module）除外 |
 | 7 | `work/workflow` 的创建/更新参数走 query string 且为 PascalCase（`Workname`、`Workflow_ID`），其余接口为 JSON body + snake_case | 参数位置与大小写两套 | 新接口用 JSON body + snake_case；旧接口前端按现状调用 |
-| 8 | 数据库旧表名/列名 PascalCase、单复数混用（`Users`、`Drawings`、`works`、`TasksTracing` vs `fine_tuning`、`point_data`） | 表命名两套 | 旧表不动；新表 snake_case，模型类单数 |
+| 8 | 旧表名大小写单复数混乱（`Users`、`Drawings`、`Works`、`TasksTracing` vs V2 的 `Tasks_tracing`、`Point_data`）；V2 23 张表已统一「首词大写+下划线」 | 历史表名风格不一 | 旧表不动；新表沿用 V2 口径（首词大写+下划线），以 `models.py` 为准；接口层字段仍用小写 snake_case |
 | 9 | 早期登录类型与响应字段不一致 | 历史问题，当前使用 `LoginResponse` | 新代码沿用 `account/name/typeId/headImage`，不要按旧类型重复修复 |
 | 10 | 路由 path 与组件名对应关系不一（`/Dashboard`↔`DashboardPage.vue`，`/DrawingManage`↔`DrawingManage.vue`） | path 规则不一 | 新页面 `path` = 组件文件名去 `.vue` |
 
@@ -166,7 +166,7 @@ ROS 话题规范的思路是"**前缀定方向、名称按数据、后缀定类�
 ```
 后端  文件     <资源>.py（endpoints/crud/schemas 同名）
      路由     /<资源单数>/{资源}_id/动词
-     模型类   PascalCase 单数        表(新)  snake_case
+     模型类   PascalCase 单数        表(新)  首词大写+下划线（Fine_tuning）
      Schema   <实体>Create|Update|Response
      CRUD     get_/create_/update_/delete_<实体>
      序列化   <实体>_to_dict
@@ -181,7 +181,7 @@ ROS 话题规范的思路是"**前缀定方向、名称按数据、后缀定类�
 
 联动  字段     snake_case；业务五元组 device_id/module_id/unit_id/unit_row_id/drawing_id
      枚举     data_type/parameter_name 两端共用同一套值
-     编码     module_id = x*16+y
+     编码     ROS2: module_id = CAN SEG 0~14；坐标地址另用 ModuleAddress/DeviceAddress
 ```
 
 前后端主入口见 [AGENTS.md](../AGENTS.md)；ROS 消息及编号契约引用[共享三轴清单](../../docs/ROS_MES_前后端ROS接口清单_三轴版_V2.1.md)，不由本规范规定 ROS 团队内部命名。
