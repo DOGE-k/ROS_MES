@@ -112,8 +112,8 @@
               </el-form-item>
             </template>
             <template v-else-if="selectedNode.type === 'device'">
-              <el-form-item label="模块ID">
-                <el-input :model-value="formData.Device_ID" disabled />
+              <el-form-item label="模块ID (SEG)">
+                <el-input :model-value="formData.Module_ID ?? formData.Device_ID" disabled />
               </el-form-item>
               <el-form-item label="所属型号">
                 <el-select v-model="formData.Model_ID" :disabled="!isEditing" style="width:100%">
@@ -240,6 +240,25 @@
           <el-form-item label="所属型号">
             <el-input :model-value="selectedNode?.raw_id" disabled />
           </el-form-item>
+          <el-form-item label="模块ID (SEG)" required>
+            <el-input-number
+              v-model="addForm.Module_id"
+              :min="0"
+              :max="14"
+              :step="1"
+              :precision="0"
+              step-strictly
+              controls-position="right"
+              style="width:100%"
+              placeholder="请输入 0~14 的整数（CAN SEG）"
+            />
+            <div v-if="addModuleIdInvalid" style="color:#f56c6c;font-size:12px;margin-top:4px">
+              请输入 0~14 之间的整数作为模块 CAN SEG
+            </div>
+            <div v-else-if="addModuleIdDuplicate" style="color:#e6a23c;font-size:12px;margin-top:4px">
+              ⚠️ 该模块 ID（CAN SEG）已被占用
+            </div>
+          </el-form-item>
           <el-form-item label="模块坐标">
             <div style="display:flex;gap:8px;align-items:center">
               <span>(</span>
@@ -298,7 +317,11 @@
       </el-form>
       <template #footer>
         <el-button @click="addDialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="submitAdd" :disabled="addCoordDuplicate || (addTargetType === 'unit' && !addForm.Unit_ID) || (addTargetType === 'sensor' && !addForm.sensordescript)">确认</el-button>
+        <el-button
+          type="primary"
+          @click="submitAdd"
+          :disabled="addCoordDuplicate || (addTargetType === 'device' && (addModuleIdInvalid || addModuleIdDuplicate)) || (addTargetType === 'unit' && !addForm.Unit_ID) || (addTargetType === 'sensor' && !addForm.sensordescript)"
+        >确认</el-button>
       </template>
     </el-dialog>
   </div>
@@ -364,6 +387,7 @@ const addForm = ref<any>({})
 
 const addDialogTitle = ref('')
 const existingDevices = ref<any[]>([])
+const allRegisteredDevices = ref<any[]>([])
 const allUnits = ref<any[]>([])
 const existingSensorsInUnit = ref<any[]>([])
 
@@ -409,7 +433,7 @@ async function loadDeviceConfig() {
 
 const availableArmOptions = computed(() => {
   const parentDeviceId = selectedNode.value?.raw_id
-  if (!parentDeviceId) return armOptions.value
+  if (parentDeviceId === undefined || parentDeviceId === null) return armOptions.value
   return armOptions.value.filter(opt => !allUnits.value.some(
     u => Number(u.Unit_ID) === Number(opt.value) && Number(getUnitModuleId(u)) === Number(parentDeviceId)
   ))
@@ -461,6 +485,22 @@ const addCoordDuplicate = computed(() => {
   const y = addForm.value.coordY ?? 0
   const addr = (x << 4) | y
   return existingDevices.value.some(d => d.DeviceAddress === addr)
+})
+
+const addModuleIdInvalid = computed(() => {
+  if (addTargetType.value !== 'device') return false
+  const val = addForm.value.Module_id
+  if (val === null || val === undefined || val === '') return true
+  const num = Number(val)
+  return !Number.isInteger(num) || num < 0 || num > 14
+})
+
+const addModuleIdDuplicate = computed(() => {
+  if (addTargetType.value !== 'device' || addModuleIdInvalid.value) return false
+  const target = Number(addForm.value.Module_id)
+  return allRegisteredDevices.value.some(
+    d => Number(d.Module_ID ?? d.Module_id ?? d.Device_ID) === target
+  )
 })
 
 function findNodePath(nodes: TreeNode[], targetId: string, path: string[] = []): string[] | null {
@@ -607,7 +647,7 @@ async function saveEdit() {
     } else if (node.type === 'sensor') {
       const selectedUnit = unitOptions.value.find(u => u.id === formData.value.unit_row_id)
       await updateSensorApi(node.raw_id, {
-        Module_ID: getUnitModuleId(selectedUnit) || formData.value.Module_ID || formData.value.Device_ID || node.device_id || 0,
+        Module_ID: selectedUnit ? getUnitModuleId(selectedUnit) : (formData.value.Module_ID ?? formData.value.Device_ID ?? node.device_id ?? 0),
         Unit_ID: selectedUnit?.Unit_ID ?? formData.value.Unit_ID,
         sensordescript: formData.value.sensordescript,
         IsRead: formData.value.IsRead,
@@ -617,9 +657,12 @@ async function saveEdit() {
     ElMessage.success('保存成功')
     isEditing.value = false
     formSnapshot.value = JSON.parse(JSON.stringify(formData.value))
+    if (node.type === 'device') {
+      void loadDeviceOptions()
+    }
     await reloadTreeAndFocus(node.id)
-  } catch {
-    ElMessage.error('保存失败')
+  } catch (err: any) {
+    ElMessage.error(err?.response?.data?.detail || err?.message || '保存失败')
   }
 }
 
@@ -650,6 +693,9 @@ async function confirmDelete() {
     selectedNode.value = null
     formData.value = {}
     isEditing.value = false
+    if (node.type === 'device') {
+      void loadDeviceOptions()
+    }
     await loadTree()
   } catch {
     ElMessage.error('删除失败')
@@ -682,15 +728,22 @@ async function showAddDialog(type: 'device' | 'unit' | 'sensor') {
   if (type === 'device') {
     addForm.value.coordX = 1
     addForm.value.coordY = 1
+    addForm.value.Module_id = null
     const modelId = selectedNode.value?.raw_id
-    if (modelId) {
-      getDevicesByModelApi(modelId).then(res => {
-        existingDevices.value = res.data || []
-      }).catch(() => {
-        existingDevices.value = []
-      })
-    } else {
-      existingDevices.value = []
+    const [allRes, modelRes] = await Promise.allSettled([
+      getDeviceListApi(),
+      modelId ? getDevicesByModelApi(modelId) : Promise.resolve({ data: [] }),
+    ])
+    allRegisteredDevices.value = allRes.status === 'fulfilled' ? (allRes.value.data || []) : []
+    existingDevices.value = modelRes.status === 'fulfilled' ? (modelRes.value.data || []) : []
+    const usedIds = new Set(
+      allRegisteredDevices.value.map(d => Number(d.Module_ID ?? d.Module_id ?? d.Device_ID))
+    )
+    for (let seg = 0; seg <= 14; seg += 1) {
+      if (!usedIds.has(seg)) {
+        addForm.value.Module_id = seg
+        break
+      }
     }
   } else if (type === 'unit') {
     try {
@@ -756,14 +809,22 @@ async function submitAdd() {
   let focusId = parent.id
   try {
     if (addTargetType.value === 'device') {
+      if (addModuleIdInvalid.value) {
+        ElMessage.warning('请输入 0~14 之间的整数作为模块 ID（CAN SEG）')
+        return
+      }
       const x = addForm.value.coordX ?? 1
       const y = addForm.value.coordY ?? 1
+      const moduleId = Number(addForm.value.Module_id)
       const res = await createDeviceApi({
+        Module_id: moduleId,
         Model_ID: parent.raw_id,
         DeviceAddress: (x << 4) | y,
         Devicedescript: addForm.value.Devicedescript || '',
       })
-      focusId = `device-${res.data.Device_ID}`
+      const createdId = res.data?.Module_ID ?? res.data?.Device_ID ?? moduleId
+      focusId = `device-${createdId}`
+      void loadDeviceOptions()
     } else if (addTargetType.value === 'unit') {
       const armName = armOptions.value.find(o => o.value === addForm.value.Unit_ID)?.label || ''
       const res = await createUnitApi({
@@ -784,8 +845,8 @@ async function submitAdd() {
     ElMessage.success('新增成功')
     addDialogVisible.value = false
     await reloadTreeAndFocus(focusId)
-  } catch {
-    ElMessage.error('新增失败')
+  } catch (err: any) {
+    ElMessage.error(err?.response?.data?.detail || err?.message || '新增失败')
   }
 }
 

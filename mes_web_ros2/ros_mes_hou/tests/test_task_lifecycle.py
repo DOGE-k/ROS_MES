@@ -1,0 +1,270 @@
+import unittest
+
+from fastapi import HTTPException
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.api.endpoints import task as task_api
+from app.db import models
+from app.db.database import Base
+
+
+class TaskLifecycleTest(unittest.TestCase):
+    def setUp(self):
+        engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        Base.metadata.create_all(bind=engine)
+        TestingSession = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+        self.db = TestingSession()
+        self.user = models.User(
+            User_id=1,
+            User_name="admin",
+            Password="x",
+            Type_id=1,
+            Creator_id=1,
+        )
+        self.operator = models.User(
+            User_id=2,
+            User_name="op1",
+            Password="x",
+            Type_id=2,
+            Creator_id=1,
+        )
+        self.workflow = models.Workflow(
+            Workflow_id=10,
+            Workflow_name="主流程",
+            Creator_id=1,
+        )
+        self.db.add_all([self.user, self.operator, self.workflow])
+        self.db.commit()
+
+    def tearDown(self):
+        self.db.close()
+
+    def _create_task(self, name="任务A", assignee_id=None, workflow_id=10):
+        res = task_api.create_task(
+            task_api.TaskCreate(
+                Taskname=name,
+                Workflow_ID=workflow_id,
+                TaskAssignment_id=assignee_id,
+            ),
+            db=self.db,
+            current_user=self.user,
+        )
+        return res["data"]
+
+    def test_create_and_update_assignment_transitions_between_0_and_1_with_edit_tracing(self):
+        unassigned = self._create_task(name="待分配任务", assignee_id=None)
+        self.assertEqual(unassigned["Status"], 0)
+        self.assertIsInstance(unassigned["Status"], int)
+
+        assigned_at_create = self._create_task(name="直接分配任务", assignee_id=2)
+        self.assertEqual(assigned_at_create["Status"], 1)
+
+        # 0 -> 1 via update_task setting TaskAssignment_id
+        updated = task_api.update_task(
+            unassigned["Task_ID"],
+            task_api.TaskUpdate(TaskAssignment_id=2),
+            db=self.db,
+            current_user=self.user,
+        )["data"]
+        self.assertEqual(updated["Status"], 1)
+        self.assertEqual(updated["TaskAssignment_id"], 2)
+
+        # 1 -> 0 via update_task clearing TaskAssignment_id
+        reverted = task_api.update_task(
+            unassigned["Task_ID"],
+            task_api.TaskUpdate(TaskAssignment_id=None),
+            db=self.db,
+            current_user=self.user,
+        )["data"]
+        self.assertEqual(reverted["Status"], 0)
+        self.assertIsNone(reverted["TaskAssignment_id"])
+
+        # Both edits wrote Operate_type=4 (编辑)
+        tracings = task_api.get_task_tracing(
+            unassigned["Task_ID"], db=self.db, current_user=self.user
+        )["data"]
+        self.assertEqual([t["operate_type"] for t in tracings], [4, 4])
+
+    def test_full_five_state_transitions_and_tracing_codes_0_to_6(self):
+        t_unassigned = self._create_task(name="未分配启动", assignee_id=None)
+        t_assigned = self._create_task(name="已分配启动", assignee_id=2)
+
+        # Cannot pause, resume, or finish unstarted tasks (0 / 1)
+        for tid in (t_unassigned["Task_ID"], t_assigned["Task_ID"]):
+            with self.assertRaises(HTTPException) as ctx:
+                task_api.pause_task(tid, db=self.db, current_user=self.user)
+            self.assertEqual(ctx.exception.status_code, 400)
+            with self.assertRaises(HTTPException) as ctx:
+                task_api.resume_task(tid, db=self.db, current_user=self.user)
+            self.assertEqual(ctx.exception.status_code, 400)
+            with self.assertRaises(HTTPException) as ctx:
+                task_api.finish_task(tid, db=self.db, current_user=self.user)
+            self.assertEqual(ctx.exception.status_code, 400)
+
+        # 0 -> 2 (start, operate_type=0)
+        started0 = task_api.start_task(
+            t_unassigned["Task_ID"], db=self.db, current_user=self.user
+        )["data"]
+        self.assertEqual(started0["Status"], 2)
+
+        # Running task (2) cannot be deleted or started or resumed
+        with self.assertRaises(HTTPException) as ctx:
+            task_api.delete_task(t_unassigned["Task_ID"], db=self.db, current_user=self.user)
+        self.assertEqual(ctx.exception.status_code, 400)
+        with self.assertRaises(HTTPException) as ctx:
+            task_api.start_task(t_unassigned["Task_ID"], db=self.db, current_user=self.user)
+        self.assertEqual(ctx.exception.status_code, 400)
+        with self.assertRaises(HTTPException) as ctx:
+            task_api.resume_task(t_unassigned["Task_ID"], db=self.db, current_user=self.user)
+        self.assertEqual(ctx.exception.status_code, 400)
+
+        # 2 -> 4 (pause, operate_type=1)
+        paused = task_api.pause_task(
+            t_unassigned["Task_ID"], db=self.db, current_user=self.user
+        )["data"]
+        self.assertEqual(paused["Status"], 4)
+
+        # 4 -> 2 (resume, operate_type=2)
+        resumed = task_api.resume_task(
+            t_unassigned["Task_ID"], db=self.db, current_user=self.user
+        )["data"]
+        self.assertEqual(resumed["Status"], 2)
+
+        # 2 -> 3 (finish, operate_type=3)
+        finished_from_running = task_api.finish_task(
+            t_unassigned["Task_ID"], db=self.db, current_user=self.user
+        )["data"]
+        self.assertEqual(finished_from_running["Status"], 3)
+
+        # Finished task (3) cannot be started, paused, resumed, finished again, or dispatched
+        for fn in (
+            task_api.start_task,
+            task_api.pause_task,
+            task_api.resume_task,
+            task_api.finish_task,
+            task_api.dispatch_task,
+        ):
+            with self.assertRaises(HTTPException) as ctx:
+                fn(t_unassigned["Task_ID"], db=self.db, current_user=self.user)
+            self.assertEqual(ctx.exception.status_code, 400)
+
+        # Progress record (operate_type=4) and delete (operate_type=6)
+        task_api.add_task_progress(
+            t_unassigned["Task_ID"],
+            task_api.ProgressCreate(Notes='{"piece_code":"P001"}'),
+            db=self.db,
+            current_user=self.user,
+        )
+        task_api.delete_task(
+            t_unassigned["Task_ID"], db=self.db, current_user=self.user
+        )
+
+        # Verify operate_type sequence on t_unassigned in DB: 0, 1, 2, 3, 4, 6
+        rows = (
+            self.db.query(models.TasksTracing)
+            .filter(models.TasksTracing.Task_id == t_unassigned["Task_ID"])
+            .order_by(models.TasksTracing.Tasks_tracing_id.asc())
+            .all()
+        )
+        self.assertEqual([r.Operate_type for r in rows], [0, 1, 2, 3, 4, 6])
+
+        # Also test 1 -> 2 -> 4 -> 3 (finish from paused)
+        started1 = task_api.start_task(
+            t_assigned["Task_ID"], db=self.db, current_user=self.user
+        )["data"]
+        self.assertEqual(started1["Status"], 2)
+        paused1 = task_api.pause_task(
+            t_assigned["Task_ID"], db=self.db, current_user=self.user
+        )["data"]
+        self.assertEqual(paused1["Status"], 4)
+        finished_from_paused = task_api.finish_task(
+            t_assigned["Task_ID"], db=self.db, current_user=self.user
+        )["data"]
+        self.assertEqual(finished_from_paused["Status"], 3)
+
+    def test_dispatch_preempts_running_task_and_writes_operate_type_5_and_1(self):
+        t1 = self._create_task(name="运行任务", assignee_id=2)
+        t2 = self._create_task(name="待调度任务", assignee_id=None)
+
+        task_api.start_task(t1["Task_ID"], db=self.db, current_user=self.user)
+
+        # Dispatch t2 (0 -> 2) preempts t1 (2 -> 4)
+        dispatched = task_api.dispatch_task(
+            t2["Task_ID"], db=self.db, current_user=self.user
+        )["data"]
+        self.assertEqual(dispatched["Status"], 2)
+
+        t1_after = task_api.get_task(
+            t1["Task_ID"], db=self.db, current_user=self.user
+        )["data"]
+        self.assertEqual(t1_after["Status"], 4)
+
+        # Dispatch paused t1 (4 -> 2) preempts t2 (2 -> 4)
+        dispatched_back = task_api.dispatch_task(
+            t1["Task_ID"], db=self.db, current_user=self.user
+        )["data"]
+        self.assertEqual(dispatched_back["Status"], 2)
+
+        t2_after = task_api.get_task(
+            t2["Task_ID"], db=self.db, current_user=self.user
+        )["data"]
+        self.assertEqual(t2_after["Status"], 4)
+
+        # Running task cannot be dispatched again
+        with self.assertRaises(HTTPException) as ctx:
+            task_api.dispatch_task(t1["Task_ID"], db=self.db, current_user=self.user)
+        self.assertEqual(ctx.exception.status_code, 400)
+
+        t2_ops = [
+            r.Operate_type
+            for r in self.db.query(models.TasksTracing)
+            .filter(models.TasksTracing.Task_id == t2["Task_ID"])
+            .order_by(models.TasksTracing.Tasks_tracing_id.asc())
+            .all()
+        ]
+        self.assertEqual(t2_ops, [5, 1])
+
+    def test_status_filter_and_legacy_string_status_compatibility(self):
+        t0 = self._create_task(name="状态0", assignee_id=None)
+        t1 = self._create_task(name="状态1", assignee_id=2)
+        t2 = self._create_task(name="状态2", assignee_id=2)
+        task_api.start_task(t2["Task_ID"], db=self.db, current_user=self.user)
+
+        # Insert legacy string status '3' directly via raw SQLite SQL
+        self.db.execute(
+            text(
+                "INSERT INTO Tasks (Task_name, Creator_id, Status, Del_flag) "
+                "VALUES ('遗留字符串完成态', 1, '3', 0)"
+            )
+        )
+        self.db.commit()
+
+        for expected_status, expected_names in (
+            (0, ["状态0"]),
+            (1, ["状态1"]),
+            (2, ["状态2"]),
+            (3, ["遗留字符串完成态"]),
+            (4, []),
+        ):
+            items = task_api.list_tasks(
+                status=expected_status, db=self.db, current_user=self.user
+            )["data"]
+            self.assertEqual([i["Taskname"] for i in items], expected_names)
+            for item in items:
+                self.assertIsInstance(item["Status"], int)
+                self.assertEqual(item["Status"], expected_status)
+
+        # Out-of-range status returns 422
+        with self.assertRaises(HTTPException) as ctx:
+            task_api.list_tasks(status=9, db=self.db, current_user=self.user)
+        self.assertEqual(ctx.exception.status_code, 422)
+
+
+if __name__ == "__main__":
+    unittest.main()
