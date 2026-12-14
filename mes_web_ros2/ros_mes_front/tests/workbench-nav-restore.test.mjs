@@ -36,7 +36,7 @@ const debugModule = evaluate(read('../src/stores/debugSettings.ts'), { vue, pini
 
 const WORKBENCH_BINDINGS = `Object.assign(module.exports, {
   activeStep, connectionRevision, drawingMode, skipDrawingMode,
-  selectedCell, selectedStandaloneModuleId, ungriddedDevices, selectStandaloneModule, inputX, inputY, currentModuleId,
+  handleCellClick, selectedCell, selectedStandaloneModuleId, ungriddedDevices, selectStandaloneModule, inputX, inputY, currentModuleId,
   heldSession, sessionAdopted, sessionBusy, activeSessionId, sessionBindings, totalBoundArms,
   selectedUnitId, bindingBusy, handleBindSingleArm,
   drawingOptions, selectedDrawingKey, drawingBusy, drawingDispatchStatus, drawingDispatchError,
@@ -424,7 +424,7 @@ function createTabEnv(t, options = {}) {
     };
   };
 
-  const mountFineTuning = async (initialQuery = {}) => {
+  const mountFineTuning = async (initialQuery = {}, wait = true) => {
     const routeQuery = { ...initialQuery };
     const navigations = [];
     const warnings = [];
@@ -580,10 +580,11 @@ function createTabEnv(t, options = {}) {
       ),
     );
 
-    await mounted[0]();
+    const ready = mounted[0]();
+    if (wait) await ready;
 
     return {
-      page,
+      ready, page,
       routeQuery,
       navigations,
       warnings,
@@ -1640,4 +1641,88 @@ test('P2-5: multi-module append 0 -> 3 -> 14 updates backend primary module to l
   assert.equal(ft2.page.confirmedSeg.value, 14);
   assert.equal(ft2.page.initConfig.unitRowId, 914);
   assert.equal(ft2.page.initConfig.unitId, 25);
+});
+
+for (const failure of [false, true]) {
+  test(`03 unmount during resume discards late ${failure ? 'failure' : 'success'}`, async t => {
+    const pending = deferred();
+    const session = makeSession({ id: 'old' });
+    const env = createTabEnv(t, { initialSession: session, resumeBehavior: () => pending.promise });
+    env.sessionStore.upsertTabWorkflow({ sessionId: 'old', step: 3, bindings: session.bindings });
+    const ft = await env.mountFineTuning({ session: 'old', module_id: '0', from_workbench: '1' }, false);
+    assert.equal(env.calls.resumeControlSession.length, 1);
+    ft.unmount();
+    env.sessionStore.upsertTabWorkflow({ sessionId: 'new', step: 1, bindings: [] });
+    if (failure) pending.reject(new Error('late'));
+    else pending.resolve({ valid: true, session });
+    await ft.ready;
+    assert.equal(env.sessionStore.tabWorkflow.sessionId, 'new');
+    assert.equal(ft.timers.size, 0);
+    assert.equal(env.calls.ftSockets.length, 0);
+    assert.equal(ft.navigations.length, 0);
+    assert.equal(ft.page.sessionVerifyError.value, '');
+  });
+}
+
+test('mixed grid and standalone modules isolate arm 21, completed +20 and partial +2', async t => {
+  const rows = { 0: 101, 3: 308, 14: 914 };
+  const env = createTabEnv(t, {
+    drawingMode: 'skip', skipDrawingBinding: true,
+    devices: [0, 3, 14].map(Module_ID => ({ Module_ID, ModuleAddress: Module_ID === 3 ? '17' : '0' })),
+    unitsBySeg: Object.fromEntries(Object.entries(rows).map(([seg, Unit_id]) =>
+      [seg, [{ Unit_id, Module_id: Number(seg), Arm_id: 21 }]])),
+  });
+  const wb = await env.mountWorkbench();
+  for (const seg of [0, 3, 14]) {
+    if (seg === 3) wb.page.handleCellClick({ x: 1, y: 1 });
+    else wb.page.selectStandaloneModule(seg);
+    await new Promise(r => setTimeout(r, 0));
+    assert.equal(wb.page.currentModuleId.value, seg);
+    await wb.page.handleBindSingleArm();
+    assert.equal(wb.page.heldSession.value.module_id, seg);
+  }
+  assert.deepEqual(env.calls.createModule.map(p => [p.module_id, p.x, p.y, ...p.unit_ids]),
+    [[0, 0, 0, 21], [3, 1, 1, 21], [14, 0, 0, 21]]);
+  wb.page.enterFineTuningForArm(0, 21);
+  wb.unmount();
+  const { page } = await env.mountFineTuning(wb.navigations.at(-1).query);
+  sendFtTriAxis(page, 0, 1, [10, 6, 9]);
+  page.armList.device[0].adjust = 20;
+  await page.confirmAdjustments();
+  assert.equal(env.calls.submitFineTuningBatch.length, 1);
+  const partial = completedRelativeBatch({ ...env.calls.submitFineTuningBatch[0], request_id: 'partial',
+    adjustments: [{ parameter_name: 'rotation', position: 5 }] }, 30);
+  partial.status = partial.steps[0].status = 'uncertain';
+  page.applyBatch(partial);
+  sendFtTriAxis(page, 0, 1, [32, 6, 9]);
+  assert.equal(page.displayAxisTotal(0), '+20.00°');
+  assert.equal(page.displayAxisActualTotal(0), '+22.00°');
+  for (const seg of [14, 3, 0, 14]) {
+    await page.switchToBoundArm(page.activeSession.value.bindings.find(b => b.module_id === seg), 21);
+    assert.equal(page.initConfig.unitRowId, rows[seg]);
+    assert.equal(page.displayAxisTotal(0), seg === 0 ? '+20.00°' : '+0.00°');
+  }
+  assert.equal(env.calls.submitFineTuningBatch.length, 1);
+});
+
+test('held session direct resume locks binding and releases it on revision change', async t => {
+  const pending = deferred();
+  const session = makeSession({ id: 'held' });
+  const env = createTabEnv(t, { sessionHoldEnabled: true, initialSession: session,
+    resumeBehavior: () => pending.promise });
+  const wb = await env.mountWorkbench();
+  const resume = wb.page.handleResumeSessionDirect();
+  await wb.page.adoptHeldSession(1);
+  assert.equal(env.calls.resumeControlSession.length, 1);
+  await wb.page.handleBindSingleArm();
+  assert.equal(env.calls.createModule.length, 0);
+  wb.page.handleConnectionChanged({ detail: { revision: 2 } });
+  assert.equal(wb.page.sessionBusy.value, false);
+  env.setRevision(2);
+  await wb.page.handleBindSingleArm();
+  assert.equal(env.calls.createModule.length, 1);
+  pending.resolve({ valid: true, session });
+  await resume;
+  assert.equal(wb.navigations.length, 0);
+  assert.equal(env.sessionStore.tabWorkflow.sessionId, 'sess-1');
 });

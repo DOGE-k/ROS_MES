@@ -81,6 +81,12 @@ service.interceptors.response.use(
       error.code === "ECONNABORTED" ||
       (typeof error.message === "string" && /timeout/i.test(error.message));
     if (status === 401) {
+      // 旧登录请求迟到时，仅向调用方返回错误，保留新登录的账号和工作台。
+      const sentAuth = error.config?.headers?.Authorization;
+      const currentToken = localStorage.getItem("token");
+      if (currentToken && sentAuth && sentAuth !== `Bearer ${currentToken}`) {
+        return Promise.reject(error);
+      }
       clearFineTuningSessionForLogout();
       localStorage.removeItem("token");
       localStorage.removeItem("account");

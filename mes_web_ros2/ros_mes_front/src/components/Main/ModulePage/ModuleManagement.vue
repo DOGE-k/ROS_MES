@@ -83,13 +83,13 @@
           </span>
         </div>
         <div class="session-banner-actions">
-          <el-button type="primary" plain :loading="sessionBusy" @click="adoptHeldSession(1)">
+          <el-button type="primary" plain :disabled="bindingBusy || sessionVerifyBusy" :loading="sessionBusy" @click="adoptHeldSession(1)">
             载入并补充绑定
           </el-button>
-          <el-button type="primary" :loading="sessionBusy" @click="handleResumeSessionDirect">
+          <el-button type="primary" :disabled="bindingBusy || sessionVerifyBusy" :loading="sessionBusy" @click="handleResumeSessionDirect">
             直接进入微调
           </el-button>
-          <el-button :disabled="sessionBusy" @click="handleCloseSession">结束会话</el-button>
+          <el-button :disabled="sessionBusy || bindingBusy || sessionVerifyBusy" @click="handleCloseSession">结束会话</el-button>
         </div>
       </div>
     </el-card>
@@ -302,7 +302,7 @@
               type="primary"
               size="large"
               :loading="bindingBusy"
-              :disabled="!selectedUnitObj || bindingBusy || sessionVerifyBusy || Boolean(sessionVerifyError)"
+              :disabled="!selectedUnitObj || bindingBusy || sessionBusy || sessionVerifyBusy || Boolean(sessionVerifyError)"
               @click="handleBindSingleArm"
             >
               {{
@@ -888,7 +888,9 @@ const handleBindSingleArm = async () => {
   const targetModuleId = currentModuleId.value;
   const targetSeg = currentModuleSeg.value;
   if (
-    !selectedUnitObj.value
+    !isAlive()
+    || sessionBusy.value
+    || !selectedUnitObj.value
     || targetModuleId === null
     || targetSeg === null
     || bindingBusy.value
@@ -1754,7 +1756,7 @@ const retrySessionVerification = async () => {
 };
 
 const adoptHeldSession = async (targetStep: 1 | 2) => {
-  if (!heldSession.value) return;
+  if (!heldSession.value || sessionBusy.value || bindingBusy.value || sessionVerifyBusy.value) return;
   sessionBusy.value = true;
   try {
     await verifyAndRestoreSession(heldSession.value.id, targetStep);
@@ -1765,7 +1767,7 @@ const adoptHeldSession = async (targetStep: 1 | 2) => {
 
 const handleResumeSessionDirect = async () => {
   const s = heldSession.value;
-  if (!s || !sessionStore.enabled) return;
+  if (!s || !sessionStore.enabled || sessionBusy.value || bindingBusy.value || sessionVerifyBusy.value) return;
   const opEpoch = mountedAuthEpoch;
   const opSeq = ++sessionOpSeq;
   sessionBusy.value = true;
@@ -1928,6 +1930,10 @@ const handleConnectionChanged = (event?: Event) => {
       .catch(() => {});
   }
   sessionOpSeq += 1;
+  sessionBusy.value = false;
+  clearBindingTimer();
+  bindingBusy.value = false;
+  bindingUnitId.value = null;
   const hadActive = Boolean(activeSessionId.value || sessionStore.tabWorkflow);
   closeStep2Socket();
   sessionStore.clearSnapshot();

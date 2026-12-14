@@ -53,7 +53,7 @@ function setup(token = null) {
     sent.push(config);
     return { data: { code: 200 }, status: 200, statusText: 'OK', headers: {}, config };
   };
-  return { service, sent, redirects, events, removedKeys, getLogoutClearCount: () => logoutClearCount };
+  return { setToken: value => { token = value; }, service, sent, redirects, events, removedKeys, getLogoutClearCount: () => logoutClearCount };
 }
 
 test('all batch submission, recovery and operator actions carry the login token', async () => {
@@ -111,4 +111,14 @@ test('HTTP 401 clears fine-tuning session workflow and auth tokens before redire
   assert.deepEqual(h.removedKeys, ['token', 'account', 'updateTime']);
   assert.deepEqual(h.redirects, ['/login']);
   assert.equal(h.events.indexOf('clearFineTuningSessionForLogout') < h.events.indexOf('redirect:/login'), true);
+});
+
+test('late 401 for a previous login cannot clear the new session', async () => {
+  const h = setup('previous');
+  h.service.defaults.adapter = async config => {
+    h.setToken('current');
+    throw Object.assign(new Error('expired'), { config, response: { status: 401 } });
+  };
+  await assert.rejects(h.service.get('/control/session'), /expired/);
+  assert.deepEqual(h.events, []);
 });
