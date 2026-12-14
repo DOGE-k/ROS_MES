@@ -5,8 +5,22 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
+from app.api.endpoints.task import (
+    TASK_STATUS_ASSIGNED,
+    TASK_STATUS_PAUSED,
+    TASK_STATUS_RUNNING,
+    TASK_STATUS_UNASSIGNED,
+)
 from app.db import models
 from app.db.database import get_db
+
+# 未删除且处于这些状态的任务仍在使用其绑定的工作流；已完成（3）的历史任务不阻断删除。
+ACTIVE_TASK_STATUSES = (
+    TASK_STATUS_UNASSIGNED,
+    TASK_STATUS_ASSIGNED,
+    TASK_STATUS_RUNNING,
+    TASK_STATUS_PAUSED,
+)
 
 work_router = APIRouter()
 workflow_router = APIRouter()
@@ -435,6 +449,26 @@ def delete_workflow(
     )
     if not wf:
         raise HTTPException(status_code=404, detail="工作流不存在")
+
+    active_status_values = [
+        value for status in ACTIVE_TASK_STATUSES for value in (status, str(status))
+    ]
+    blocking_tasks = (
+        db.query(models.Task)
+        .filter(
+            models.Task.Workflow_ID == workflow_id,
+            models.Task.del_flag == False,
+            models.Task.Status.in_(active_status_values),
+        )
+        .order_by(models.Task.Task_ID)
+        .all()
+    )
+    if blocking_tasks:
+        task_labels = "、".join(f"{t.Taskname}(#{t.Task_ID})" for t in blocking_tasks)
+        raise HTTPException(
+            status_code=409,
+            detail=f"该工作流仍被任务 {task_labels} 使用，请先解绑或结束任务后再删除",
+        )
 
     wf.del_flag = True
     wf.Modifytime = datetime.now(timezone.utc)

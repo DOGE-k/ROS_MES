@@ -13,6 +13,12 @@
 
 ---
 
+## 2026-12-14（PR #62 复核修复：软删工作流后的任务生命周期与在用工作流删除拦截，已完成，未合并）
+
+- 基线 `51a81ae`（PR #62 未合并，本任务不合并）。隔离合成 SQLite（`PRAGMA foreign_keys=ON`）+ FastAPI `TestClient` 真实 HTTP 复现：创建任务 A→10、B→11，启动 A 后 `DELETE /api/workflow/10` 返回 200，随后暂停 A、调度 B、结束 A 全部 409，终态 A=2、B=0；对照 `main` `e3c2f91` 同一序列暂停/调度/结束均 200，终态 A=3、B=2，追踪写入原编号 10/11。确认该阻塞为 PR #62 引入的回归。
+- 修复 `app/api/endpoints/task.py`：拆分「新建/改绑校验活跃工作流」与「追踪记录校验外键行存在」。新建任务、改绑到其他工作流只接受未软删活跃工作流（409）；已绑定任务在工作流被软删（`del_flag=True` 但外键行仍在）后，启动/暂停/恢复/结束/调度抢占照常成功并写入原工作流编号（不写 `null` 或 `0`）；外键行不存在的悬空引用仍拒绝（409）；编辑时原样回传当前编号不视为改绑。`app/api/endpoints/workflow.py` 删除前拦截被未删除且状态 `0/1/2/4`（待分配/已分配/进行中/已暂停）任务引用的工作流，返回 409 并列出占用任务；已完成 `3` 或已解绑任务不阻断，已软删工作流仍走原有 404 路径，不受新拦截永久卡住。不改数据库结构，仅动 `mes_web_ros2/` 后端、测试和文档。
+- 回归测试 `tests/test_task_lifecycle.py` 新增 4 项：`test_soft_deleted_workflow_keeps_bound_task_lifecycle_and_original_ids`、`test_delete_workflow_rejected_while_active_task_references_it`、`test_binding_or_rebinding_to_soft_deleted_workflow_rejected`、`test_dangling_workflow_reference_still_rejected_on_task_operations`。默认环境验证：`pytest tests -q` 415 passed + 811 subtests、`python -m unittest discover -s tests` 413 OK；前端未改动未重跑（基线 203）；`python tools/check_docs.py --worktree` 0 错误；`git diff --check` 通过。补齐[接口文档](ROS_MES_前后端接口字段文档.md) §9.2 工作流删除与任务工作流快照语义，并登记[移植清单](ROS2_移植清单.md)。未测项：未操作真实数据库、未接真实 ROS/硬件、未合并 PR。
+
 ## 2026-12-14（ROS2 #61 合并后复核修复，工作区未提交，部分完成）
 
 - 基线 `eb51b5b`。设备页分开读取模块号、臂号、设备号和行主键，未知禁止提交。后端校验目标与关联，拒绝有依赖的错迁。补坐标校验、软删保留号复核、树与详情同步。未改变现有请求键。

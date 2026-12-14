@@ -640,7 +640,7 @@ ROS2 `/hardware/vacuum_loss` 按 [VacuumLoss.msg](../../ros2_robot_control_backe
   - GET `/list`（query `keyword?`）、PUT `/{id}`、DELETE `/{id}`
 - **工作流 `/workflow`（登录，⚠ query string）**：`workflow_to_dict` = `Workflow_ID, Workflowname, WorkflowDescript, creater_id, Createtime, Modifytime, del_flag, Notes`
   - POST `/create`：`Workflowname`✔, `WorkflowDescript`, `Notes`, `work_ids`（**JSON 数组字符串**，按序写 `flow_seq`）
-  - GET `/list`（附 `work_count`）、GET `/{id}`（附 `works:[...+flow_seq]`）、PUT `/{id}`、DELETE `/{id}`
+  - GET `/list`（附 `work_count`）、GET `/{id}`（附 `works:[...+flow_seq]`）、PUT `/{id}`、DELETE `/{id}`（软删除；仍被未删除且处于 `0/1/2/4` 的任务引用时返回 409，已完成 `3` 或已解绑任务不阻断）
 - **任务 `/task`（登录，JSON body）**：`task_to_dict` 保持兼容响应键 `Task_ID, Taskname, Taskdescripte, Workflow_ID, Drawing_ID, creater_id, Createtime, TaskAssignment_id, Status(int), Modifytime, del_flag, Notes`（列表附 `DrawingName, WorkflowName, AssigneeName, WorksSubset`）
   - V2 整数五态（`Tasks.Status`）：`0` 待分配、`1` 已分配、`2` 进行中、`3` 已完成、`4` 已暂停；读取与流转对遗留数字字符串（`'0'..'4'`）做防御性归一化为整数
   - 状态迁移规则：
@@ -656,7 +656,7 @@ ROS2 `/hardware/vacuum_loss` 按 [VacuumLoss.msg](../../ros2_robot_control_backe
   - `GET /{id}/tracing`（`Tasks_tracing.Operate_type`：`0` 启动 / `1` 暂停 / `2` 恢复 / `3` 结束 / `4` 编辑 / `5` 调度入流水线 / `6` 删除）、`GET /{id}/works`、`POST /{id}/progress`（body `Notes`✔；前端将工件记录 JSON 字符串化存入，记 `Operate_type=4`）
 
   - 编辑清空负责人显式发 `TaskAssignment_id: null`，省略则保留。操作码兼容数字字符串。码 4 以工件编号、码类型、抓取时间和数值坐标结构识别工件进度，固定备注“编辑任务”标为编辑，其余显示“编辑或进度”。
-  - **工作流快照**（2026-12-14，本地验证）　创建时允许不选工作流。编辑时省略 `Workflow_ID` 则保留，显式传 `null` 则解除绑定。任务状态和权限限制不变。对非空编号校验工作流，编号不存在或已删除时返回 409。调度涉及多项时，追踪和状态一起提交或回滚。
+  - **工作流快照与历史软删绑定**（2026-12-14，本地验证）　创建时允许不选工作流。新建任务或把任务改绑到另一个工作流时，只接受未软删的活跃工作流，编号不存在或已删除返回 409；编辑任务时省略 `Workflow_ID` 则保留，显式传 `null` 则解除绑定，原样回传当前已绑定编号不视为改绑。任务已绑定后工作流被软删的，只要外键行仍存在，启动/暂停/恢复/结束/调度抢占均照常成功，追踪记录写原编号（不写 `null` 或 `0`）；外键行不存在的悬空引用仍返回 409。调度涉及多项时，追踪和状态一起提交或回滚。
   - `GET /{id}/tracing` 的每条记录和 `POST /{id}/progress` 的响应 `data.Workflow_ID` 均为整数或 `null`。按操作发生时的绑定写入，未绑定时页面显示“当时未绑定工作流”。补绑或清空都不回填过往记录。历史 0 显示“编号 0（待核实）”，不自动转为空。
 
 #### 旧版追踪表升级前核验

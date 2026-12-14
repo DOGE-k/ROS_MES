@@ -61,6 +61,7 @@
 
 | 日期 | 功能 | ROS1 提交 | 说明 |
 |---|---|---|---|
+| 2026-12-14 | ✅ PR #62 复核修复：软删工作流后的任务生命周期与在用工作流删除拦截（本地软件） | ➖ ROS2 专项 | `task.py` 拆分活跃工作流校验与追踪引用校验：新建/改绑只接受活跃工作流（409），已绑定任务在工作流软删后启动/暂停/恢复/结束/调度抢占照常成功并写入原工作流编号，悬空外键仍拒绝（409）。`workflow.py` 删除前拦截被未删除且状态 0/1/2/4 任务引用的工作流（409，已完成 3 或解绑不阻断），已软删工作流走原 404 路径。同步接口文档与 `test_task_lifecycle.py` 新增 4 项；不改表结构。隔离合成 SQLite 外键开启 + HTTP 验证，默认环境 pytest 415 passed + 811 subtests、unittest 413 OK，前端未改动未重跑。 |
 | 2026-12-14 | ✅ 修复前端在完整锁定依赖下的类型构建（软件） | `e527e606` | 原登记 2026-12-09。在 ROS2 独立锁定依赖下清零 8 条既有 `vue-tsc` 错误：`DrawingManage.vue` 上传组件公开接口、`Hardwork/AddItem.vue` 类型导入与响应体类型、`UserManage/UserManagement.vue` 响应体类型、`router/routes.ts` 路由记录类型；`npm run build` 完整构建通过。 |
 | 2026-12-14 | ✅ 任务五态生命周期（`0~4`）与 `Tasks_tracing` 操作码（`0~6`）有无工作流路径（本地软件） | ➖ ROS2 专项 | 对齐 V2 `models.py`：`task.py` 落地整数五态（0待分配/1已分配/2进行中/3已完成/4已暂停）、`update_task` 写入 `Operate_type=4`、禁止删除运行中任务（2）、数字 `status` 过滤及遗留字符串状态防御性归一化，保持原有 HTTP JSON 字段名向后兼容；同步 `TaskManage.vue`、`types.ts`、`rosApi.ts` 及 `test_task_lifecycle.py`。复核已补负责人清空、全量调度回滚及工件识别。工作流快照允许为空，补绑与清空均不回填。旧库升级及旧语义辨识另审。 |
 | 2026-12-14 | ✅ 设备信息管理 `Module_id`（CAN SEG `0~14`）录入提交与 SEG 0 边界修复（软件） | ➖ ROS2 专项 | 对齐 `origin/main` `POST /device/` 的 `Module_id`（0~14）契约：`HardWorkPage.vue` 补齐新增模块弹窗 `Module_id` 录入/自动建议空闲 SEG/唯一性与越界校验、`submitAdd()` 透传 `Module_id` 并保持 `DeviceAddress` 不变；复核已补 V2 行键/业务号适配、归属保护、保留号、坐标及焦点；扩充 `test_legacy_model_device_api_maps_to_new_schema.py` 覆盖 `0/14`、越界与重复冲突。 |

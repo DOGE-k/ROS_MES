@@ -167,14 +167,27 @@ def enrich_task_response(db: Session, task: models.Task, d: dict):
     return d
 
 
-def _validate_workflow(db: Session, workflow_id: Optional[int]):
-    """只有 None 表示未绑定。SQLite 未开启外键时也不能写入悬空编号。"""
+def _validate_active_workflow(db: Session, workflow_id: Optional[int]):
+    """新建任务、给任务改绑工作流只接受活跃工作流；None 表示未绑定。"""
     if workflow_id is None:
         return
     with db.no_autoflush:
         workflow = db.get(models.Workflow, workflow_id)
     if workflow is None or workflow.Del_flag:
         raise HTTPException(status_code=409, detail="工作流不存在或已删除，请重新选择或解除绑定")
+
+
+def _validate_trace_workflow(db: Session, workflow_id: Optional[int]):
+    """追踪记录只要求外键行存在；历史绑定允许工作流已软删，并保留原编号。
+
+    SQLite 未开启外键时也不能写入悬空编号；真正不存在的引用仍然拒绝。
+    """
+    if workflow_id is None:
+        return
+    with db.no_autoflush:
+        workflow = db.get(models.Workflow, workflow_id)
+    if workflow is None:
+        raise HTTPException(status_code=409, detail="任务绑定的工作流不存在，请重新选择或解除绑定")
 
 
 def create_tracing_record(
@@ -185,7 +198,7 @@ def create_tracing_record(
     operater_id: int,
     notes: str,
 ):
-    _validate_workflow(db, workflow_id)
+    _validate_trace_workflow(db, workflow_id)
     record = models.TasksTracing(
         Task_ID=task_id,
         operate_type=operate_type,
@@ -207,7 +220,7 @@ def create_task(
     if not data.Taskname or not data.Taskname.strip():
         raise HTTPException(status_code=400, detail="任务名称不能为空")
 
-    _validate_workflow(db, data.Workflow_ID)
+    _validate_active_workflow(db, data.Workflow_ID)
     initial_status = (
         TASK_STATUS_ASSIGNED
         if data.TaskAssignment_id is not None
@@ -328,6 +341,10 @@ def update_task(
         task.Taskdescripte = data.Taskdescripte.strip() if data.Taskdescripte else None
 
     if "Workflow_ID" in provided_fields:
+        # 仅当实际改绑到另一个工作流时要求其为活跃工作流；编辑已绑软删工作流的
+        # 任务时前端会原样回传当前编号，不应因此拦住改名等非绑定操作。
+        if data.Workflow_ID is not None and data.Workflow_ID != task.Workflow_ID:
+            _validate_active_workflow(db, data.Workflow_ID)
         task.Workflow_ID = data.Workflow_ID
 
     if "Drawing_ID" in provided_fields:

@@ -6,6 +6,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.api.endpoints import task as task_api
+from app.api.endpoints import workflow as workflow_api
 from app.db import models
 from app.db.database import Base
 
@@ -395,6 +396,169 @@ class TaskLifecycleTest(unittest.TestCase):
         with self.assertRaises(HTTPException) as ctx:
             task_api.list_tasks(status=9, db=self.db, current_user=self.user)
         self.assertEqual(ctx.exception.status_code, 422)
+
+    def test_soft_deleted_workflow_keeps_bound_task_lifecycle_and_original_ids(self):
+        self.db.execute(text("PRAGMA foreign_keys=ON"))
+        self.assertEqual(self.db.scalar(text("PRAGMA foreign_keys")), 1)
+        self.db.add(models.Workflow(Workflow_id=11, Workflow_name="副流程", Creator_id=1))
+        self.db.commit()
+
+        task_a = self._create_task("任务A", workflow_id=10)["Task_ID"]
+        task_b = self._create_task("任务B", workflow_id=11)["Task_ID"]
+        task_c = self._create_task("任务C", workflow_id=10)["Task_ID"]
+
+        task_api.start_task(task_a, self.db, self.user)
+        # 模拟存量数据：工作流已被软删，但任务仍保留原外键编号。
+        self.workflow.Del_flag = True
+        self.db.commit()
+
+        # 已绑定任务的启动/暂停/恢复/调度抢占/结束都必须照常成功。
+        self.assertEqual(
+            task_api.start_task(task_c, self.db, self.user)["data"]["Status"], 2
+        )
+        self.assertEqual(
+            task_api.pause_task(task_a, self.db, self.user)["data"]["Status"], 4
+        )
+        self.assertEqual(
+            task_api.resume_task(task_a, self.db, self.user)["data"]["Status"], 2
+        )
+        self.assertEqual(
+            task_api.dispatch_task(task_b, self.db, self.user)["data"]["Status"], 2
+        )
+        self.assertEqual(task_api.get_task(task_a, self.db, self.user)["data"]["Status"], 4)
+        self.assertEqual(
+            task_api.finish_task(task_a, self.db, self.user)["data"]["Status"], 3
+        )
+        task_api.finish_task(task_c, self.db, self.user)
+
+        rows = self.db.execute(text(
+            "SELECT Task_id, Operate_type, Workflow_id FROM Tasks_tracing "
+            "ORDER BY Tasks_tracing_id"
+        )).all()
+        by_task = {}
+        for task_id, operate_type, workflow_id in rows:
+            by_task.setdefault(task_id, []).append((operate_type, workflow_id))
+        self.assertEqual(by_task[task_a], [(0, 10), (1, 10), (2, 10), (1, 10), (3, 10)])
+        self.assertEqual(by_task[task_b], [(5, 11)])
+        self.assertEqual(by_task[task_c], [(0, 10), (1, 10), (3, 10)])
+        self.assertTrue(all(wid == 10 for _, wid in by_task[task_a]))
+        self.assertTrue(all(wid is not None and wid != 0 for _, _, wid in rows))
+        self.assertFalse(self.db.execute(text("PRAGMA foreign_key_check")).all())
+
+    def test_delete_workflow_rejected_while_active_task_references_it(self):
+        self.db.execute(text("PRAGMA foreign_keys=ON"))
+        self.db.add(models.Workflow(Workflow_id=11, Workflow_name="副流程", Creator_id=1))
+        self.db.commit()
+
+        task_a = self._create_task("占用任务A", workflow_id=10)["Task_ID"]
+
+        def assert_delete_blocked(workflow_id):
+            with self.assertRaises(HTTPException) as ctx:
+                workflow_api.delete_workflow(workflow_id, self.db, self.user)
+            self.assertEqual(ctx.exception.status_code, 409)
+            self.assertIn("该工作流仍被任务", ctx.exception.detail)
+            self.assertTrue(self.db.get(models.Workflow, workflow_id).Del_flag is False)
+
+        # 0 待分配 / 1 已分配 / 2 进行中 / 4 已暂停 都视为活跃引用。
+        assert_delete_blocked(10)
+        task_api.update_task(
+            task_a, task_api.TaskUpdate(TaskAssignment_id=2), self.db, self.user
+        )
+        assert_delete_blocked(10)
+        task_api.start_task(task_a, self.db, self.user)
+        assert_delete_blocked(10)
+        task_api.pause_task(task_a, self.db, self.user)
+        assert_delete_blocked(10)
+
+        with self.assertRaises(HTTPException) as ctx:
+            workflow_api.delete_workflow(10, self.db, self.user)
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertIn("占用任务A", ctx.exception.detail)
+
+        # 完成后不再阻断删除。
+        task_api.finish_task(task_a, self.db, self.user)
+        deleted = workflow_api.delete_workflow(10, self.db, self.user)
+        self.assertEqual(deleted["data"]["Workflow_ID"], 10)
+        self.assertTrue(self.db.get(models.Workflow, 10).Del_flag)
+
+        # 解绑后也不再阻断删除。
+        task_b = self._create_task("占用任务B", workflow_id=11)["Task_ID"]
+        assert_delete_blocked(11)
+        task_api.update_task(
+            task_b, task_api.TaskUpdate(Workflow_ID=None), self.db, self.user
+        )
+        deleted_b = workflow_api.delete_workflow(11, self.db, self.user)
+        self.assertEqual(deleted_b["data"]["Workflow_ID"], 11)
+        self.assertTrue(self.db.get(models.Workflow, 11).Del_flag)
+
+        # 已被软删的工作流走既有 404 路径，不会被新拦截永久卡住。
+        with self.assertRaises(HTTPException) as ctx:
+            workflow_api.delete_workflow(10, self.db, self.user)
+        self.assertEqual(ctx.exception.status_code, 404)
+
+    def test_binding_or_rebinding_to_soft_deleted_workflow_rejected(self):
+        self.db.add(models.Workflow(Workflow_id=11, Workflow_name="副流程", Creator_id=1))
+        self.db.commit()
+        self.workflow.Del_flag = True
+        self.db.commit()
+
+        with self.assertRaises(HTTPException) as ctx:
+            self._create_task("新建绑定软删工作流", workflow_id=10)
+        self.assertEqual(ctx.exception.status_code, 409)
+
+        bound = self._create_task("已绑任务", workflow_id=11)["Task_ID"]
+        with self.assertRaises(HTTPException) as ctx:
+            task_api.update_task(
+                bound, task_api.TaskUpdate(Workflow_ID=10), self.db, self.user
+            )
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.db.rollback()
+        self.assertEqual(self.db.get(models.Task, bound).Workflow_id, 11)
+
+        unbound = self._create_task("未绑任务", workflow_id=None)["Task_ID"]
+        with self.assertRaises(HTTPException) as ctx:
+            task_api.update_task(
+                unbound, task_api.TaskUpdate(Workflow_ID=10), self.db, self.user
+            )
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.db.rollback()
+        self.assertIsNone(self.db.get(models.Task, unbound).Workflow_id)
+        self.assertEqual(self.db.query(models.TasksTracing).count(), 0)
+
+    def test_dangling_workflow_reference_still_rejected_on_task_operations(self):
+        self.db.execute(text("PRAGMA foreign_keys=OFF"))
+        self.db.execute(text(
+            "INSERT INTO Tasks (Task_name, Workflow_id, Creator_id, Status, Del_flag) "
+            "VALUES ('悬空任务', 999, 1, 0, 0)"
+        ))
+        self.db.commit()
+        task_id = self.db.scalar(text("SELECT Task_id FROM Tasks WHERE Task_name='悬空任务'"))
+        self.db.execute(text("PRAGMA foreign_keys=ON"))
+        self.assertEqual(self.db.scalar(text("PRAGMA foreign_keys")), 1)
+
+        for call in (
+            lambda: task_api.start_task(task_id, self.db, self.user),
+            lambda: task_api.add_task_progress(
+                task_id, task_api.ProgressCreate(Notes="进度"), self.db, self.user
+            ),
+        ):
+            with self.assertRaises(HTTPException) as ctx:
+                call()
+            self.assertEqual(ctx.exception.status_code, 409)
+            self.db.rollback()
+            self.assertEqual(self.db.get(models.Task, task_id).Status, 0)
+            self.assertEqual(self.db.query(models.TasksTracing).count(), 0)
+
+        # 改绑到活跃工作流后即可正常启动并写入原编号。
+        dangling = self.db.get(models.Task, task_id)
+        dangling.Workflow_id = 10
+        self.db.commit()
+        self.assertEqual(task_api.start_task(task_id, self.db, self.user)["data"]["Status"], 2)
+        self.assertEqual(
+            self.db.scalar(text("SELECT Workflow_id FROM Tasks_tracing WHERE Task_id=:id"),
+                            {"id": task_id}),
+            10,
+        )
 
 
 if __name__ == "__main__":
