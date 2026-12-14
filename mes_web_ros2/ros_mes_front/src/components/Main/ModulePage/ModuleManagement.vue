@@ -985,6 +985,10 @@ const handleBindSingleArm = async () => {
         });
       }
     }
+    // 保持开启时，首次握手即留下本标签的快照键供 02 刷新核对。null 表示尚无微调历史。
+    if (sessionStore.enabled && !sessionStore.loadSnapshot(newSessionId)) {
+      sessionStore.saveSnapshot(newSessionId, null, opEpoch);
+    }
     syncTabWorkflow(1);
     syncWorkbenchRouteQuery();
     ElMessage.success(`模块 ${targetModuleId} · 机械臂 ${formatArmLabel(targetUnitId)} 绑定成功（SEG ${data.seg ?? targetSeg}）`);

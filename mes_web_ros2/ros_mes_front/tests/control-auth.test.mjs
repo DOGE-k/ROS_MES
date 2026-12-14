@@ -11,16 +11,14 @@ const script = ts.transpileModule(fs.readFileSync(new URL('../src/utils/request.
 }).outputText;
 
 function setup(token = null) {
-  const module = { exports: {} }, sent = [], redirects = [], events = [], removedKeys = [];
+  const module = { exports: {} }, sent = [], redirects = [], events = [];
   let logoutClearCount = 0;
+  const initialToken = token;
+  let generation = 0;
   vm.runInNewContext(script, {
     module, exports: module.exports, FormData,
     localStorage: {
       getItem: () => token,
-      removeItem(key) {
-        removedKeys.push(key);
-        events.push(`remove:${key}`);
-      },
     },
     console: { error() {} },
     require(name) {
@@ -37,12 +35,17 @@ function setup(token = null) {
         };
       }
       if (name === 'element-plus') return { ElMessage: { error() {} } };
-      if (name === '@/stores/fineTuningSession') {
+      if (name === '@/stores/user') {
         return {
-          clearFineTuningSessionForLogout: () => {
-            logoutClearCount += 1;
-            events.push('clearFineTuningSessionForLogout');
-          },
+          useUserStore: () => ({
+            token: initialToken,
+            loginEpoch: () => generation,
+            matchesStorage: () => token === initialToken,
+            clearUser: () => {
+              logoutClearCount += 1;
+              events.push('clearUser');
+            },
+          }),
         };
       }
       throw new Error(`Unexpected dependency ${name}`);
@@ -53,7 +56,7 @@ function setup(token = null) {
     sent.push(config);
     return { data: { code: 200 }, status: 200, statusText: 'OK', headers: {}, config };
   };
-  return { setToken: value => { token = value; }, service, sent, redirects, events, removedKeys, getLogoutClearCount: () => logoutClearCount };
+  return { newLogin: () => { generation++; }, setToken: value => { token = value; }, service, sent, redirects, events, getLogoutClearCount: () => logoutClearCount };
 }
 
 test('all batch submission, recovery and operator actions carry the login token', async () => {
@@ -95,7 +98,7 @@ test('manual emergency release requires and carries the login token', async () =
   await assert.rejects(loggedOut.service({ method: 'post', url: '/control/emergency_stop/manual_release' }), /请先登录/);
   assert.equal(loggedOut.sent.length, 0);
   assert.equal(loggedOut.getLogoutClearCount(), 1);
-  assert.equal(loggedOut.events.indexOf('clearFineTuningSessionForLogout') < loggedOut.events.indexOf('redirect:/login'), true);
+  assert.equal(loggedOut.events.indexOf('clearUser') < loggedOut.events.indexOf('redirect:/login'), true);
 });
 
 test('HTTP 401 clears fine-tuning session workflow and auth tokens before redirecting to login', async () => {
@@ -108,9 +111,9 @@ test('HTTP 401 clears fine-tuning session workflow and auth tokens before redire
   };
   await assert.rejects(h.service({ method: 'get', url: '/control/session' }));
   assert.equal(h.getLogoutClearCount(), 1);
-  assert.deepEqual(h.removedKeys, ['token', 'account', 'updateTime']);
+  assert.deepEqual(h.events, ['clearUser', 'redirect:/login']);
   assert.deepEqual(h.redirects, ['/login']);
-  assert.equal(h.events.indexOf('clearFineTuningSessionForLogout') < h.events.indexOf('redirect:/login'), true);
+  assert.equal(h.events.indexOf('clearUser') < h.events.indexOf('redirect:/login'), true);
 });
 
 test('late 401 for a previous login cannot clear the new session', async () => {
@@ -120,5 +123,26 @@ test('late 401 for a previous login cannot clear the new session', async () => {
     throw Object.assign(new Error('expired'), { config, response: { status: 401 } });
   };
   await assert.rejects(h.service.get('/control/session'), /expired/);
+  assert.deepEqual(h.events, []);
+});
+
+test('old unauthenticated responses cannot affect a later login even with the same token', async () => {
+  for (const status of [200, 401]) {
+    const h = setup('same');
+    h.service.defaults.adapter = async config => {
+      h.newLogin();
+      if (status === 401) throw Object.assign(new Error('expired'), { config, response: { status } });
+      return { config, data: { code: 200 }, status };
+    };
+    await assert.rejects(h.service.get('/device/'));
+    assert.deepEqual(h.events, []);
+  }
+});
+
+test('a retained page cannot send a resume with the token of another tab', async () => {
+  const h = setup('A');
+  h.setToken('B');
+  await assert.rejects(h.service.post('/control/session/session-A/resume'), /身份已变更/);
+  assert.equal(h.sent.length, 0);
   assert.deepEqual(h.events, []);
 });

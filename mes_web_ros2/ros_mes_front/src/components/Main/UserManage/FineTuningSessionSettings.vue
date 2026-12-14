@@ -4,8 +4,8 @@
       <div class="session-copy">
         <h4>微调会话保持</h4>
         <p class="session-hint">
-          开启后，微调页完成模块握手即登记一次会话。切到其他页面或刷新后可直接续接，
-          <strong>不再向 ROS 发送模块确认握手</strong>（下位机无需断电重绑）。
+          同一标签页切换页面可保留进度。开启后，刷新时可核对本账号在此标签页登记的会话。重新登录后需重新绑定。
+          <strong>续接只恢复 MES 记录，未经设备复核。</strong>
         </p>
       </div>
       <el-switch

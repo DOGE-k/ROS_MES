@@ -1,4 +1,4 @@
-import { defineStore, getActivePinia } from 'pinia';
+import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import type { ControlSessionBinding } from '@/api/session';
 
@@ -135,7 +135,7 @@ export const useFineTuningSessionStore = defineStore('fineTuningSession', () => 
   const initial = readSettings();
   const enabled = ref(initial.enabled);
   const ttlMinutes = ref(initial.ttlMinutes);
-  // 登录周期代次：退出登录或收到 401 时立即递增，拦截旧组件卸载回写与迟到异步回调。
+  // 登录周期代次：新登录、退出登录或收到 401 时立即递增，拦截旧组件卸载回写与迟到异步回调。
   const authEpoch = ref(0);
   const isEpochValid = (expectedEpoch?: number) =>
     expectedEpoch === undefined || expectedEpoch === authEpoch.value;
@@ -167,11 +167,24 @@ export const useFineTuningSessionStore = defineStore('fineTuningSession', () => 
     persist();
   };
 
-  // 各臂的输入值、点云与回执记录只在本机缓存；跨端只恢复模块与工程臂绑定。
+  // 快照仍只保留在本标签页。账号只参与键名，不写入快照内容或保存令牌。
+  const readAccount = () => {
+    try {
+      return localStorage.getItem('account');
+    } catch {
+      return null;
+    }
+  };
+  let account = readAccount();
+  const snapshotKey = (sessionId: string) => {
+    return account
+      ? `${SNAPSHOT_PREFIX}${encodeURIComponent(account)}:${sessionId}`
+      : `${SNAPSHOT_PREFIX}${sessionId}`;
+  };
   const saveSnapshot = (sessionId: string, data: unknown, expectedEpoch?: number) => {
     if (!sessionId || !isEpochValid(expectedEpoch)) return;
     try {
-      sessionStorage.setItem(`${SNAPSHOT_PREFIX}${sessionId}`, JSON.stringify(data));
+      sessionStorage.setItem(snapshotKey(sessionId), JSON.stringify(data));
     } catch {
       /* 快照超限或隐私模式：续接时退回最小恢复，不影响会话有效性 */
     }
@@ -180,7 +193,7 @@ export const useFineTuningSessionStore = defineStore('fineTuningSession', () => 
   const loadSnapshot = <T>(sessionId: string): T | null => {
     if (!sessionId) return null;
     try {
-      const raw = sessionStorage.getItem(`${SNAPSHOT_PREFIX}${sessionId}`);
+      const raw = sessionStorage.getItem(snapshotKey(sessionId));
       return raw ? (JSON.parse(raw) as T) : null;
     } catch {
       return null;
@@ -190,7 +203,7 @@ export const useFineTuningSessionStore = defineStore('fineTuningSession', () => 
   const clearSnapshot = (sessionId?: string) => {
     try {
       if (sessionId) {
-        sessionStorage.removeItem(`${SNAPSHOT_PREFIX}${sessionId}`);
+        sessionStorage.removeItem(snapshotKey(sessionId));
         return;
       }
       clearStoredFineTuningSnapshots();
@@ -201,6 +214,17 @@ export const useFineTuningSessionStore = defineStore('fineTuningSession', () => 
 
   // 同标签页内存活跃联调进度（独立于「会话保持」开关，不落盘，F5 刷新自然清空）。
   const tabWorkflow = ref<TabWorkflowState | null>(null);
+
+  // 后端最近会话未按用户过滤。只接受本次登录的内存交接或本账号本标签的快照。
+  const ownsSession = (id: string) => {
+    if (!id || !account || account !== readAccount()) return false;
+    if (tabWorkflow.value?.sessionId === id) return true;
+    try {
+      return enabled.value && sessionStorage.getItem(snapshotKey(id)) !== null;
+    } catch {
+      return false;
+    }
+  };
 
   const upsertTabWorkflow = (patch: TabWorkflowUpsertPatch, expectedEpoch?: number) => {
     if (!patch.sessionId || !isEpochValid(expectedEpoch)) return;
@@ -355,7 +379,8 @@ export const useFineTuningSessionStore = defineStore('fineTuningSession', () => 
     }
   };
 
-  const clearForLogout = () => {
+  const resetIdentity = (nextAccount: string | null) => {
+    account = nextAccount;
     authEpoch.value += 1;
     tabWorkflow.value = null;
     clearSnapshot();
@@ -379,15 +404,8 @@ export const useFineTuningSessionStore = defineStore('fineTuningSession', () => 
     saveTabFineTuningSnapshot,
     loadTabFineTuningSnapshot,
     clearTabWorkflow,
-    clearForLogout,
+    resetIdentity,
+    clearForLogout: () => resetIdentity(null),
+    ownsSession,
   };
 });
-
-export const clearFineTuningSessionForLogout = () => {
-  const pinia = getActivePinia();
-  if (pinia) {
-    useFineTuningSessionStore(pinia).clearForLogout();
-    return;
-  }
-  clearStoredFineTuningSnapshots();
-};

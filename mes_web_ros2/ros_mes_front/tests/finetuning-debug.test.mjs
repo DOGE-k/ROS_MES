@@ -1619,7 +1619,10 @@ test('settings are shared across pages, default off after reload, and reset on l
   assert.equal(debugModule.useDebugSettingsStore(pinia.createPinia()).skipDrawingBinding, false);
 
   const storage = new Map();
-  const userModule = evaluate(read('../src/stores/user.ts'), { vue, pinia, './debugSettings': debugModule }, {
+  const fine = evaluate(read('../src/stores/fineTuningSession.ts'), { vue, pinia }, {
+    localStorage: memoryStorage(), sessionStorage: memoryStorage(),
+  });
+  const userModule = evaluate(read('../src/stores/user.ts'), { vue, pinia, './debugSettings': debugModule, './fineTuningSession': fine }, {
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
   });
   const user = userModule.useUserStore(container);

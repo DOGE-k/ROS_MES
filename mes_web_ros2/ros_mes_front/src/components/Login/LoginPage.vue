@@ -105,7 +105,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from "vue";
+import { ref, reactive, onBeforeUnmount } from "vue";
 import { ElMessage } from "element-plus"; // 引入消息提示组件
 import router from "@/router";
 import { useUserStore } from "@/stores/user";
@@ -151,7 +151,10 @@ const formRules = reactive({
 });
 
 // 6. 登录按钮点击事件
+let disposed = false;
+onBeforeUnmount(() => { disposed = true; });
 const handleLogin = async () => {
+  if (loading.value) return;
   if (!loginForm.account || !loginForm.password) {
     ElMessage.error("请输入账号和密码");
     return;
@@ -165,7 +168,8 @@ const handleLogin = async () => {
       password: loginForm.password,
     });
 
-    if (response.code !== 200) {
+    if (disposed || !user.matchesStorage()) return;
+    if (response.code !== 200 || !response.data?.token || !response.data?.account) {
       ElMessage.error(response.message || "登录失败");
       return;
     }

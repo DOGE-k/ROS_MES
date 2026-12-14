@@ -193,7 +193,6 @@ import { useLayoutSettingStore } from '@/stores/layoutSetting'
 import { useUserStore } from '@/stores/user'
 import { useDebugSettingsStore } from '@/stores/debugSettings'
 import { useCanStatusStore } from '@/stores/canStatus'
-import { useFineTuningSessionStore } from '@/stores/fineTuningSession'
 import { ElMessageBox } from 'element-plus'
 
 const router = useRouter()
@@ -202,7 +201,6 @@ const layoutStore = useLayoutSettingStore()
 const userStore = useUserStore()
 const debugSettings = useDebugSettingsStore()
 const canStatusStore = useCanStatusStore()
-const fineTuningSessionStore = useFineTuningSessionStore()
 
 const routeTitles: Record<string, string> = {
   '/Dashboard': '首页仪表盘',
@@ -253,7 +251,6 @@ const handleLogout = async () => {
   }
 
   canStatusStore.stop()
-  fineTuningSessionStore.clearForLogout()
   userStore.clearUser()
   router.replace('/login')
 }

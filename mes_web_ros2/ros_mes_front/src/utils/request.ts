@@ -2,7 +2,7 @@
 import qs from "qs";
 import router from "@/router";
 import { ElMessage } from "element-plus";
-import { clearFineTuningSessionForLogout } from "@/stores/fineTuningSession";
+import { useUserStore } from "@/stores/user";
 
 const service = axios.create({
   baseURL: "/api",
@@ -23,8 +23,18 @@ const whiteList = [
   "/device",
 ];
 
+// 代次仅在内存中与 Axios 配置关联，涵盖没有 Authorization 的旧请求。
+const epochs = new WeakMap<object, number>();
+const stale = (config: object | undefined) => {
+  const user = useUserStore();
+  return !user.matchesStorage() || (config && epochs.has(config) && epochs.get(config) !== user.loginEpoch());
+};
+
 service.interceptors.request.use(
   (config) => {
+    const user = useUserStore();
+    if (!user.matchesStorage()) return Promise.reject(new Error("登录身份已变更"));
+    epochs.set(config, user.loginEpoch());
     const url = config.url || "";
 
     if (url.includes("/login")) {
@@ -41,10 +51,10 @@ service.interceptors.request.use(
     const isWhiteApi = !isBatchApi && whiteList.some((item) => url.includes(item));
 
     if (!isWhiteApi) {
-      const token = localStorage.getItem("token");
+      const token = user.token;
 
       if (!token) {
-        clearFineTuningSessionForLogout();
+        user.clearUser();
         ElMessage.error("请先登录");
         router.replace("/login");
         return Promise.reject(new Error("请先登录"));
@@ -70,8 +80,9 @@ const showDedupedError = (text: string) => {
 };
 
 service.interceptors.response.use(
-  (res) => res.data,
+  (res) => stale(res.config) ? Promise.reject(new Error("登录身份已变更")) : res.data,
   (error) => {
+    if (stale(error.config)) return Promise.reject(error);
     const status = error.response?.status;
     const detail = error.response?.data?.detail;
     const message = error.response?.data?.message;
@@ -87,10 +98,7 @@ service.interceptors.response.use(
       if (currentToken && sentAuth && sentAuth !== `Bearer ${currentToken}`) {
         return Promise.reject(error);
       }
-      clearFineTuningSessionForLogout();
-      localStorage.removeItem("token");
-      localStorage.removeItem("account");
-      localStorage.removeItem("updateTime");
+      useUserStore().clearUser();
       ElMessage.error("登录已过期，请重新登录");
       router.replace("/login");
     } else if (detail || message) {

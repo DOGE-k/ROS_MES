@@ -604,6 +604,8 @@ function createTabEnv(t, options = {}) {
     container,
     localStore,
     snapshotStore,
+    sessionModule,
+    sessionApi,
     sessionStore,
     debugSettings,
     calls,
@@ -1212,7 +1214,7 @@ test('FineTuningPage ignores duplicate ros-connection-changed with same revision
 test('MainPage does not wrap router-view in keep-alive and F5 reload with session hold off starts fresh at step 01', async (t) => {
   const mainPageSource = read('../src/components/Main/MainPage.vue');
   assert.equal(/<keep-alive\b/i.test(mainPageSource), false);
-  assert.match(mainPageSource, /clearForLogout\(\)/);
+  assert.match(mainPageSource, /userStore.clearUser\(\)/);
   const settingsSource = read('../src/components/Main/UserManage/FineTuningSessionSettings.vue');
   assert.match(settingsSource, /clearTabWorkflow\(session\.value\.id\)/);
 
@@ -1726,3 +1728,59 @@ test('held session direct resume locks binding and releases it on revision chang
   assert.equal(wb.navigations.length, 0);
   assert.equal(env.sessionStore.tabWorkflow.sessionId, 'sess-1');
 });
+
+for (const sessionHoldEnabled of [false, true]) {
+  test(`new login isolates old resume URL, held server state and pending drawing (hold=${sessionHoldEnabled})`, async t => {
+    const pending = deferred();
+    const env = createTabEnv(t, { sessionHoldEnabled, coordinateBehavior: () => pending.promise });
+    const user = evaluate(read('../src/stores/user.ts'), {
+      vue, pinia, './debugSettings': debugModule, './fineTuningSession': env.sessionModule,
+    }, { localStorage: env.localStore }).useUserStore(env.container);
+    const login = account => user.setUserInfo({ account, token: 'synthetic-' + account, typeId: 1, updateTime: '' });
+    login('A');
+    const requests = [];
+    const api = evaluate(read('../src/api/session.ts'), {
+      '@/stores/fineTuningSession': env.sessionModule,
+      '@/utils/request': { default: async ({ url }) => {
+        requests.push([user.account, url]);
+        const session = makeSession({ id: 'sess-1' });
+        return { data: { session, latest: session, valid: true, reason: null } };
+      } },
+    });
+    Object.assign(env.sessionApi, api);
+    const wb = await env.mountWorkbench();
+    await wb.page.handleBindSingleArm();
+    await wb.page.goStep2();
+    wb.page.selectedDrawingKey.value = 'database:7';
+    const epoch = user.loginEpoch();
+    const dispatch = wb.page.handleDispatchDrawing();
+    env.sessionStore.saveSnapshot('sess-1', { old: true });
+    assert.equal((await api.resumeControlSession('sess-1', 1800)).data.valid, true);
+    login('B');
+    assert.equal(user.loginEpoch(), epoch + 1);
+    assert.deepEqual(env.snapshotStore.dump(), {});
+    wb.unmount();
+    const back = await env.mountWorkbench({ step: '2', session: 'sess-1' });
+    assert.equal(back.page.activeStep.value, 1);
+    assert.equal(back.page.totalBoundArms.value, 0);
+    assert.equal(back.page.heldSession.value, null);
+    assert.equal(env.sessionStore.tabWorkflow, null);
+    const state = (await api.getControlSession(1800)).data;
+    assert.equal(state.session, null);
+    assert.equal(state.latest, null);
+    assert.equal((await api.resumeControlSession('sess-1', 1800)).data.valid, false);
+    assert.deepEqual(requests.filter(([,url]) => url.endsWith('/resume')), [['A', '/control/session/sess-1/resume']]);
+    env.sessionStore.upsertTabWorkflow({ sessionId: 'new-B', step: 1, bindings: [] });
+    pending.resolve({ code: 200, views: { top: '/offline' } });
+    await dispatch;
+    assert.equal(env.sessionStore.tabWorkflow.sessionId, 'new-B');
+    assert.equal(env.sessionStore.tabWorkflow.step, 1);
+    assert.equal(wb.timers.size, 0);
+    assert.deepEqual(env.snapshotStore.dump(), {});
+    user.clearUser();
+    assert.equal(env.sessionStore.tabWorkflow, null);
+    for (const key of ['account', 'token', 'role', 'nickname', 'avatar', 'updateTime']) {
+      assert.equal(env.localStore.getItem(key), null);
+    }
+  });
+}
