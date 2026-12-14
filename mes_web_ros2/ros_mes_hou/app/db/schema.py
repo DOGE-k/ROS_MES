@@ -20,12 +20,17 @@
 """
 
 import logging
+import os
+import sqlite3
+from urllib.parse import quote
 
 from sqlalchemy import MetaData, inspect
+from sqlalchemy.engine import make_url
 from sqlalchemy.schema import CreateIndex, CreateTable
 
+from app.core.config import _running_under_tests
 from app.db import models  # noqa: F401  确保所有表已注册到 Base.metadata
-from app.db.database import Base, engine
+from app.db.database import Base, engine, is_file_sqlite_url
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +39,112 @@ TMP_SUFFIX = "__rebuild"
 
 # SQLite 里 ADD COLUMN 不能带非常量默认值，这类列必须走重建
 _NON_CONSTANT_DEFAULT_MARKERS = ("CURRENT_TIMESTAMP", "CURRENT_DATE", "CURRENT_TIME", "(")
+
+# 旧 ROS1(V1) 库识别口径：与根目录 sqlite_create_ros2.py 的
+# detect_v1_contamination 保持一致（契约测试核对两边集合）。
+_V1_ONLY_TABLES = ("sensor_log", "device", "model")
+_V2_REQUIRED_COLUMNS = {"sensors": ("Sensor_id", "Device_id", "Arm_id")}
+
+_UNINITIALIZED_DB_MESSAGE = (
+    "数据库文件不存在或未初始化，请先在仓库根目录运行 "
+    "`python sqlite_create_ros2.py` 建库后再启动后端"
+)
+
+
+def _sqlite_file_path(database_url: str):
+    """返回文件型 SQLite URL 对应的绝对路径；内存库/非 SQLite 返回 None。"""
+    if not is_file_sqlite_url(database_url):
+        return None
+    parsed = make_url(database_url)
+    database = (parsed.database or "").strip()
+    if database.startswith("file:"):
+        # 兼容 file:path / file:///path 写法，去掉 URI scheme 前缀
+        database = database[len("file:"):]
+        if database.startswith("//"):
+            database = database[2:]
+        if os.name == "nt" and len(database) >= 3 and database[0] == "/" and database[2] == ":":
+            database = database[1:]
+    if not database:
+        return None
+    return os.path.abspath(database)
+
+
+def _connect_sqlite_readonly(path: str):
+    """以只读 URI 打开 SQLite，保证检查期间不改内容、journal_mode 和表清单。"""
+    uri_path = quote(path.replace(os.sep, "/"), safe="/:")
+    return sqlite3.connect(f"file:{uri_path}?mode=ro", uri=True)
+
+
+def _detect_v1_contamination(connection):
+    """与 sqlite_create_ros2.py 相同的 V1 遗留结构判定，返回 (证据, 非系统表名集合)。"""
+    names = {
+        row[0].lower()
+        for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )
+    }
+    hits = [f"存在 V1 专有表 {table}" for table in _V1_ONLY_TABLES if table in names]
+    for table, required in _V2_REQUIRED_COLUMNS.items():
+        if table in names:
+            columns = {row[1] for row in connection.execute(f'PRAGMA table_info("{table}")')}
+            missing = [column for column in required if column not in columns]
+            if missing:
+                hits.append(f"表 {table} 缺 V2 列 {missing}（旧 V1 结构）")
+    return hits, names
+
+
+def check_startup_database(database_url: str, require_initialized=None):
+    """后端启动前的文件型 SQLite 只读防呆检查。
+
+    必须在 check_trace_workflow_schema() / create_all() / ensure_schema() 之前调用：
+    1. 所有文件型 SQLite 先以只读方式检查旧 ROS1(V1) 结构（口径同
+       sqlite_create_ros2.py 的 detect_v1_contamination）：即使路径名是
+       ros_database_v2.db，只要内容是旧 V1 结构也直接拒绝启动，不给旧库执行
+       任何建表或结构对齐；
+    2. require_initialized=True 时（默认非测试运行期）要求目标文件已存在且含有
+       业务表，缺失、0 字节或空库直接拒绝启动，且不创建 0 字节空文件。
+    内存库、共享内存 URI 与非 SQLite 跳过检查。
+    """
+    if require_initialized is None:
+        require_initialized = not _running_under_tests()
+
+    path = _sqlite_file_path(database_url)
+    if path is None:
+        return
+
+    if not os.path.exists(path):
+        if require_initialized:
+            raise RuntimeError(f"{_UNINITIALIZED_DB_MESSAGE}（目标库：{path}）")
+        return
+
+    if os.path.getsize(path) == 0:
+        if require_initialized:
+            raise RuntimeError(f"{_UNINITIALIZED_DB_MESSAGE}（目标库：{path}）")
+        return
+
+    try:
+        connection = _connect_sqlite_readonly(path)
+        try:
+            hits, table_names = _detect_v1_contamination(connection)
+        finally:
+            connection.close()
+    except sqlite3.Error as exc:
+        raise RuntimeError(
+            f"无法以只读方式检查数据库文件（未做任何修改）：{path}：{exc}。"
+            "请先确认文件权限/完整性并备份后再启动。"
+        ) from exc
+
+    if hits:
+        raise RuntimeError(
+            "检测到旧版 ROS1(V1) 数据库结构，已拒绝启动：\n   "
+            + "\n   ".join(hits)
+            + f"\n   目标库：{path}"
+            + "\n   请先备份或删除旧库，再在仓库根目录运行 "
+              "`python sqlite_create_ros2.py` 重建后再启动后端。"
+        )
+
+    if require_initialized and not table_names:
+        raise RuntimeError(f"{_UNINITIALIZED_DB_MESSAGE}（目标库：{path}）")
 
 
 def _affinity(type_text):

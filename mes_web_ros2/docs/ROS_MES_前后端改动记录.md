@@ -13,6 +13,18 @@
 
 ---
 
+## 2026-12-14（ROS2 启动防呆、根路径识别与 v2 建库契约测试，已完成，未合并）
+
+- 基线 `f0fb452`（已含 Ryan 删除 `sqlite_create_v2.py`、`sqlite_create_ros2.py` 回退 `<仓库根>/ros_database_v2.db` 与 ROS1 库名/23 表守卫；PR 未合并，本任务不合并）。本分支按用户拍板的 v2 口径重做，未改库名，未修改 `sqlite_create_ros2.py`、`sqlite_create.py`、ROS 侧、`deploy/`、`mes_web/` 或真实数据库。
+- `app/core/config.py`：默认库名保持 `ros_database_v2.db`，保留 `PROJECT_ROOT` / `DATABASE_URL` 环境变量覆盖；`_find_project_root()` 改用 `os.path.exists` 识别 `ros2_robot_control_backend`、`mes_web_ros2`、`sqlite_create_ros2.py`、`robot_control_backend`、`.git`（同时识别目录与 worktree 的 `.git` 文件），全部未命中时安全回退到 `start_dir` 向上两级，不落盘符根。
+- `app/db/schema.py` + `app/main.py`：新增只读 `check_startup_database()` 并在 `on_startup()` 的 `check_trace_workflow_schema()` 与 `create_all()` 之前调用；文件型 SQLite 先以 `mode=ro` 按 `sqlite_create_ros2.py` 的 `detect_v1_contamination` 同口径检查旧 ROS1(V1) 结构（即使文件名是 `ros_database_v2.db` 也拦截；抛 `RuntimeError`，不改写文件哈希 / `journal_mode` / 表清单），非测试期缺失、0 字节或 0 张业务表拒绝启动且不创建 0 字节空文件，提示先在仓库根运行 `python sqlite_create_ros2.py`；内存库、共享内存 URI 与非 SQLite 跳过。
+- 测试：保留 `test_pr47_hardening.py` 现有 5 个加固测试类及 main 删除 8 条旧脚本测试的结果；新增 `tests/test_ros2_db_startup_contract.py` 17 条（默认 `ros_database_v2.db` 路径、五个根标记含 worktree `.git` 文件、无标记安全兜底、`PROJECT_ROOT`/`DATABASE_URL` 覆盖；V1 只读拦截且哈希/journal_mode/表清单不变、缺库/0 字节/空表拦截且不建空文件、内存库与正常 V2 库放行；`TemporaryDirectory` 中以 `ros_database_v2.db` 调 `sqlite_create_ros2.py` 验证 23 表与 `EXPECTED_TABLE_COUNT=23`、`ROS1_DB_NAMES` 守卫指向 `ros_database.db` 等抛 `SystemExit` 且不创建文件、`check_schema_drift.py` 只读列级零漂移且哈希不变、防呆 + `check_trace_workflow_schema` + `ensure_schema` 全链路、默认管理员与 `Module_id=0`/`Arm_id=21~25`/25 条传感器兼容 ORM）。默认环境实测：`pytest tests -q` 428 passed + 824 subtests、`python -m unittest discover -s tests` 426 OK、`python -m unittest discover -s tools/tests` 34 OK、`python tools/check_docs.py --worktree` 0 错误、`python tools/check_docs.py --base origin/main --head HEAD` 0 错误、`git diff --check` 通过。
+- 跨组实测现状（以实测为准）：`sqlite_create_ros2.py` 显式建 3 个索引（`idx_sensor_logs_sensor_time`、`idx_event_time`、`idx_event_device`），ORM 声明 21 个 `ix_*` 索引（启动 `ensure_schema()` 会全部补齐，其中 `ix_sensor_logs_sensor_time` 与脚本索引同列不同名）；`Drawings` 脚本为单列 `New_version_id→Drawings_version_id` 外键，ORM 为复合 `fk_drawing_latest_version(Drawing_id, New_version_id)`；`Control_sessions` 脚本有 `Creator_id` 与 `Module_row_id` 两个外键，ORM 仅 `Creator_id`；其余表外键口径一致。索引/外键差异继续由[移植清单](ROS2_移植清单.md)待办跟踪。
+- 文档同步：[移植清单](ROS2_移植清单.md)把「ROS2 建库脚本收口」行移入「二、已完成」并按实测记录、更新索引/外键比对待办引用；`AGENTS.md` 与 [本线入口](../AGENTS.md) 清理「两份 ROS2 脚本」过时表述并补启动防呆；`tools/tests/test_check_docs.py` 虚拟路径样本由 `sqlite_create_v2.py` 更新为 `sqlite_create_ros2.py`。`deploy/` 仍指 `ros_database.db` 的口径另行处理，本 PR 未触碰。
+- ??? 未操作真实数据库，未接真实 ROS / 硬件（无真机验证）；未验证现场部署。PR 待 gemini 独立复核后由用户拍板合并。
+
+---
+
 ## 2026-12-14（PR #62 追加修复：工作流删除与任务绑定/改绑的 SQLite 并发 TOCTOU，已完成，未合并）
 
 - 基线 `de01ea1`（PR #62 未合并，本任务不合并）。文件型 SQLite 开启外键 + 两个独立连接/HTTP 请求交错复现（`probe.py` 删除先到、`reverse.py` 绑定先到）：修复前 4 组（删除先到×新建 14、删除先到×改绑 15、新建先到×删除 14、改绑先到×删除 15）双方均返回 200，终态留下 `Status=0` 任务指向 `Del_flag=1` 工作流，外键检查为空。

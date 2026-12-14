@@ -58,9 +58,9 @@
 
 > **硬约束：凡涉及新增数据库表/字段、修改表结构或给接口/持久化 JSON 新增字段，动手前必须先列出字段名、类型、空值/默认值、用途及影响范围交给用户审核，待用户明确通过后再改代码，并提醒同步飞书数据库设计文档。**
 
-V2 专用拒绝启动护栏已移除，未知列保护与事务回滚仍保留。`ensure_schema()` 不负责重命名、主外键语义迁移或历史数据搬迁；已有 V1 库须先备份，再通过专用迁移方案处理，不能靠重启完成 V1→V2。
+旧版 V2 专用拒绝启动护栏已移除，但启动前新增只读防呆 `check_startup_database()`：任何文件型 SQLite 先只读检查旧 ROS1(V1) 结构（口径同 `sqlite_create_ros2.py` 的 `detect_v1_contamination`），即使文件名是 `ros_database_v2.db` 或 `DATABASE_URL` 被指到 `ros_database.db`，命中即拒绝启动且不改写文件哈希或 `journal_mode`；非测试期数据库缺失、0 字节或空库也会拒绝启动并要求先运行 `python sqlite_create_ros2.py`，不偷建 0 字节空文件。未知列保护与事务回滚仍保留。`ensure_schema()` 不负责重命名、主外键语义迁移或历史数据搬迁；已有 V1 库须先备份，再通过专用迁移方案处理，不能靠重启完成 V1→V2。
 
-[后端启动](ros_mes_hou/app/main.py)先用 `create_all()` 建缺表，再由 [ensure_schema()](ros_mes_hou/app/db/schema.py)处理支持的结构差异。它不会自动执行根目录建库脚本。结构获批后，须分别评估模型、生成文档、启动对齐、独立建库和种子数据的影响。
+[后端启动](ros_mes_hou/app/main.py)先执行只读启动防呆，再用 `create_all()` 建缺表，最后由 [ensure_schema()](ros_mes_hou/app/db/schema.py)处理支持的结构差异。它不会自动执行根目录建库脚本。结构获批后，须分别评估模型、生成文档、启动对齐、独立建库和种子数据的影响。
 
 根目录 ROS2 建库入口**只有一个**：[sqlite_create_ros2.py](../sqlite_create_ros2.py)，产物为 `<仓库根>/ros_database_v2.db`（设计文档 V2.0 §6.1）。本入口不自动开库或执行建库。
 
@@ -86,7 +86,7 @@ cd mes_web_ros2/ros_mes_hou && python tools/check_schema_drift.py
 | 改默认值 | 不同步已有列 | 需要时人工 `ALTER` |
 | 删列 | 拒绝重建，库中保留 | 确认可丢弃后调 `ensure_schema(allow_drop_columns=True)` |
 | 改主键/外键 | 不校验；仅整表重建时按 ORM 重写 | 人工评估 |
-| 全新部署的种子数据 | `create_all` 不插数据 | 按上方两份 ROS2 脚本分别核对，未确认前不自动运行 |
+| 全新部署的种子数据 | `create_all` 不插数据 | 在仓库根运行 `python sqlite_create_ros2.py`（默认生成 `ros_database_v2.db`）；未确认前不自动运行 |
 
 安全边界（有意为之，不要绕过）：库中存在 ORM 未定义的列时 `ensure_schema()` **报错回滚**，不静默删数据；`NOT NULL` 列已有 NULL 行时**跳过该表**并告警。重建在显式 `BEGIN`/`ROLLBACK` 中进行——pysqlite 默认隔离级别会隐式提交 DDL，`engine.begin()` 挡不住。
 

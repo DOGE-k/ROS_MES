@@ -26,7 +26,7 @@ from app.core.config import settings
 from app.core.request_log import RequestLogMiddleware
 from app.db import models
 from app.db.database import engine
-from app.db.schema import check_trace_workflow_schema, ensure_schema
+from app.db.schema import check_startup_database, check_trace_workflow_schema, ensure_schema
 from app.ros import get_ros_dispatcher
 from app.ros.finetuning_batch import batch_manager
 from app.ros.runtime_settings import runtime_settings
@@ -60,6 +60,8 @@ app.mount("/api/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
 
 @app.on_event("startup")
 def on_startup():
+    # 启动前只读防呆：拦住旧 ROS1(V1) 库与未初始化空库，再允许任何写入/建表。
+    check_startup_database(settings.DATABASE_URL)
     check_trace_workflow_schema(engine)  # 旧版追踪表在任何建表动作前拦截。
     models.Base.metadata.create_all(bind=engine)
     # create_all 只建缺失的表；已有表与 models.py 的差异（补列、改可空性）在此对齐。
