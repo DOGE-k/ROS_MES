@@ -197,8 +197,8 @@ export interface WorkSubsetItem {
 export interface TaskTracingItem {
 	TasksTracing_ID: number;
 	Task_ID: number;
-	operate_type: number;
-	Workflow_ID: number;
+	operate_type: number | string;
+	Workflow_ID: number | null;
 	operater_ID: number;
 	operate_time: string;
 	Notes: string;

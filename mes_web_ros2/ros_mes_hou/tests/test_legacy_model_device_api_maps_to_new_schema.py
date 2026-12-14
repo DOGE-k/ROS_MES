@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -28,6 +29,55 @@ class LegacyModelDeviceApiMapsToNewSchemaTest(unittest.TestCase):
 
     def tearDown(self):
         self.db.close()
+
+    def test_grid_and_reserved_segment(self):
+        for address in (None, 0, 14, 16, 32, 256, 273):
+            with self.assertRaises(ValidationError):
+                device_schemas.DeviceCreate(Module_id=0, Model_ID=1, DeviceAddress=address)
+            with self.assertRaises(ValidationError):
+                device_schemas.DeviceUpdate(DeviceAddress=address)
+        self.db.add(models.Type(Type_ID=1, Typename="测试", creater_id=1))
+        data = device_schemas.DeviceCreate(Module_id=0, Model_ID=1, DeviceAddress=17)
+        device_api.create_device(data, self.db)
+        device_api.delete_device(0, self.db)
+        with self.assertRaises(HTTPException) as deleted:
+            device_api.get_device(0, self.db)
+        self.assertIn("保留", deleted.exception.detail)
+        with self.assertRaises(HTTPException) as duplicate:
+            device_api.create_device(data, self.db)
+        self.assertEqual(duplicate.exception.status_code, 409)
+
+    @patch.dict("os.environ", ROS_VERSION="2")
+    def test_unit_and_sensor_ownership(self):
+        from app.crud import sensors, unit
+        from app.schemas.sensors import SensorCreate, SensorUpdate
+        from app.schemas.unit import UnitCreate, UnitUpdate
+        from sqlalchemy import text
+
+        self.db.add(models.Type(Type_ID=1, Typename="测试", creater_id=1))
+        for seg, addr, arm in [(14, 18, 22), (0, 17, 21)]:
+            device_api.create_device(device_schemas.DeviceCreate(
+                Module_id=seg, Model_ID=1, DeviceAddress=addr), self.db)
+            unit.create_unit(self.db, UnitCreate(Module_ID=seg, Unit_ID=arm))
+        sensors.create_sensor(self.db, SensorCreate(Module_ID=14, Unit_ID=22, sensordescript="旋转电机"))
+        self.assertEqual(unit.update_unit(self.db, 1, UnitUpdate(Module_ID=14)).Module_id, 14)
+        for seg, code in [(0, 409), (3, 422), (None, 422)]:
+            with self.assertRaises(HTTPException) as err:
+                unit.update_unit(self.db, 1, UnitUpdate(Module_ID=seg))
+            self.assertEqual(err.exception.status_code, code)
+        self.assertEqual(sensors.get_sensors_by_unit(self.db, 22), [])
+        moved = sensors.update_sensor(self.db, 1, SensorUpdate(Module_ID=0, Unit_ID=21))
+        self.assertEqual((moved.Module_id, moved.Arm_id, moved.Device_id), (0, 21, 1))
+        self.assertEqual(unit.update_unit(self.db, 1, UnitUpdate(Device_ID=0)).Module_id, 0)
+        unit.delete_unit(self.db, 2)
+        with self.assertRaises(HTTPException) as blocked:
+            unit.create_unit(self.db, UnitCreate(Module_ID=0, Unit_ID=21))
+        self.assertEqual(blocked.exception.status_code, 409)
+        other = unit.create_unit(self.db, UnitCreate(Module_ID=14, Unit_ID=22))
+        with self.assertRaises(HTTPException) as err:
+            unit.update_unit(self.db, other.id, UnitUpdate(Module_ID=0))
+        self.assertEqual(err.exception.status_code, 409)
+        self.assertFalse(self.db.execute(text("PRAGMA foreign_key_check")).all())
 
     def test_model_api_uses_type_table(self):
         created = model_api.create_model(

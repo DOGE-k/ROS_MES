@@ -74,12 +74,13 @@ V2 专用拒绝启动护栏已移除，未知列保护与事务回滚仍保留�
 cd mes_web_ros2/ros_mes_hou && python tools/check_schema_drift.py
 ```
 
-**能自动处理**（改 `models.py` 后重启即可）：加普通列；加 `NOT NULL` 带默认值的列；加 `UNIQUE` 列；加带 `CURRENT_TIMESTAMP` 默认值的列（以上三种 SQLite 不允许直接 `ADD COLUMN`，会自动改走整表重建）；放宽 `NOT NULL`；收紧 `NOT NULL`（数据无 NULL 时）；加索引；加整张新表。
+**能自动处理**（下方需人工处理的情况除外）：加普通列；加 `NOT NULL` 带默认值的列；加 `UNIQUE` 列；加带 `CURRENT_TIMESTAMP` 默认值的列（以上三种 SQLite 不允许直接 `ADD COLUMN`，会自动改走整表重建）；放宽 `NOT NULL`；收紧 `NOT NULL`（数据无 NULL 时）；加索引；加整张新表。
 
 **不能自动处理，必须人工**：
 
 | 改动 | 现状 | 处理方式 |
 |---|---|---|
+| 旧版 `Tasks_tracing.Workflow_id` 必填 | 启动在建表前停止，`ensure_schema()` 不自动放宽 | 先备份、核查历史 0 和无效引用，单独审批旧库升级。2026-12-14 仅批准本地实现和隔离验证 |
 | 改列名 | 旧列按"库中多出列"对待，数据不迁移 | 手写迁移或先加新列再搬数据 |
 | 改列类型 | 不比对不修改（SQLite 动态类型） | 通常无影响，语义变化需人工确认 |
 | 改默认值 | 不同步已有列 | 需要时人工 `ALTER` |

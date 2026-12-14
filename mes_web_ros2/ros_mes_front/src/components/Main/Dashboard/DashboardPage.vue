@@ -174,7 +174,7 @@ interface StatCard {
 
 const cardMeta: { key: string; fallbackLabel: string; icon: any; color: string }[] = [
   { key: 'deviceStatus', fallbackLabel: '设备状态', icon: Monitor, color: '#2563eb' },
-  { key: 'taskCount', fallbackLabel: '任务总数', icon: List, color: '#16a34a' },
+  { key: 'taskCount', fallbackLabel: '今日微调次数', icon: List, color: '#16a34a' },
   { key: 'faultCount', fallbackLabel: '故障告警', icon: WarningFilled, color: '#dc2626' },
   { key: 'onlineUsers', fallbackLabel: '在线用户', icon: User, color: '#d97706' },
   { key: 'responseTime', fallbackLabel: '响应时间', icon: Timer, color: '#7c3aed' },
@@ -290,7 +290,7 @@ const renderChart = () => {
 const mockDashboardStats = (): Promise<{ code: number; message: string; data: DashboardStats }> => {
   return mockSuccess({
     deviceStatus: { label: '设备状态', value: '正常运行', unit: '', trend: 0 },
-    taskCount: { label: '任务数', value: 128, unit: '', trend: 12 },
+    taskCount: { label: '今日微调次数', value: 128, unit: '', trend: 12 },
     faultCount: { label: '故障数', value: 3, unit: '', trend: -25 },
     onlineUsers: { label: '在线用户', value: 12, unit: '', trend: 8 },
     responseTime: { label: '响应时间', value: 23, unit: 'ms', trend: -5 },

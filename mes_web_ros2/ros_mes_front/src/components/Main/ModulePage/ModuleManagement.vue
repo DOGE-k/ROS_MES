@@ -497,6 +497,7 @@
 </template>
 
 <script setup lang="ts">
+import { gridCoords } from "@/api/deviceEncoding";
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { useRouter, useRoute } from "vue-router";
@@ -1210,7 +1211,7 @@ const loadInitialData = async () => {
         ? getControlSession(sessionStore.ttlSeconds).catch(() => ({ data: { session: null } }))
         : Promise.resolve({ data: { session: null } }),
     ]);
-    deviceList.value = unwrapList(devRes);
+    deviceList.value = unwrapList(devRes).filter((d: any) => gridCoords(d.ModuleAddress ?? d.DeviceAddress));
     connectionRevision.value = connRes?.data?.revision ?? null;
     drawingMode.value = (connRes?.data?.drawing_mode as any) || 'real';
     heldSession.value = shouldQueryHeldSession ? (sessRes?.data?.session ?? null) : null;

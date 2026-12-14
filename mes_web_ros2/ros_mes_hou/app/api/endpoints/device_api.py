@@ -13,7 +13,7 @@ def serialize_device(module):
     try:
         device_address = int(module.ModuleAddress)
     except (TypeError, ValueError):
-        device_address = module.Module_ID
+        device_address = None
     return {
         "Device_ID": module.Module_ID,
         "Model_ID": module.Type_ID,
@@ -51,6 +51,8 @@ def device_config():
 def get_device(device_id: int, db: Session = Depends(get_db)):
     item = crud.get_device(db, device_id)
     if not item:
+        if crud.segment_reserved(db, device_id):
+            raise HTTPException(status_code=404, detail="模块已删除，编号保留")
         raise HTTPException(status_code=404, detail="模块不存在")
     return {"code": 200, "message": "获取模块成功", "data": serialize_device(item)}
 

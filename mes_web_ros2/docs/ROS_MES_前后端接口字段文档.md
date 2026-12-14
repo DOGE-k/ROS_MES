@@ -630,7 +630,7 @@ ROS2 `/hardware/vacuum_loss` 按 [VacuumLoss.msg](../../ros2_robot_control_backe
 
 ### 9.2 仪表盘、图纸、工作/工作流/任务
 
-- **GET `/api/dashboard/stats`**（免认证）→ 7 项 `{label, value, unit, trend}`：`deviceStatus, taskCount, faultCount, onlineUsers, responseTime, concurrency, deviceConnections`
+- **GET `/api/dashboard/stats`**（免认证）→ 其中 `taskCount` 为今日微调次数（原口径，按 UTC 当日零点起的微调记录计数，与任务状态无关）。7 项 `{label, value, unit, trend}`：`deviceStatus, taskCount, faultCount, onlineUsers, responseTime, concurrency, deviceConnections`
 - **图纸 `/drawing`（登录）**：`drawing_to_dict` = `drawingId, drawingName, drawingDescription, drawingFile, creatorId, createTime, modifyTime, latestVersionId, delFlag, notes`
   - GET `/`（query `keyword?`, `for_tuning=false`；微调可传 true 获取带来源标记及 mock 内置示例的选择列表，详见 §2.7）、GET `/{id}`、GET `/{id}/versions`、GET `/{id}/file` → `{content(前10000字符), fullLength, truncated}`
   - POST `/import`（FormData：`drawing_name`✔, `drawing_description`, `drawing_id?`(有则追加新版本), `file`(.json)✔）
@@ -651,16 +651,30 @@ ROS2 `/hardware/vacuum_loss` 按 [VacuumLoss.msg](../../ros2_robot_control_backe
     - `POST /{id}/pause`：`2` → `4`（已暂停，`Operate_type=1`）
     - `POST /{id}/resume`：`4` → `2`（进行中，`Operate_type=2`）
     - `POST /{id}/finish`：`2`/`4` → `3`（已完成，`Operate_type=3`；拒绝未启动的 `0`/`1`）
-    - `POST /{id}/dispatch`：`0`/`1`/`4` → `2`（进行中，`Operate_type=5`；若有其他运行中任务 `2`，自动暂停为 `4` 并记 `Operate_type=1`）
+    - `POST /{id}/dispatch`：`0`/`1`/`4` → `2`（进行中，`Operate_type=5`；确认前独立查询 `GET /list?status=2`，列出全部受影响任务。提交时事务内复核并暂停所有其他未删除运行项，各记 `Operate_type=1`，任一步失败整体回滚。普通启动、恢复维持原规则）
     - `DELETE /{id}`：软删除并记 `Operate_type=6`；拒绝删除运行中（`2`）的任务（返回 400）
   - `GET /{id}/tracing`（`Tasks_tracing.Operate_type`：`0` 启动 / `1` 暂停 / `2` 恢复 / `3` 结束 / `4` 编辑 / `5` 调度入流水线 / `6` 删除）、`GET /{id}/works`、`POST /{id}/progress`（body `Notes`✔；前端将工件记录 JSON 字符串化存入，记 `Operate_type=4`）
+
+  - 编辑清空负责人显式发 `TaskAssignment_id: null`，省略则保留。操作码兼容数字字符串。码 4 以工件编号、码类型、抓取时间和数值坐标结构识别工件进度，固定备注“编辑任务”标为编辑，其余显示“编辑或进度”。
+  - **工作流快照**（2026-12-14，本地验证）　创建时允许不选工作流。编辑时省略 `Workflow_ID` 则保留，显式传 `null` 则解除绑定。任务状态和权限限制不变。对非空编号校验工作流，编号不存在或已删除时返回 409。调度涉及多项时，追踪和状态一起提交或回滚。
+  - `GET /{id}/tracing` 的每条记录和 `POST /{id}/progress` 的响应 `data.Workflow_ID` 均为整数或 `null`。按操作发生时的绑定写入，未绑定时页面显示“当时未绑定工作流”。补绑或清空都不回填过往记录。历史 0 显示“编号 0（待核实）”，不自动转为空。
+
+#### 旧版追踪表升级前核验
+
+新建库按[表结构](ROS_MES_数据库表结构.md)保留工作流外键，允许 `Tasks_tracing.Workflow_id` 为空。旧库若该列仍为必填，启动在建表前停止。先停写、备份并验证可恢复，在获准的隔离副本核查历史 0、孤儿引用及四态来源。按下方步骤核对任务状态，另审实际升级。不得直接在原库重建或用 0 填补空值。
+
+#### 四态升级前核验
+
+先确认备份、写入版本、切换时间、原始枚举和追踪完整性。仅在授权的只读快照上检查列名与 [核对 SQL](../ros_mes_hou/tools/check_task_history.sql) 匹配后执行，另查 `PRAGMA foreign_key_check`。SQL 列出 1/2 和最近状态动作，忽略编辑与工件记录。旧版甲启动后暂停（2、末动作 1）、乙启动（1、末动作 0）应分别标为可能四态暂停、运行。V2 已分配 1 无动作、运行 2 末动作 0 都需要来源证据。INTEGER/TEXT 仅表示存储形式，不能定版。缺追踪、混写或冲突时停止切换及调度，逐条核实后另审迁移与回滚。运行接口只按 V2 解释，不自动识别或改写旧值。
 
 ### 9.3 设备四层 CRUD `/model` `/device` `/unit` `/sensors`（均免认证）
 
 - **型号**：`Model_ID, Modelname, Modeldescripte, creater_id, Createtime, del_flag, Notes, Type_ID, Typename, Typedescripte`；GET `/`、GET `/tree`（四级树 `model→device→unit→sensor`）、GET/PUT/DELETE `/{id}`、POST `/`（`Modelname`✔）
 - **模块**（Module 表别名）：`Device_ID, Model_ID, DeviceAddress(int), Devicedescript, ..., Module_ID, Type_ID, ModuleAddress(str), Moduledescript`；GET `/`、GET `/by_model/{id}`、GET/PUT/DELETE `/{id}`、POST `/`（`Module_id`✔ 为 0~14 整数 CAN SEG，`Model_ID`✔, `DeviceAddress`✔=(x<<4)\|y；SEG 或同型号坐标冲突 409，越界 422）
-- **机械臂**：`id, Unit_ID, UnitDescript, Module_ID, ...`；GET `/`、GET `/by_device/{id}`、GET/PUT/DELETE `/{id}`、POST `/`（`Unit_ID`✔，须在设备配置内；`Module_ID`/`Device_ID` 二选一且须为已登记模块；同模块重复 409）
-- **传感器**：`id, sensor_ID, sensordescript, IsRead, Module_ID, Unit_ID, Unit_address, ...`；GET `/`、GET `/by_unit/{id}`、GET/PUT/DELETE `/{id}`、POST `/`（`Unit_ID`✔、配置内 `sensordescript`✔，归属通过 `Module_ID`/`Device_ID` 或 `unit_row_id` 指定；`sensor_ID`、`Unit_address` 可省略，由后端生成；显式传值须与配置一致；同模块业务号重复 409）
+- **机械臂**：实际返回 `Unit_id` 行主键、`Arm_id` 臂号、`Unit_descript, Module_id`，写入沿用 `Unit_ID, UnitDescript, Module_ID`；GET `/`、GET `/by_device/{id}`、GET/PUT/DELETE `/{id}`、POST `/`（`Unit_ID`✔，须在设备配置内；`Module_ID`/`Device_ID` 二选一且须为已登记模块；同模块重复 409）
+- **传感器**：实际返回 `Sensor_id` 行主键、`Device_id` 设备号、`Sensor_descript, Is_read, Module_id, Arm_id, Unit_address`，写入沿用 `sensor_ID, sensordescript, IsRead, Module_ID, Unit_ID, Unit_address`；GET `/`、GET `/by_unit/{id}`、GET/PUT/DELETE `/{id}`、POST `/`（`Unit_ID`✔、配置内 `sensordescript`✔，归属通过 `Module_ID`/`Device_ID` 或 `unit_row_id` 指定；`sensor_ID`、`Unit_address` 可省略，由后端生成；显式传值须与配置一致；同模块业务号重复 409）
+- 新建与编辑的坐标 X、Y 均为 1~15 整数，显式空值或无效地址 422。历史地址不可解析时返回 `DeviceAddress: null`，详情留空，网格只计有效地址，不能用 SEG 补地址。软删 SEG 全局保留。推荐及提交前按 `GET /device/{id}` 复核，仅 404 且 detail 为“模块不存在”可选，已删除仍为 404 并提示编号保留。最终写入以服务端查重为准。新增后同一树节点同步详情。
+- 编辑按行主键定位，归属按模块号和臂号复核，0 合法，未知阻止提交。传感器换臂同时传 `unit_row_id`。目标缺失或错配 422，目标号保留、冲突或关联记录阻止迁移时 409。无依赖可换归属。按臂查传感器只用行主键。
 - `/model/tree` 节点结构（`TreeNode`）：`{id:"model-<Type_ID>"|"device-<Module_ID>"|"unit-<id>"|"sensor-<id>", label, type, raw_id, arm_type?, sensor_type?, module_id?, device_id?, children?}`
 
 **设备配置接口（以下示例为 ROS1 兼容模式；ROS2 V2 编号见第10节）**：`GET /api/device/config`，免认证，无需 ROS 或数据库读写，返回 `{code, message, data}`。`data` 结构：

@@ -8,7 +8,7 @@
 
 设计原则：
     1. models.py 是唯一真相源。这里不维护任何手抄的列清单/DDL 副本，
-       所有目标结构都从 ORM 现算。改 models.py 后重启即自动对齐。
+       所有目标结构都从 ORM 现算。任务追踪旧版必填列需先单独审核升级。
     2. 只做安全动作。放宽 NOT NULL 可以；收紧 NOT NULL 前先查有没有 NULL，
        有就跳过；库里有 ORM 未定义的列时绝不重建（否则等于静默删数据）。
     3. 重建走显式 BEGIN，失败整体 ROLLBACK。pysqlite 在默认隔离级别下
@@ -298,6 +298,19 @@ def format_report(report):
     return "\n".join(lines)
 
 
+def check_trace_workflow_schema(bind):
+    """旧版追踪表须先核查历史占位编号，禁止启动时静默重建。"""
+    inspector = inspect(bind)
+    if not inspector.has_table("Tasks_tracing"):
+        return
+    for column in inspector.get_columns("Tasks_tracing"):
+        if column["name"].lower() == "workflow_id" and not column["nullable"]:
+            raise RuntimeError(
+                "Tasks_tracing.Workflow_id 仍为必填。请先备份并核查历史工作流编号，"
+                "经确认升级为可空后再启动。未自动迁移。"
+            )
+
+
 def ensure_schema(bind=None, dry_run=False, allow_drop_columns=False):
     """把已存在的表对齐到 models.py。幂等，可重复调用。
 
@@ -308,6 +321,8 @@ def ensure_schema(bind=None, dry_run=False, allow_drop_columns=False):
 
     if dry_run:
         return inspect_schema(bind)
+
+    check_trace_workflow_schema(bind)
 
     inspector = inspect(bind)
     existing = set(inspector.get_table_names())
