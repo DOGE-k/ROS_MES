@@ -284,27 +284,31 @@ class BatchManager:
         return state
 
     def assert_available(self, db, module_id, unit_id, *, mode="real", safety_mode=None, axes=None):
+        def blocked(reason):
+            logger.warning("批次下发被拦截 模块=%s unit=%s mode=%s reason=%s", module_id, unit_id, mode, reason)
+            return HTTPException(409, reason)
+
         safety = db.get(models.ControlSafety, 2 if (safety_mode or mode) == "mock" else 1)
         if safety and safety.State.startswith("stop"):
-            raise HTTPException(409, "急停联锁尚未解除，禁止运动下发")
+            raise blocked("急停联锁尚未解除，禁止运动下发")
         # 局部停只锁本模块/本轴；axes 未知时按整模块拦截，宁可多拦也不放过
         if stop_holds.blocked(db, module_id, axes=axes, mode=mode) is not None:
-            raise HTTPException(409, BLOCK_MESSAGE)
+            raise blocked(BLOCK_MESSAGE)
         mode_filter = models.FineTuningBatch.Target_key.like("mock:%") if mode == "mock" else ~models.FineTuningBatch.Target_key.like("mock:%")
         if db.query(models.FineTuningBatch).filter(mode_filter,
             models.FineTuningBatch.Module_id == module_id, models.FineTuningBatch.Arm_id == unit_id,
             models.FineTuningBatch.Target_key.is_not(None),
         ).first():
-            raise HTTPException(409, "该机械臂存在执行中或待核实批次，禁止重复下发")
+            raise blocked("该机械臂存在执行中或待核实批次，禁止重复下发")
         try:
             key = ("mock:" if mode == "mock" else "") + f"{resolve_module_seg(module_id)}:{resolve_arm_from_unit_id(unit_id)}"
         except RosbridgeError:
             # 旧单轴客户端可保留原配置兼容；存在在途动作时，未知映射不能绕过物理目标锁。
             if db.query(models.FineTuningBatch).filter(models.FineTuningBatch.Target_key.is_not(None)).first():
-                raise HTTPException(409, "目标映射不明且存在执行批次，禁止运动下发")
+                raise blocked("目标映射不明且存在执行批次，禁止运动下发")
             return
         if db.query(models.FineTuningBatch).filter(models.FineTuningBatch.Target_key == key).first():
-            raise HTTPException(409, "该机械臂存在执行中或待核实批次，禁止重复下发")
+            raise blocked("该机械臂存在执行中或待核实批次，禁止重复下发")
 
     def get(self, batch_id):
         with self.sessions() as db:
@@ -341,6 +345,7 @@ class BatchManager:
                 old_request = json.loads(old.Request_json)
                 old_request.pop("_execution", None)
                 if json.dumps(old_request, sort_keys=True) != canonical:
+                    logger.warning("批次下发被拦截 module=%s unit=%s reason=request_conflict", request.module_id, request.unit_id)
                     raise HTTPException(409, "请求编号已用于另一组调整，禁止复用")
                 return snapshot(old)
             try:
@@ -351,11 +356,13 @@ class BatchManager:
                                   safety_mode=safety_mode, axes=axes)
             unit = db.query(models.Unit).filter_by(Module_id=request.module_id, Arm_id=request.unit_id, Del_flag=False).first()
             if unit is None:
+                logger.warning("批次下发被拦截 module=%s unit=%s reason=unregistered", request.module_id, request.unit_id)
                 raise HTTPException(422, "机械臂未登记在该模块中")
             try:
                 seg = resolve_module_seg(request.module_id)
                 arm = resolve_arm_from_unit_id(request.unit_id)
             except (ValueError, RosbridgeError) as exc:
+                logger.warning("批次下发被拦截 module=%s unit=%s reason=mapping", request.module_id, request.unit_id)
                 raise HTTPException(422, str(exc)) from exc
             steps = [{**item, "device_id": (arm - 1) * 3 + ORDER.index(item["parameter_name"]) + 1,
                       "status": "pending"} for item in json.loads(canonical)["adjustments"]]
@@ -380,6 +387,7 @@ class BatchManager:
                     old_request.pop("_execution", None)
                     if json.dumps(old_request, sort_keys=True) == canonical:
                         return snapshot(old)
+                logger.warning("批次下发被拦截 module=%s unit=%s reason=conflict", request.module_id, request.unit_id)
                 raise HTTPException(409, "机械臂已被另一批次占用")
             result = snapshot(row)
         detail = "；".join(f"轴{item['device_id']} {axis_label(item['parameter_name'])} {signed_axis_value(item['position'], item['parameter_name'])}"

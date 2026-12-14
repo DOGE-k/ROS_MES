@@ -37,7 +37,8 @@ logger = logging.getLogger(__name__)
 QUIET_PREFIXES = (
     "/api/control/emergency_stop/status",
     "/api/control/stop/holds",
-    "/api/control/finetuning/batches/active",
+    "/api/control/finetuning/batches/",
+    "/api/control/session",
     "/api/control/hardware/realtime",
     "/api/ws/",
     "/api/uploads/",

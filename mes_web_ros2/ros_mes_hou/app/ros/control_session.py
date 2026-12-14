@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 from threading import Lock
@@ -17,6 +18,8 @@ from typing import Any, Dict, Iterable, Optional
 from app.db import models
 from app.ros.base import RosbridgeError
 from app.ros.rosbridge import resolve_module_seg
+
+logger = logging.getLogger(__name__)
 
 REASON_CLOSED = "closed"
 REASON_SUPERSEDED = "superseded"
@@ -239,6 +242,7 @@ class ControlSessionManager:
             count = self._mark_conflicts(db, seg=seg, unit_ids=unit_ids, reason=reason)
             if count:
                 db.commit()
+                logger.info("会话失效 count=%s reason=%r", count, reason)
             return count
 
     def _mark_conflicts(self, db, *, seg: Optional[int], unit_ids: Optional[Iterable[int]] = None,
@@ -280,6 +284,7 @@ class ControlSessionManager:
                 row.Invalid_reason = reason
             if rows:
                 db.commit()
+                logger.info("批量失效会话 count=%s reason=%r", len(rows), reason)
             return len(rows)
 
     def create(self, db, *, module_id: int, seg: int, unit_ids: Iterable[int],
@@ -291,7 +296,7 @@ class ControlSessionManager:
             raise ValueError("会话模块号与 SEG 不一致")
         with self._lock:
             module = db.query(models.Module).filter_by(Module_id=module_id).first()
-            self._mark_conflicts(db, seg=seg, unit_ids=units)
+            replaced = self._mark_conflicts(db, seg=seg, unit_ids=units)
             row = models.ControlSession(
                 Session_id=str(uuid.uuid4()),
                 Module_id=module_id,
@@ -307,6 +312,8 @@ class ControlSessionManager:
             db.add(row)
             db.commit()
             db.refresh(row)
+            logger.info("会话已创建 session=%.8s module=%s seg=%s arms=%s revision=%s superseded=%s",
+                        row.Session_id, module_id, seg, units, connection_revision, replaced)
             return self.snapshot(row)
 
     def append(self, db, session_id: str, *, module_id: int, seg: int,
@@ -345,6 +352,8 @@ class ControlSessionManager:
             row.Last_active_time = utcnow_naive()
             db.commit()
             db.refresh(row)
+            logger.info("会话追加绑定 session=%.8s module=%s seg=%s arms=%s revision=%s",
+                        row.Session_id, module_id, seg, merged_arms, current_revision)
             return self.snapshot(row)
 
     def read(self, db, session_id: str, *, current_revision: Optional[int] = None) -> Optional[Dict[str, Any]]:
@@ -371,7 +380,9 @@ class ControlSessionManager:
     def _finalize(self, db, row: models.ControlSession, reason: str) -> None:
         row.Invalidated_time = utcnow_naive()
         row.Invalid_reason = reason
+        short_id = row.Session_id[:8]
         db.commit()
+        logger.info("会话已失效 session=%s reason=%r", short_id, reason)
 
     def state(self, db, *, ttl_seconds: Optional[int] = None,
               current_revision: Optional[int] = None) -> Dict[str, Any]:

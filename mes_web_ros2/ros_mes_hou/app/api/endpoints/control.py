@@ -57,6 +57,7 @@ def get_control_session(
     有效期由前端偏好传入，不在服务端落库；返回的 session 为空表示需要重新握手。
     """
     dispatcher = get_ros_dispatcher()
+    logger.debug("查询会话 revision=%s", dispatcher.revision)
     data = session_manager.state(db, ttl_seconds=ttl_seconds, current_revision=dispatcher.revision)
     return {"code": 200, "message": "会话记录，续接未经设备复核", "data": {
         **data, "connection_revision": dispatcher.revision}}
@@ -73,6 +74,9 @@ def resume_control_session(
     dispatcher = get_ros_dispatcher()
     result = session_manager.resume(
         db, session_id, ttl_seconds=ttl_seconds, current_revision=dispatcher.revision)
+    log = logger.info if result["valid"] else logger.warning
+    log("会话续接 user=%s valid=%s reason=%r revision=%s ttl=%s",
+        getattr(current_user, "User_id", None), result["valid"], result["reason"], dispatcher.revision, ttl_seconds)
     return {
         "code": 200,
         "message": "会话有效，可续接（未重新握手）" if result["valid"] else f"会话不可续接：{result['reason']}",
@@ -89,7 +93,9 @@ def close_control_session(
     """结束会话记录：只清除 MES 续接依据，不解绑设备、不发送任何指令。"""
     record = session_manager.close(db, session_id)
     if record is None:
+        logger.warning("结束会话失败 reason=missing")
         raise HTTPException(404, "会话记录不存在")
+    logger.info("主动结束会话 user=%s", getattr(current_user, "User_id", None))
     return {"code": 200, "message": "已结束会话记录；未向设备发送指令", "data": record}
 
 
@@ -292,6 +298,8 @@ async def create_finetuning_batch(
 ):
     dispatcher = get_ros_dispatcher()
     if record.connection_revision is not None and record.connection_revision != dispatcher.revision:
+        logger.warning("批次下发被拦截 module=%s unit=%s reason=revision_changed revision=%s",
+                       record.module_id, record.unit_id, dispatcher.revision)
         raise HTTPException(409, "连接配置已更改，请重新确认机械臂后提交")
     with runtime_settings.operation(dispatcher.revision):
         result = await batch_manager.start(record, dispatcher.client, current_user.User_id)

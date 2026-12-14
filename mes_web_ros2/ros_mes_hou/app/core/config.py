@@ -61,6 +61,18 @@ class Settings:
     # 数据库文件位于仓库根目录。
     # ROS2 线独立库 ros_database_v2.db，绝不与 ROS1 线的 ros_database.db 共用。
     # 用绝对路径，避免从不同工作目录启动时 SQLite 把库建到别处。
+    # 图纸离线预演的本地参数，不读取 ROS 配置或连接设置。
+    PREVIEW_MODULE_SIZE_X_CM: float = float(os.getenv("PREVIEW_MODULE_SIZE_X_CM", "10.0"))
+    PREVIEW_MODULE_SIZE_Y_CM: float = float(os.getenv("PREVIEW_MODULE_SIZE_Y_CM", "50.0"))
+    PREVIEW_ARM_TIP_ZERO_CM: float = float(os.getenv("PREVIEW_ARM_TIP_ZERO_CM", "10.0"))
+    PREVIEW_WORKPIECE_CLEARANCE_CM: float = float(os.getenv("PREVIEW_WORKPIECE_CLEARANCE_CM", "1.0"))
+    PREVIEW_ROTATION_MIN_DEG: float = float(os.getenv("PREVIEW_ROTATION_MIN_DEG", "-180.0"))
+    PREVIEW_ROTATION_MAX_DEG: float = float(os.getenv("PREVIEW_ROTATION_MAX_DEG", "180.0"))
+    PREVIEW_SWING_MIN_DEG: float = float(os.getenv("PREVIEW_SWING_MIN_DEG", "-20.0"))
+    PREVIEW_MAX_SWING_DEG: float = float(os.getenv("PREVIEW_MAX_SWING_DEG", "20.0"))
+    PREVIEW_TELESCOPIC_MIN_MM: float = float(os.getenv("PREVIEW_TELESCOPIC_MIN_MM", "-20.0"))
+    PREVIEW_TELESCOPIC_MAX_MM: float = float(os.getenv("PREVIEW_TELESCOPIC_MAX_MM", "20.0"))
+    PREVIEW_MAX_RENDER_POINTS: int = int(os.getenv("PREVIEW_MAX_RENDER_POINTS", "30000"))
     DATABASE_URL: str = os.getenv(
         "DATABASE_URL", f"sqlite:///{os.path.join(PROJECT_ROOT, 'ros_database_v2.db')}"
     )
