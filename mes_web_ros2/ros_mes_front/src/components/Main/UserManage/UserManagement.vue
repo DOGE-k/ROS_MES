@@ -295,6 +295,7 @@ import { useRouter } from 'vue-router'
 import { User, Avatar, CircleCheck, Warning, UploadFilled } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { UploadFile, UploadInstance } from 'element-plus'
+import type { ApiResponse } from '@/api/types'
 import request from '@/utils/request'
 import { useUserStore } from '@/stores/user'
 
@@ -309,7 +310,7 @@ const lockedCount = computed(() => tableData.value.filter(u => u.isLock).length)
 
 const fetchCurrentUserRole = async () => {
   try {
-    const res = await request.get('/user/me')
+    const res = await request.get<unknown, ApiResponse<{ typeId: number }>>('/user/me')
     if (res.code === 200 && res.data) {
       currentUserTypeId.value = res.data.typeId || 0
       if (currentUserTypeId.value !== 1) {
@@ -355,7 +356,7 @@ const loadUsers = async () => {
     if (searchTypeId.value) {
       params.type_id = searchTypeId.value
     }
-    const res = await request.get('/user/', { params })
+    const res = await request.get<unknown, ApiResponse<UserRow[]>>('/user/', { params })
     if (res.code === 200) {
       tableData.value = res.data || []
     }

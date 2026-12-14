@@ -1,4 +1,4 @@
-﻿<template>
+<template>
   <div class="task-manage mes-page">
     <div class="mes-page-header">
       <div>
@@ -290,8 +290,11 @@
             <el-table-column prop="operate_time" label="操作时间" width="170" />
             <el-table-column label="操作类型" width="120">
               <template #default="{ row }">
-                {{ operateTypeLabel(row.operate_type) }}
+                {{ operateTypeLabel(row.operate_type, row.Notes) }}
               </template>
+            </el-table-column>
+            <el-table-column label="操作时的工作流" width="150">
+              <template #default="{ row }">{{ traceWorkflowLabel(row.Workflow_ID) }}</template>
             </el-table-column>
             <el-table-column prop="OperatorName" label="操作人员" width="120" />
             <el-table-column label="备注" min-width="200" show-overflow-tooltip>
@@ -309,7 +312,7 @@
 
     <el-dialog v-model="dispatchVisible" title="任务调度" width="420px" destroy-on-close>
       <p v-if="runningTaskName" style="margin-bottom: 12px;">
-        当前存在运行中的任务：<strong>{{ runningTaskName }}</strong>，将自动暂停该任务。
+        当前存在运行中的任务：<strong>{{ runningTaskName }}</strong>，将自动暂停以上任务。
       </p>
       <p v-else style="margin-bottom: 12px; color: #67c23a;">
         当前没有运行中的任务，可以直接调度。
@@ -324,6 +327,7 @@
 </template>
 
 <script setup lang="ts">
+import { dispatchSummary, operateTypeLabel, traceWorkflowLabel } from './taskDisplay'
 import { ref, reactive, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
@@ -433,19 +437,6 @@ function statusLabel(status: number | string): string {
   }
 }
 
-function operateTypeLabel(type: number): string {
-  switch (type) {
-    case 0: return '启动任务'
-    case 1: return '暂停任务'
-    case 2: return '恢复任务'
-    case 3: return '结束任务'
-    case 4: return '编辑任务'
-    case 5: return '调度入流水线'
-    case 6: return '删除任务'
-    default: return `操作(${type})`
-  }
-}
-
 function isJsonString(str: string): boolean {
   if (!str) return false
   try {
@@ -473,7 +464,7 @@ async function fetchTaskList() {
       params.status = Number(searchForm.status)
     }
     if (searchForm.drawing_id) params.drawing_id = searchForm.drawing_id
-    if (searchForm.workflow_id) params.workflow_id = searchForm.workflow_id
+    if (searchForm.workflow_id != null) params.workflow_id = searchForm.workflow_id
     const res = await getTaskListApi(params)
     if (res.code === 200) {
       taskList.value = res.data || []
@@ -503,10 +494,6 @@ function mergeTaskRow(updated: Partial<TaskItem> & { Task_ID: number }) {
   }
   taskList.value = [...taskList.value]
   calcStats()
-}
-
-function setTaskStatus(taskId: number, status: number) {
-  mergeTaskRow({ Task_ID: taskId, Status: status } as TaskItem)
 }
 
 async function fetchDrawings() {
@@ -550,7 +537,7 @@ function handleReset() {
 
 async function onWorkflowChange(workflowId: number | null) {
   selectedWorks.value = []
-  if (!workflowId) return
+  if (workflowId == null) return
   try {
     const res = await getWorkflowListApi()
     const workflowDetail = res.data?.find((w: any) => w.Workflow_ID === workflowId)
@@ -617,15 +604,17 @@ async function handleSave() {
   }
   saving.value = true
   try {
+    // 清空选择器可能得到 undefined，显式发送 null 才能解除既有绑定。
+    const payload = { ...taskForm, Workflow_ID: taskForm.Workflow_ID ?? null, Drawing_ID: taskForm.Drawing_ID ?? null, TaskAssignment_id: taskForm.TaskAssignment_id ?? null }
     if (isEditing.value && editingId.value) {
-      const res = await updateTaskApi(editingId.value, { ...taskForm })
+      const res = await updateTaskApi(editingId.value, payload)
       if (res.code === 200) {
         ElMessage.success('更新任务成功')
         formVisible.value = false
         fetchTaskList()
       }
     } else {
-      const res = await createTaskApi({ ...taskForm })
+      const res = await createTaskApi(payload)
       if (res.code === 200) {
         ElMessage.success('创建任务成功')
         formVisible.value = false
@@ -765,29 +754,26 @@ async function handleAddPieceRecord() {
 }
 
 async function handleDispatch(row: TaskItem) {
-  dispatchTaskId.value = row.Task_ID
-  dispatchTaskName.value = row.Taskname
-  runningTaskName.value = ''
-  const running = taskList.value.find(t => normalizeStatus(t.Status) === 2)
-  if (running) {
-    runningTaskName.value = running.Taskname
+  try {
+    const res = await getTaskListApi({ status: 2 })
+    if (res.code !== 200 || !Array.isArray(res.data)) throw new Error()
+    dispatchTaskId.value = row.Task_ID
+    dispatchTaskName.value = row.Taskname
+    runningTaskName.value = dispatchSummary(res.data, row.Task_ID)
+    dispatchVisible.value = true
+  } catch {
+    ElMessage.error('无法核对运行任务，请重试')
   }
-  dispatchVisible.value = true
 }
 
 async function confirmDispatch() {
   dispatching.value = true
   try {
-    const previousRunning = taskList.value.find(t => normalizeStatus(t.Status) === 2)
     const res = await dispatchTaskApi(dispatchTaskId.value)
     if (res.code === 200) {
       ElMessage.success('任务调度成功')
       dispatchVisible.value = false
-      if (previousRunning && previousRunning.Task_ID !== dispatchTaskId.value) {
-        setTaskStatus(previousRunning.Task_ID, 4)
-      }
-      mergeTaskRow({ ...res.data, Task_ID: dispatchTaskId.value, Status: 2 })
-      fetchTaskList()
+      await fetchTaskList()
     }
   } catch (err: any) {
     ElMessage.error(err?.response?.data?.detail || err?.message || '调度失败')

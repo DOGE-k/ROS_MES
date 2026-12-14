@@ -13,7 +13,28 @@
 
 ---
 
-## 2026-12-14（ROS2 任务五态与操作码 0~6 闭环、模块 SEG 0~14 录入及治理规则落库，软件已完成）
+## 2026-12-14（PR #62 追加修复：工作流删除与任务绑定/改绑的 SQLite 并发 TOCTOU，已完成，未合并）
+
+- 基线 `de01ea1`（PR #62 未合并，本任务不合并）。文件型 SQLite 开启外键 + 两个独立连接/HTTP 请求交错复现（`probe.py` 删除先到、`reverse.py` 绑定先到）：修复前 4 组（删除先到×新建 14、删除先到×改绑 15、新建先到×删除 14、改绑先到×删除 15）双方均返回 200，终态留下 `Status=0` 任务指向 `Del_flag=1` 工作流，外键检查为空。
+- 修复：在 `task.py` 提取 `begin_sqlite_write_lock(db)`（与 `dispatch_task` 同一套 `BEGIN IMMEDIATE`），并让 `create_task`、`update_task` 与 `workflow.py` 的 `delete_workflow` 在首次业务查询前取得写锁，锁内重新读取/校验后提交，异常回滚；`dispatch_task` 复用同一助手。不改数据库结构、不加字段/表。修复后同脚本复现：删除先到场景删除 200、迟到新建/改绑 409；绑定先到场景新建/改绑 200、迟到删除 409，`PRAGMA foreign_key_check` 为空，不再残留孤儿任务。
+- 新增 `tests/test_task_workflow_concurrency.py`（文件型 SQLite + 真实双连接/HTTP，4 项）：`test_delete_first_then_create_rejects_late_binding`、`test_create_first_then_delete_rejects_late_deletion`、`test_delete_first_then_rebind_rejects_late_update`、`test_rebind_first_then_delete_rejects_late_deletion`，均断言不存在 `Status=0` 且指向软删工作流的任务。默认环境实测：`pytest tests -q` 419 passed + 811 subtests、`python -m unittest discover -s tests` 417 OK；前端未改动未重跑（基线 203）；`python tools/check_docs.py --worktree` 0 错误；`git diff --check` 通过。同步[接口文档](ROS_MES_前后端接口字段文档.md) §9.2 并发说明与[移植清单](ROS2_移植清单.md)。未测项：未操作真实数据库、未接真实 ROS/硬件、未合并 PR。
+
+## 2026-12-14（PR #62 复核修复：软删工作流后的任务生命周期与在用工作流删除拦截，已完成，未合并）
+
+- 基线 `51a81ae`（PR #62 未合并，本任务不合并）。隔离合成 SQLite（`PRAGMA foreign_keys=ON`）+ FastAPI `TestClient` 真实 HTTP 复现：创建任务 A→10、B→11，启动 A 后 `DELETE /api/workflow/10` 返回 200，随后暂停 A、调度 B、结束 A 全部 409，终态 A=2、B=0；对照 `main` `e3c2f91` 同一序列暂停/调度/结束均 200，终态 A=3、B=2，追踪写入原编号 10/11。确认该阻塞为 PR #62 引入的回归。
+- 修复 `app/api/endpoints/task.py`：拆分「新建/改绑校验活跃工作流」与「追踪记录校验外键行存在」。新建任务、改绑到其他工作流只接受未软删活跃工作流（409）；已绑定任务在工作流被软删（`del_flag=True` 但外键行仍在）后，启动/暂停/恢复/结束/调度抢占照常成功并写入原工作流编号（不写 `null` 或 `0`）；外键行不存在的悬空引用仍拒绝（409）；编辑时原样回传当前编号不视为改绑。`app/api/endpoints/workflow.py` 删除前拦截被未删除且状态 `0/1/2/4`（待分配/已分配/进行中/已暂停）任务引用的工作流，返回 409 并列出占用任务；已完成 `3` 或已解绑任务不阻断，已软删工作流仍走原有 404 路径，不受新拦截永久卡住。不改数据库结构，仅动 `mes_web_ros2/` 后端、测试和文档。
+- 回归测试 `tests/test_task_lifecycle.py` 新增 4 项：`test_soft_deleted_workflow_keeps_bound_task_lifecycle_and_original_ids`、`test_delete_workflow_rejected_while_active_task_references_it`、`test_binding_or_rebinding_to_soft_deleted_workflow_rejected`、`test_dangling_workflow_reference_still_rejected_on_task_operations`。默认环境验证：`pytest tests -q` 415 passed + 811 subtests、`python -m unittest discover -s tests` 413 OK；前端未改动未重跑（基线 203）；`python tools/check_docs.py --worktree` 0 错误；`git diff --check` 通过。补齐[接口文档](ROS_MES_前后端接口字段文档.md) §9.2 工作流删除与任务工作流快照语义，并登记[移植清单](ROS2_移植清单.md)。未测项：未操作真实数据库、未接真实 ROS/硬件、未合并 PR。
+
+## 2026-12-14（ROS2 #61 合并后复核修复，工作区未提交，部分完成）
+
+- 基线 `eb51b5b`。设备页分开读取模块号、臂号、设备号和行主键，未知禁止提交。后端校验目标与关联，拒绝有依赖的错迁。补坐标校验、软删保留号复核、树与详情同步。未改变现有请求键。
+- 负责人与绑定图纸清空显式传 null。调度独立查询全部运行项，写事务内逐条暂停追踪并整体回滚，普通启动和恢复不变。区分工件与编辑，首页保留当日微调次数。修复上传、表单、请求及路由类型错误。详见[接口文档](ROS_MES_前后端接口字段文档.md)第 9 节。
+- 隔离验收使用真实 Chrome、Vite 构建产物、FastAPI HTTP 及合成 SQLite，禁启动钩子与外围连接。14/22 保存和 0/21 换臂、同号选项、清坐标、删除 0 后推荐 1、筛选调度及失败回滚通过，样本外键检查为空。unittest 405、pytest 407（811 子测试）、前端 202 项及完整构建通过。
+- 本地批准放宽 `Tasks_tracing.Workflow_id` 必填限制，保留整数类型、外键及无默认值。两种建库入口、结构文档、追踪及进度响应、任务页和测试同步。旧库必填列启动前拦截，未授权实际升级。原 Excel 快照保留，第 70 行差异单列验证。
+- Chrome 与全新临时库实测未绑定时启动、暂停、记进度，补绑 10 再清空。接口与库按记录顺序均为 `null / null / null / 10 / null`，外键检查无异常。临时旧表验证启动保护及事务重建、回滚，未操作现有数据库。最终默认环境 unittest 409、pytest 411（811 子测试）、V2 任务和表结构专项 20、前端 203 及完整构建通过。全量强制 V2 仍有既有旧协议夹具不兼容。
+- ??? 旧库升级及历史 0 引用待独立核查。旧四态仅验证只读核查样例，未迁移、未修复既有孤儿。未验证现场部署、真实 ROS、硬件或高并发。`e527e606` 前端类型构建已随本轮清零 8 条 `vue-tsc` 错误移入[移植清单](ROS2_移植清单.md)「二、已完成」，其余移植项状态不变。
+
+## 2026-12-14（ROS2 任务五态、模块 SEG 0~14 录入及治理规则，原 #61 验证记录，边界以上方复核为准）
 
 - **任务五态生命周期（`0~4`）与 `Tasks_tracing` 操作码（`0~6`）**：
   - 后端 `app/api/endpoints/task.py` 严格对齐 V2 `models.py` 整数五态（`0` 待分配 / `1` 已分配 / `2` 进行中 / `3` 已完成 / `4` 已暂停）与操作码（`0` 启动 / `1` 暂停 / `2` 恢复 / `3` 结束 / `4` 编辑 / `5` 调度入流水线 / `6` 删除），保持原有 HTTP JSON 字段名（`Task_ID`/`Workflow_ID`/`Drawing_ID`/`Status`/`Createtime` 等）100% 向后兼容。

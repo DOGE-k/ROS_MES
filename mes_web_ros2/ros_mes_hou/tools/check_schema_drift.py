@@ -91,8 +91,11 @@ def check(database_url: str, quiet: bool = False) -> int:
     if clean:
         print("结论：库已与 models.py 对齐，启动时不会改动任何结构。")
     else:
-        print("结论：下次后端启动时 ensure_schema() 会按上表自动对齐。")
+        print("结论：下次后端启动时 ensure_schema() 会按上表对齐。")
         print("     本命令只读；不启动后端就不会改动数据库。")
+        print("     例外：Tasks_tracing.Workflow_id 仍为必填的旧库会被拒绝启动，")
+        print("     需先备份并核查历史工作流编号；库中存在 ORM 未定义的列时也会")
+        print("     拒绝重建并回滚，需人工确认后处理。")
     return 0 if clean else 1
 
 

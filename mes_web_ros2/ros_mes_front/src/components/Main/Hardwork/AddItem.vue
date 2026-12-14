@@ -38,7 +38,7 @@
 
 <script setup lang="ts">
 import { reactive, ref } from "vue";
-import { ElMessageBox, FormInstance, FormRules } from "element-plus";
+import { ElMessageBox, type FormInstance, type FormRules } from "element-plus";
 import { computed } from "vue";
 import request from "@/utils/request";
 
@@ -112,10 +112,13 @@ const form: FormRules = {
   spec: [{ required: true, message: "请输入规格", trigger: "blur" }],
 };
 
+type HardwareResult = { code: number; msg?: string; message?: string };
+
 const onClick = async () => {
   loading.value = true;
+    let res: HardwareResult;
     try{
-      var res = await request.put("/hardware", {
+      res = await request.put<unknown, HardwareResult>("/hardware", {
       id: form.id,
       deviceName: form.deviceName,  
       type: form.type,
@@ -133,11 +136,11 @@ const onClick = async () => {
       ElMessageBox.alert("添加成功", "提示", {
         confirmButtonText: "确定",
       });
-      res = await request.get("/hardware");
+      const list = await request.get<unknown, { data: unknown[] }>("/hardware");
       emit("update:addDialogVisible", false);
-      emit("update:hardworks", res.data);
+      emit("update:hardworks", list.data);
     } else {
-      ElMessageBox.alert("添加失败," + res.msg, "提示", {
+      ElMessageBox.alert("添加失败," + (res.message ?? res.msg), "提示", {
         confirmButtonText: "确定"
       });
     }

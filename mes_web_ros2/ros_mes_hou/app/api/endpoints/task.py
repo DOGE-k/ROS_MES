@@ -111,7 +111,7 @@ def tracing_to_dict(tracing: models.TasksTracing):
 
 
 def get_work_subset(db: Session, workflow_id: Optional[int]):
-    if not workflow_id:
+    if workflow_id is None:
         return []
 
     relations = db.query(models.WorkFlowRelation).filter(
@@ -145,7 +145,7 @@ def enrich_task_response(db: Session, task: models.Task, d: dict):
     else:
         d["DrawingName"] = ""
 
-    if task.Workflow_ID:
+    if task.Workflow_ID is not None:
         workflow = db.query(models.Workflow).filter(
             models.Workflow.Workflow_ID == task.Workflow_ID
         ).first()
@@ -167,14 +167,38 @@ def enrich_task_response(db: Session, task: models.Task, d: dict):
     return d
 
 
+def _validate_active_workflow(db: Session, workflow_id: Optional[int]):
+    """新建任务、给任务改绑工作流只接受活跃工作流；None 表示未绑定。"""
+    if workflow_id is None:
+        return
+    with db.no_autoflush:
+        workflow = db.get(models.Workflow, workflow_id)
+    if workflow is None or workflow.Del_flag:
+        raise HTTPException(status_code=409, detail="工作流不存在或已删除，请重新选择或解除绑定")
+
+
+def _validate_trace_workflow(db: Session, workflow_id: Optional[int]):
+    """追踪记录只要求外键行存在；历史绑定允许工作流已软删，并保留原编号。
+
+    SQLite 未开启外键时也不能写入悬空编号；真正不存在的引用仍然拒绝。
+    """
+    if workflow_id is None:
+        return
+    with db.no_autoflush:
+        workflow = db.get(models.Workflow, workflow_id)
+    if workflow is None:
+        raise HTTPException(status_code=409, detail="任务绑定的工作流不存在，请重新选择或解除绑定")
+
+
 def create_tracing_record(
     db: Session,
     task_id: int,
     operate_type: int,
-    workflow_id: int,
+    workflow_id: Optional[int],
     operater_id: int,
     notes: str,
 ):
+    _validate_trace_workflow(db, workflow_id)
     record = models.TasksTracing(
         Task_ID=task_id,
         operate_type=operate_type,
@@ -187,6 +211,13 @@ def create_tracing_record(
     return record
 
 
+def begin_sqlite_write_lock(db: Session):
+    """SQLite 默认 SELECT 不开启写事务。在首次业务查询前取得写锁，避免校验与写入之间的 TOCTOU。"""
+    conn = db.connection()
+    if conn.dialect.name == "sqlite" and not conn.connection.driver_connection.in_transaction:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+
+
 @router.post("/create")
 def create_task(
     data: TaskCreate,
@@ -196,6 +227,27 @@ def create_task(
     if not data.Taskname or not data.Taskname.strip():
         raise HTTPException(status_code=400, detail="任务名称不能为空")
 
+    try:
+        begin_sqlite_write_lock(db)
+        task = _create_task_locked(db, data, current_user)
+        db.commit()
+        db.refresh(task)
+        return {
+            "code": 200,
+            "message": "创建任务成功",
+            "data": task_to_dict(task),
+        }
+    except Exception:
+        db.rollback()
+        raise
+
+
+def _create_task_locked(
+    db: Session,
+    data: TaskCreate,
+    current_user: models.User,
+):
+    _validate_active_workflow(db, data.Workflow_ID)
     initial_status = (
         TASK_STATUS_ASSIGNED
         if data.TaskAssignment_id is not None
@@ -212,16 +264,8 @@ def create_task(
         del_flag=False,
         Notes=data.Notes.strip() if data.Notes else None,
     )
-
     db.add(task)
-    db.commit()
-    db.refresh(task)
-
-    return {
-        "code": 200,
-        "message": "创建任务成功",
-        "data": task_to_dict(task),
-    }
+    return task
 
 
 @router.get("/list")
@@ -296,6 +340,27 @@ def update_task(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
+    try:
+        begin_sqlite_write_lock(db)
+        task = _update_task_locked(db, task_id, data, current_user)
+        db.commit()
+        db.refresh(task)
+        return {
+            "code": 200,
+            "message": "更新任务成功",
+            "data": task_to_dict(task),
+        }
+    except Exception:
+        db.rollback()
+        raise
+
+
+def _update_task_locked(
+    db: Session,
+    task_id: int,
+    data: TaskUpdate,
+    current_user: models.User,
+):
     task = db.query(models.Task).filter(
         models.Task.Task_ID == task_id,
         models.Task.del_flag == False,
@@ -316,6 +381,10 @@ def update_task(
         task.Taskdescripte = data.Taskdescripte.strip() if data.Taskdescripte else None
 
     if "Workflow_ID" in provided_fields:
+        # 仅当实际改绑到另一个工作流时要求其为活跃工作流；编辑已绑软删工作流的
+        # 任务时前端会原样回传当前编号，不应因此拦住改名等非绑定操作。
+        if data.Workflow_ID is not None and data.Workflow_ID != task.Workflow_ID:
+            _validate_active_workflow(db, data.Workflow_ID)
         task.Workflow_ID = data.Workflow_ID
 
     if "Drawing_ID" in provided_fields:
@@ -335,24 +404,15 @@ def update_task(
 
     task.Modifytime = datetime.now(timezone.utc)
 
-    workflow_id = task.Workflow_ID if task.Workflow_ID else 0
     create_tracing_record(
         db,
         task_id,
         OPERATE_EDIT,
-        workflow_id,
+        task.Workflow_ID,
         current_user.User_ID,
         "编辑任务",
     )
-
-    db.commit()
-    db.refresh(task)
-
-    return {
-        "code": 200,
-        "message": "更新任务成功",
-        "data": task_to_dict(task),
-    }
+    return task
 
 
 @router.delete("/{task_id}")
@@ -376,12 +436,11 @@ def delete_task(
     task.del_flag = True
     task.Modifytime = datetime.now(timezone.utc)
 
-    workflow_id = task.Workflow_ID if task.Workflow_ID else 0
     create_tracing_record(
         db,
         task_id,
         OPERATE_DELETE,
-        workflow_id,
+        task.Workflow_ID,
         current_user.User_ID,
         "删除任务",
     )
@@ -416,12 +475,11 @@ def start_task(
     task.Status = TASK_STATUS_RUNNING
     task.Modifytime = datetime.now(timezone.utc)
 
-    workflow_id = task.Workflow_ID if task.Workflow_ID else 0
     create_tracing_record(
         db,
         task_id,
         OPERATE_START,
-        workflow_id,
+        task.Workflow_ID,
         current_user.User_ID,
         "启动任务",
     )
@@ -457,12 +515,11 @@ def pause_task(
     task.Status = TASK_STATUS_PAUSED
     task.Modifytime = datetime.now(timezone.utc)
 
-    workflow_id = task.Workflow_ID if task.Workflow_ID else 0
     create_tracing_record(
         db,
         task_id,
         OPERATE_PAUSE,
-        workflow_id,
+        task.Workflow_ID,
         current_user.User_ID,
         "暂停任务",
     )
@@ -498,12 +555,11 @@ def resume_task(
     task.Status = TASK_STATUS_RUNNING
     task.Modifytime = datetime.now(timezone.utc)
 
-    workflow_id = task.Workflow_ID if task.Workflow_ID else 0
     create_tracing_record(
         db,
         task_id,
         OPERATE_RESUME,
-        workflow_id,
+        task.Workflow_ID,
         current_user.User_ID,
         "恢复任务",
     )
@@ -539,12 +595,11 @@ def finish_task(
     task.Status = TASK_STATUS_COMPLETED
     task.Modifytime = datetime.now(timezone.utc)
 
-    workflow_id = task.Workflow_ID if task.Workflow_ID else 0
     create_tracing_record(
         db,
         task_id,
         OPERATE_FINISH,
-        workflow_id,
+        task.Workflow_ID,
         current_user.User_ID,
         "结束任务",
     )
@@ -565,7 +620,18 @@ def dispatch_task(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
-    target_task = db.query(models.Task).filter(
+    try:
+        begin_sqlite_write_lock(db)
+        result = _dispatch_locked(db, task_id, current_user)
+        db.commit()
+        return result
+    except Exception:
+        db.rollback()
+        raise
+
+
+def _dispatch_locked(db: Session, task_id: int, current_user: models.User):
+    target_task = db.query(models.Task).populate_existing().filter(
         models.Task.Task_ID == task_id,
         models.Task.del_flag == False,
     ).first()
@@ -581,21 +647,21 @@ def dispatch_task(
     ):
         raise HTTPException(status_code=400, detail="当前状态下不允许调度任务")
 
-    running_task = db.query(models.Task).filter(
+    running_tasks = db.query(models.Task).populate_existing().filter(
         models.Task.Status.in_([TASK_STATUS_RUNNING, str(TASK_STATUS_RUNNING)]),
         models.Task.del_flag == False,
-    ).first()
+        models.Task.Task_ID != task_id,
+    ).order_by(models.Task.Task_ID).all()
 
-    if running_task and running_task.Task_ID != target_task.Task_ID:
+    for running_task in running_tasks:
         running_task.Status = TASK_STATUS_PAUSED
         running_task.Modifytime = datetime.now(timezone.utc)
 
-        r_workflow_id = running_task.Workflow_ID if running_task.Workflow_ID else 0
         create_tracing_record(
             db,
             running_task.Task_ID,
             OPERATE_PAUSE,
-            r_workflow_id,
+            running_task.Workflow_ID,
             current_user.User_ID,
             "因任务调度被暂停",
         )
@@ -603,18 +669,16 @@ def dispatch_task(
     target_task.Status = TASK_STATUS_RUNNING
     target_task.Modifytime = datetime.now(timezone.utc)
 
-    t_workflow_id = target_task.Workflow_ID if target_task.Workflow_ID else 0
     create_tracing_record(
         db,
         task_id,
         OPERATE_DISPATCH,
-        t_workflow_id,
+        target_task.Workflow_ID,
         current_user.User_ID,
         "任务被调度进入流水线",
     )
 
-    db.commit()
-    db.refresh(target_task)
+    db.flush()
 
     return {
         "code": 200,
@@ -702,12 +766,11 @@ def add_task_progress(
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
 
-    workflow_id = task.Workflow_ID if task.Workflow_ID else 0
     record = create_tracing_record(
         db,
         task_id,
         OPERATE_EDIT,
-        workflow_id,
+        task.Workflow_ID,
         current_user.User_ID,
         data.Notes,
     )

@@ -191,8 +191,8 @@ class TasksTracing(Base):
     Task_id = Column(Integer, ForeignKey("Tasks.Task_id"), nullable=False)
     # 操作类型：0 启动，1 暂停，2 恢复，3 结束，4 编辑，5 调度入流水线，6 删除
     Operate_type = Column(Integer, nullable=False)
-    # 工作流ID号，来源于工作流表
-    Workflow_id = Column(Integer, ForeignKey("Workflows.Workflow_id"), nullable=False)
+    # 操作发生时的工作流，未绑定时保持 NULL，后续补绑不回填历史。
+    Workflow_id = Column(Integer, ForeignKey("Workflows.Workflow_id"), nullable=True)
     # 操作人ID，来源于用户表
     Operator_id = Column(Integer, ForeignKey("Users.User_id"), nullable=False)
     # 操作时间，当状态改变存放这条记录后，Task表中的当前状态需做相应修改

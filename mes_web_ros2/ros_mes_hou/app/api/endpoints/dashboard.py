@@ -83,7 +83,7 @@ def get_dashboard_stats(db: Session = Depends(get_db)):
                 "trend": 0,
             },
             "taskCount": {
-                "label": "任务数",
+                "label": "今日微调次数",
                 "value": recent_task_count,
                 "unit": "",
                 "trend": 0,

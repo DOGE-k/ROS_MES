@@ -1,3 +1,4 @@
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.core.device_catalog import validate_sensor_fields
@@ -20,10 +21,8 @@ def get_sensors_by_unit(db: Session, unit_id: int):
             models.Sensor.Unit_ID == unit.Unit_ID,
             models.Sensor.del_flag == False,
         ).all()
-    return db.query(models.Sensor).filter(
-        models.Sensor.Unit_ID == unit_id,
-        models.Sensor.del_flag == False,
-    ).all()
+    # URL 传入的是行主键，未命中时禁止跨模块按同名臂号回退。
+    return []
 
 
 def get_sensor(db: Session, sensor_id: int):
@@ -53,9 +52,16 @@ def _resolve_unit(db: Session, module_id, unit_id, unit_row_id=None):
     if module_id is None and unit_row_id is None:
         raise ValueError("必须指定所属模块或机械臂记录ID")
     unit = query.first()
-    if unit is None:
+    if unit is None or not db.query(models.Module).filter_by(Module_id=unit.Module_id, Del_flag=False).first():
         raise ValueError("所属机械臂不存在，或与模块/机械臂编号不匹配")
     return unit
+
+
+def sensor_referenced(db: Session, sensor_id: int) -> bool:
+    return any(
+        db.query(table).filter_by(Sensor_id=sensor_id).first()
+        for table in (models.Work, models.SensorLog, models.FineTuningConfig)
+    )
 
 
 def create_sensor(db: Session, data: schemas.SensorCreate):
@@ -70,7 +76,8 @@ def create_sensor(db: Session, data: schemas.SensorCreate):
     create_data = data.model_dump(exclude={"Device_ID", "unit_row_id"})
     create_data.update(fields, Module_ID=unit.Module_ID)
     if existing:
-        # 唯一约束包含软删除行，重新登记时复用记录，避免插入冲突。
+        if sensor_referenced(db, existing.id):
+            raise HTTPException(409, "已删除的传感器仍有关联记录，不能重新登记")
         db_item = existing
         for field, value in create_data.items():
             setattr(db_item, field, value)
@@ -108,6 +115,10 @@ def update_sensor(db: Session, sensor_id: int, data: schemas.SensorUpdate):
     update_data.update(Module_ID=unit.Module_ID, Unit_ID=unit.Unit_ID)
     update_data.pop("Device_ID", None)
     update_data.pop("unit_row_id", None)
+    if (unit.Module_id, unit.Arm_id, update_data.get("sensor_ID", db_item.Device_id)) != (
+        db_item.Module_id, db_item.Arm_id, db_item.Device_id
+    ) and sensor_referenced(db, sensor_id):
+        raise HTTPException(409, "传感器已有工作或历史记录，不能改变设备归属")
     target_module_id = update_data.get("Module_ID", db_item.Module_ID)
     target_sensor_id = update_data.get("sensor_ID", db_item.sensor_ID)
     existing = db.query(models.Sensor).filter(
