@@ -13,6 +13,22 @@
 
 ---
 
+## 2026-12-14（ROS2 前端移植：微调总量累计、同轴实时位置同步、离页自动恢复与无网格坐标模块入口，已完成，未合并）
+
+- **基线与边界**：基于含 PR #63 的 `origin/main`（`8a73264`）在独立分支 `feat/ros2-frontend-workbench-port` 完成纯前端移植与适配，仅修改 `mes_web_ros2/ros_mes_front/` 与本线两份文档（[移植清单](ROS2_移植清单.md)与本记录）；未触碰 `mes_web/`、ROS2 后端 `ros_mes_hou/`、ROS 侧包及任何 `.db`/`.env` 文件，无新增后端接口字段或数据库表/字段（`tuningTotals` `schemaVersion: 2` 仅浏览器会话缓存）。完整保留 ROS2 V2 适配（`SEG 0~14` 防假值、`Unit_id`/`Arm_id (21~25)` 区分、失压 `31~35` 归属、CAN 鉴权 WS、无 `/module/seg_map`、后端 ISO 8601 `started_at` 兼容与 `vue-tsc` 零错误）。
+- **1. 微调总量累计升级（对照 ROS1 `4c4274118f58415b69dac84aec0929b81c3f3a83`）**：新增 `src/api/tuningTotals.ts`，更新 `FineTuningPage.vue` 与 `ModuleManagement.vue`；`recordTuningTotals()` 严格按 `step.status === 'completed' && step.outcome !== 'no_motion'` 逐轴累计，浏览器会话账本使用 `schemaVersion: 2` 与 `moduleId:seg:unitId` 键（含 `SEG 0` 与 V2 `Arm_id 21~25`），支持跨模块及多臂往返、重下图纸 `excludedBatchIds` 排除旧批次、中断半路失败轴撤销「未动」不虚加及调试实测固定原点证据链。
+- **2. 微调进度条同轴实时位置同步（对照 ROS1 `1f559e212838a59ddd9e33231235eee058e05ba9`）**：更新 `FineTuningPage.vue` 的 `batchPositionFeedback`、`applyAxisPositionFeedback()`、`batchAxisMatches()`、`stepProgressInfo()` 与 `batchSteps`，严格核对批次、SEG（含 0）、V2 臂号与轴归属及坐标系方向，两处 `started_at` 均沿用 ROS2 `parseStepStartedAtSeconds()` 兼容 ISO 8601 字符串，保留每秒批次轮询、等待起步、实时过期回退与待核实历史采样。
+- **3. 联调与微调离页自动恢复原步骤（对照 ROS1 `d82fe4e4557fa20eed41960df8a48613028863ff` / PR #44）**：更新 `stores/fineTuningSession.ts`、`ModuleManagement.vue`、`FineTuningPage.vue`、`MainPage.vue` 与 `FineTuningSessionSettings.vue`；落地同标签页内存 `tabWorkflow`（不套 `<keep-alive>`，F5 会话保持保持默认关闭），切侧边栏/浏览器后退返回先调 `POST /control/session/{id}/resume` 核对并按步骤自动恢复 02（含选图、四态下发、在途防重复与 `step2Baselines` 重置 `stableSince`）或 03（保留微调总量与实测总量），网络异常保留现场并支持重试核对，同 `revision` 事件不误清、`superseded` 清理旧孤儿快照且不跨会话迁移累计。
+- **4. 无网格坐标 / 矩阵外模块可见入口**：复核发现 `ModuleManagement.vue` 原 `loadInitialData()` 按 `gridCoords()` 过滤掉了无网格坐标模块（例如 `sqlite_create_ros2.py` 默认建库种子 `Module_id=0, Module_address='0'`）且 8×8 矩阵无法直选 `9~15` 坐标模块。现已保留全部未删模块，在左侧模块卡片下方新增「无网格坐标 / 矩阵外模块」可见入口并支持无网格模块自动默认选中、手动切换、绑定提交（无网格坐标传 `x: 0, y: 0` 与真实 `module_id` 对齐当前后端 `POST /module/` 的 `x/y` 必填整数校验；矩阵外 `9~15` 保留真实坐标）及同标签页离页恢复。
+- **离线验证结果**（均使用模拟消息与隔离测试替身，未连接真实 ROS2 / `rosbridge` / 真机设备）：
+  - `npm run test:finetuning`：231/231 通过（8 个文件，含新增 `tests/workbench-nav-restore.test.mjs` 与扩充后的 `finetuning-debug.test.mjs`、`can-and-overlimit.test.mjs`，已挂入 `package.json`）。
+  - `npm run test:drawing`：12/12 通过；`npm run test:device-task`：5/5 通过（前端全量 10 份测试共 248/248 通过）。
+  - `npm run build`：`vue-tsc --noEmit -p tsconfig.app.json`、`vue-tsc --noEmit -p tsconfig.node.json` 均 0 错误，`vite build` 通过（2355 modules）。
+  - 文档与卫生：`python tools/check_docs.py` 与 `python tools/check_docs.py --worktree` 0 错误、`git diff --check` 通过。
+- **??? 待验与契约备注**：未接入真实 ROS2 节点、硬件或真机现场联调；另备注后端 `POST /module/` 当前仍强制要求 `x`/`y` 非空整数，前端对无网格坐标模块按 `x=0, y=0` + 显式 `module_id` 兼容提交（已与后端 `module.py` / `control_session.py` 核对），后续如后端放宽无坐标模块 `x`/`y` 可空可再同步精简。
+
+---
+
 ## 2026-12-14（ROS2 启动防呆、根路径识别与 v2 建库契约测试，已完成，未合并）
 
 - 基线 `f0fb452`（已含 Ryan 删除 `sqlite_create_v2.py`、`sqlite_create_ros2.py` 回退 `<仓库根>/ros_database_v2.db` 与 ROS1 库名/23 表守卫；PR 未合并，本任务不合并）。本分支按用户拍板的 v2 口径重做，未改库名，未修改 `sqlite_create_ros2.py`、`sqlite_create.py`、ROS 侧、`deploy/`、`mes_web/` 或真实数据库。
