@@ -27,7 +27,7 @@
 |---|---|---|---|---|
 | ⬜ | 2026-12-13 | 图纸管理 3D 离线预览 | `mes_web/ros_mes_hou/app/services/drawing_preview.py`、图纸端点与配置、`ros_mes_front/src/components/Main/DrawingManage/`、本地网格、依赖与测试 | ROS1 提交 `a7f230af0b15328ac51d5c4ad376f2179d432c28`。ROS2 移植时需注意 `PREVIEW_ARM_TIP_ZERO_CM` 对齐 ROS2 `rob_arm.env` 的 `10.0`。按 V2 图纸和臂号独立适配，复核零位、行程、坐标及吸盘端点，保持鉴权只读与无下发。见[校准记录](../../mes_web/docs/图纸管理3D预览功能设计方案.md)。 |
 | 🔄 | 2026-12-01 | 控制侧结构化业务日志补齐（请求路径/脱敏/操作员上下文与微调校零日志已完成） | `mes_web/ros_mes_hou/app/api/endpoints/module.py`、`control.py`、`coordination.py`、`app/ros/control_session.py`、`finetuning_batch.py`、`tests/test_logging_completeness.py` | ROS1 提交 `f1d2367`；补齐逐台绑定、会话创建/续接/结束/失效、作业级图纸下发及批次拦截的结构化 `INFO/WARNING` 日志与测试覆盖，同时保持高频轮询默认 `DEBUG` 降噪 |
-| 🟨 | 2026-12-03 | **ROS2 数据库模型 V2.0 改造（模型已对齐，网页流程待跟进）** | `ros_mes_hou/app/db/models.py`、`schema.py`、相关调用与测试 | 按用户提供 Excel 落地23表230字段，移除V2护栏；配置外键改存行主键，ROS2模块号直接作为SEG，臂号支持21~25；数据库文档已生成。任务五态仅对齐列类型/默认值，网页及任务业务流程未改；历史V1数据未迁移。 |
+| 🟨 | 2026-12-03 | **ROS2 数据库模型 V2.0 改造（模型、任务五态与模块 SEG 录入已完成；历史库迁移待跟进）** | `ros_mes_hou/app/db/models.py`、`schema.py`、`task.py`、`HardWorkPage.vue`、`TaskManage.vue`、相关测试 | 按用户提供 Excel 落地23表230字段，移除V2护栏；配置外键改存行主键，ROS2模块号直接作为SEG，臂号支持21~25；数据库文档已生成。2026-12-14 已补齐任务五态（`0~4`）+ `Tasks_tracing`（`0~6`）前后端适配与 `HardWorkPage.vue` 模块 `Module_id`（`0~14`）录入；剩余历史 V1 数据迁移待独立方案处理。 |
 | ⬜ | 2026-12-08 | **微调总量按已完成且未标记未动的轴累计，支持跨模块累计与固定实测原点** | [ROS1 微调页](../../mes_web/ros_mes_front/src/components/Main/ModulePage/FineTuningPage.vue)、[ROS1 工作台](../../mes_web/ros_mes_front/src/components/Main/ModulePage/ModuleManagement.vue)、[ROS1 回归测试](../../mes_web/ros_mes_front/tests/finetuning-debug.test.mjs) | ROS1 提交 `4c4274118f58415b69dac84aec0929b81c3f3a83`。移植范围为前端累计逻辑、浏览器会话缓存和回归测试。见下方「1.1 微调总量移植说明」 |
 | ⬜ | 2026-12-09 | 修复前端在完整锁定依赖下的类型构建 | `mes_web/ros_mes_front/src/` 下的 `DrawingManage.vue`、`Hardwork/AddItem.vue`、`UserManagement.vue`、`router/routes.ts` | ROS1 提交 `e527e6060217e84fa51cb169d49ac77bfb8fa23a`。在 ROS2 独立锁定依赖下复核对应的上传组件公开接口、响应体类型和路由记录类型（2026-12-14 移除旧串口测试后剩余 8 条既有 `vue-tsc` 错误待修）。 |
 | ⬜ | 2026-12-09 | 微调进度条与同轴实时位置同步 | [ROS1 微调页](../../mes_web/ros_mes_front/src/components/Main/ModulePage/FineTuningPage.vue)、[ROS1 回归测试](../../mes_web/ros_mes_front/tests/finetuning-debug.test.mjs) | ROS1 提交 `1f559e212838a59ddd9e33231235eee058e05ba9`。基础实时进度条已于 2026-12-14 移植；仍待移植同轴实时位置同步逻辑，核对批次、SEG、臂和轴归属以及坐标系，保留每秒批次轮询、等待起步和待核实历史采样。 |
@@ -36,6 +36,7 @@
 | ⬜ | 2026-12-12 | **`check_schema_drift.py` 补齐索引/外键比对 + 明确运行期 `PRAGMA foreign_keys` 策略** | `mes_web_ros2/ros_mes_hou/app/db/schema.py`、`tools/check_schema_drift.py`、`app/db/database.py` | 现有 `_plan()` 只比列不比索引和外键，无法发现索引/外键漂移；且运行期 SQLite `PRAGMA foreign_keys` 默认为 OFF（不拦截无效外键写入）。需补全索引/外键漂移检测并评估开启 `foreign_keys=ON` 的兼容影响 |
 | ⬜ | 2026-12-12 | **微调/模块等端点补齐 `get_current_user` 鉴权与真实操作员入库** | `mes_web_ros2/ros_mes_hou/app/api/endpoints/finetuning.py`、`module.py`、`ros.py`、`sensors_api.py` | 主线既有安全缺口：`finetuning.py` 等接口无登录鉴权且两处硬编码 `creater_id=1`，审计无法追溯真实操作员；需统一补鉴权、落库真实 `current_user.User_id` 并同步前端/测试 |
 | ⬜ | 2026-12-12 | **ROS2 前端全面适配 V2 模块/臂/轴编号与新版接口** | `mes_web_ros2/ros_mes_front/src/api/deviceEncoding.ts`、`ModuleManagement.vue`、`FineTuningPage.vue`；`mes_web_ros2/ros_mes_hou/app/api/endpoints/device_api.py`、`unit_api.py` | 局部停、三步工作台、CAN 鉴权 WS、多模块 `bindings[]`、SEG 0 与 V2 `Unit_id`/`Arm_id`（21~25）前端适配已在软件侧落地。仍需核对无网格坐标模块的入口、其余业务页 V2 字段与传感器遥测，并纳入真机联调 |
+| ⬜ | 2026-12-14 | **【联调通过后】对外 HTTP JSON 字段名按业务域小 PR 收口 + ROS1 打 tag 退场** | `mes_web_ros2/AGENTS.md`、`mes_web_ros2/ros_mes_hou/app/`、`mes_web_ros2/ros_mes_front/src/`、`mes_web/` | 2026-12-14 拍板治理路线：ROS2 联调与功能移植期间**禁止**批量重命名现有对外 HTTP JSON 字段；待 ROS2 真机联调通过后：① 按单业务域/页面拆小 PR 将对外 HTTP 字段收口为[命名规范](ROS_MES_前后端命名规范.md)的小写 `snake_case`（严格区分 `module_id`/`module_row_id`/`module_address`/`arm_id`/`unit_id`，动工前交字段映射表审批、同 PR 清旧名且测试数不降）；② 为 ROS1（`mes_web/`）打 tag 退场，长期维护统一收敛至 `mes_web_ros2/`。 |
 | ⚠️ | 2026-12-12 | **【验证边界】PR #45/#47 后端与 2026-12-14 ROS2 前端全链路真实 ROS/真机现场联调待验证** | `mes_web_ros2/ros_mes_hou/app/ros/`、`app/api/endpoints/`；`mes_web_ros2/ros_mes_front/src/`（`canStatus.ts`、`ModuleManagement.vue`、`FineTuningPage.vue`、`MainPage.vue`） | 后端安全加固与前端三步工作台/CAN 监控/局部停/失压归属均仅完成离线软件回归。现场仍需验证 SEG 0 与 14 定向停机、固件锁存与恢复、五臂失压和跨模块隔离，以及 CAN 鉴权 WS 推送、逐台绑定、作业级图纸下发、看门狗进度条与拒收提示。未接入真实 ROS2 节点、`rosbridge` 或设备 |
 
 ### 1.1 微调总量移植说明（2026-12-08）
@@ -61,6 +62,8 @@
 
 | 日期 | 功能 | ROS1 提交 | 说明 |
 |---|---|---|---|
+| 2026-12-14 | ✅ 任务五态生命周期（`0~4`）与 `Tasks_tracing` 操作码（`0~6`）前后端闭环（软件） | ➖ ROS2 专项 | 对齐 V2 `models.py`：`task.py` 落地整数五态（0待分配/1已分配/2进行中/3已完成/4已暂停）、`update_task` 写入 `Operate_type=4`、禁止删除运行中任务（2）、数字 `status` 过滤及遗留字符串状态防御性归一化，保持原有 HTTP JSON 字段名向后兼容；同步 `TaskManage.vue`、`types.ts`、`rosApi.ts` 及 `test_task_lifecycle.py`。离线后端/前端与 `vite build` 验证通过。 |
+| 2026-12-14 | ✅ 设备信息管理 `Module_id`（CAN SEG `0~14`）录入提交与 SEG 0 边界修复（软件） | ➖ ROS2 专项 | 对齐 `origin/main` `POST /device/` 的 `Module_id`（0~14）契约：`HardWorkPage.vue` 补齐新增模块弹窗 `Module_id` 录入/自动建议空闲 SEG/唯一性与越界校验、`submitAdd()` 透传 `Module_id` 并保持 `DeviceAddress` 不变；修复模块 0（SEG 0）下机械臂过滤与传感器编辑的假值判断；扩充 `test_legacy_model_device_api_maps_to_new_schema.py` 覆盖 `0/14`、越界与重复冲突。 |
 | 2026-12-14 | ✅ 全局 CAN 连接状态前端：顶栏胶囊与断线全站弹窗（软件） | `0c489f4` | 原登记 2026-11-30。基于 PR #57（`2c0422fd`）移植 `canStatus.ts`、`stores/canStatus.ts`、`MainPage.vue` 顶栏状态胶囊/详情/断线弹窗并替换旧串口测试按钮；补齐 ROS2 `/api/control/can_status/ws?token=` 鉴权参数、缺令牌跳过建连与 `1008` 拒绝停连。`can-and-overlimit.test.mjs` 6/6、`vite build` 通过；真实 ROS2/CAN 现场待验。 |
 | 2026-12-14 | ✅ 超位与拒绝回执（`cmd_ack`）前端居中弹窗与故障/停止字典展示（软件） | `0c489f4` | 原登记 2026-11-30。基于 PR #57 移植 `ElMessageBox.alert` 超位弹窗、7 位故障码与 6 种停止原因中文翻译；保留 ROS2 失压传感器 `31~35`→臂 1~5 与按 SEG 独立去重。离线单测 186/186 通过；真实设备待验。 |
 | 2026-12-14 | ✅ 跨模块三步式联调微调工作台前端（软件，不含 `d82fe4e` 离页自动恢复） | `0c489f4` | 原登记 2026-11-30。基于 PR #57 移植三步工作台、逐台绑定与作业级图纸下发界面；移除 ROS1 `/module/seg_map`、恢复 SEG 0、`parseSeg()`、`controlUnits()` 与 V2 `Unit_id`/`Arm_id`（21~25）适配并按 SEG 查询机械臂。同标签页切页自动恢复（`d82fe4e`）仍留在上方独立待办行。离线单测 186/186、`vite build` 通过；真实设备待验。 |
@@ -166,7 +169,7 @@
 | **5 张 MES 专用表** | ✅ | 用户提供的定稿Excel已包含，全部纳入ORM，含Bindings_json及真机/模拟安全双行结构 |
 | **`Fine_tuning` 9 个字段** | ✅ | 用户提供Excel已包含，含Expected_value及完整实测/偏差/结论字段，已对齐 |
 | **`Tasks_tracing.operate_type`** | ✅ | 用户提供Excel已列出0~6操作码，模型字段类型及说明已对齐 |
-| **`Tasks.Status` 语义** | ⚠️ | V1 四态（0就绪/1运行中/2已暂停/3已结束）→ V2 五态（0待分配/1已分配/2进行中/3已完成/4已暂停），前端状态映射需重写 |
+| **`Tasks.Status` 语义** | ✅ | 2026-12-14 已完成 V2 整数五态（0待分配/1已分配/2进行中/3已完成/4已暂停）及 `Tasks_tracing` `Operate_type`（0~6）前后端适配与单元测试（保留原 JSON 键兼容，未触及数据库结构） |
 | **V2 库防误对齐** | ✅ | 模型已为V2，专用拒绝护栏已移除；未知列拒绝重建和事务回滚保留。V1历史库的数据迁移仍需独立方案 |
 | **ROS 侧 13 个节点** | ⚠️ | 属 ROS 团队范围。ROS1 有 18 个节点，ROS2 只有 8 个（launch 里仅 3 个）：`control_node`、`rotation_node`、`swing_node`、`telescopic_node`、`module_confirme_node`、`sensor_control_node`、`softstop_node`、`axis_status_aggregator`、`imu_average_calculator_node`、`web_data_node`、`zlg_bus`、`tuo_luo_yi`、`rosbridge_wrapper` |
 

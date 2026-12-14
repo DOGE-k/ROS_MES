@@ -176,7 +176,8 @@ export interface TaskItem {
 	creater_id: number;
 	Createtime: string;
 	TaskAssignment_id: number | null;
-	Status: string;
+	/** V2 任务五态：0待分配 / 1已分配 / 2进行中 / 3已完成 / 4已暂停 */
+	Status: number;
 	Modifytime: string;
 	del_flag: boolean;
 	Notes: string;

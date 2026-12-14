@@ -418,7 +418,7 @@ export function deleteWorkflowApi(workflowId: number) {
 // ==================== 任务管理 ====================
 export function getTaskListApi(params?: {
 	keyword?: string;
-	status?: string;
+	status?: number | string;
 	drawing_id?: number;
 	workflow_id?: number;
 }) {
@@ -608,7 +608,7 @@ export function getDeviceApi(id: number) {
 	});
 }
 
-export function createDeviceApi(data: { Model_ID: number; DeviceAddress: number; Devicedescript?: string; Notes?: string }) {
+export function createDeviceApi(data: { Module_id: number; Model_ID: number; DeviceAddress: number; Devicedescript?: string; Notes?: string }) {
 	return request<any, ApiResponse<any>>({
 		url: '/device/',
 		method: 'post',

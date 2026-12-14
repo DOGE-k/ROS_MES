@@ -13,6 +13,25 @@
 
 ---
 
+## 2026-12-14（ROS2 任务五态与操作码 0~6 闭环、模块 SEG 0~14 录入及治理规则落库，软件已完成）
+
+- **任务五态生命周期（`0~4`）与 `Tasks_tracing` 操作码（`0~6`）**：
+  - 后端 `app/api/endpoints/task.py` 严格对齐 V2 `models.py` 整数五态（`0` 待分配 / `1` 已分配 / `2` 进行中 / `3` 已完成 / `4` 已暂停）与操作码（`0` 启动 / `1` 暂停 / `2` 恢复 / `3` 结束 / `4` 编辑 / `5` 调度入流水线 / `6` 删除），保持原有 HTTP JSON 字段名（`Task_ID`/`Workflow_ID`/`Drawing_ID`/`Status`/`Createtime` 等）100% 向后兼容。
+  - 新建任务按是否指定 `TaskAssignment_id` 自动进入 `0` 或 `1`；编辑任务写 `Operate_type=4` 且在 `0`/`1` 态随 `TaskAssignment_id` 设值或清空自动切换；启动允许 `0/1→2`、暂停 `2→4`、恢复 `4→2`、结束允许 `2/4→3`（拒绝 `0/1`）、调度允许 `0/1/4→2`（自动暂停原运行中任务 `2→4` 并记 `Operate_type=1`）、删除拒绝运行中任务（`2`）；列表查询接受整数 `status`（`0~4`，越界返回 422）并对遗留数字字符串状态（`'0'..'4'`）做防御性归一化。
+  - 前端同步更新 `src/api/types.ts`、`src/api/rosApi.ts` 与 `TaskManage.vue`（保留 PR #58 样式，全部状态筛选、徽章、KPI 统计、操作按钮与 `Operate_type 0~6` 译文对齐整数五态）。
+- **设备信息管理 `Module_id`（CAN SEG `0~14`）录入与 SEG 0 修复**：
+  - 对齐主线 `POST /device/` 契约（保留 `DeviceAddress` 与 `ModuleManagement.vue` 兼容不动）：`HardWorkPage.vue` 在新增模块弹窗加入 `Module_id`（`0~14` 整数）录入、空闲 SEG 自动建议、全库唯一性/越界校验并透传 `Module_id`；模块详情以只读方式展示 `Module_ID`；修复模块 0（SEG 0）下机械臂可选过滤与传感器编辑的假值判断。
+- **治理规则与文档同步**：
+  - 在[本线入口](../AGENTS.md)与[移植清单](ROS2_移植清单.md)正式写入两项既定治理规则：① ROS1（`mes_web/`）计划在 ROS2 真机联调通过后打 tag 退场，长期维护收敛到 ROS2；② 联调与移植期间禁止批量重命名对外 HTTP JSON 字段，统一安排在联调通过后按单业务域小 PR 收口为小写 `snake_case`（严格区分 `module_id`/`module_row_id`/`module_address`/`arm_id`/`unit_id`，动工前交映射表审批、同 PR 清旧名且测试数不降）。
+  - 同步更新[前后端接口字段文档](ROS_MES_前后端接口字段文档.md)（§9.2、§9.3、§10）。
+- **离线验证结果**（隔离 SQLite 与离线单测，未接入真实 ROS2 / 真机）：
+  - 后端：`python -c "import app.main"` 通过；`python -m unittest discover -s tests` 401/401 通过（新增 `tests/test_task_lifecycle.py` 4 项与 `test_legacy_model_device_api_maps_to_new_schema.py` 1 项）；`pytest tests -q` 403 passed / 811 subtests passed；隔离临时库 `check_schema_drift.py` 零漂移（未改动 `models.py` 与建库脚本）。
+  - 前端：`npm run test:finetuning` 186/186、`npm run test:drawing` 12/12（8 份测试共 198/198 通过）；`vue-tsc --noEmit -p tsconfig.app.json` 保持 8 条既有错误（新增 0 条），`tsconfig.node.json` 0 错误；`npx vite build` 通过（2353 modules）。
+  - 文档与卫生：`python -I -B tools/check_docs.py` 0 错误、`git diff --check` 通过。
+- **??? 待验边界**：未连接真实 ROS2 节点与物理设备，线上真机联调与历史 V1 库数据迁移仍按[移植清单](ROS2_移植清单.md)跟踪。
+
+---
+
 ## 2026-12-14（ROS2 前端全站样式、三步工作台与 CAN 监控移植及 V2 适配加固，软件已完成）
 
 - **来源与保留范围**：基于 PR #57（提交 `2c0422fd`）保留 ROS1 全站 UI 精修（`style.css`、`DashboardPage.vue` 3×2 卡片与 ECharts、`HardWorkPage.vue` 设备树徽章、`TaskManage.vue`、`WorkflowManage.vue`、`UserManagement.vue`、`Profile.vue`）、顶栏 CAN 状态胶囊与断线弹窗（`MainPage.vue`、`canStatus.ts`、`stores/canStatus.ts`）、超位 `ElMessageBox.alert` 与 7 位故障/6 种停止字典、跨模块三步联调工作台（`ModuleManagement.vue`、`FineTuningPage.vue`）、微调实时进度条、路由准入收紧（`router/index.ts`）以及 `utils/request.ts` 超时/断联区分与 3s 同类去重。未修改后端、数据库模型与建库脚本，未新增数据库表/字段或后端持久化 JSON 字段。

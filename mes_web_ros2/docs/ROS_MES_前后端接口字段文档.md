@@ -641,17 +641,24 @@ ROS2 `/hardware/vacuum_loss` 按 [VacuumLoss.msg](../../ros2_robot_control_backe
 - **工作流 `/workflow`（登录，⚠ query string）**：`workflow_to_dict` = `Workflow_ID, Workflowname, WorkflowDescript, creater_id, Createtime, Modifytime, del_flag, Notes`
   - POST `/create`：`Workflowname`✔, `WorkflowDescript`, `Notes`, `work_ids`（**JSON 数组字符串**，按序写 `flow_seq`）
   - GET `/list`（附 `work_count`）、GET `/{id}`（附 `works:[...+flow_seq]`）、PUT `/{id}`、DELETE `/{id}`
-- **任务 `/task`（登录，JSON body）**：`task_to_dict` = `Task_ID, Taskname, Taskdescripte, Workflow_ID, Drawing_ID, creater_id, Createtime, TaskAssignment_id, Status, Modifytime, del_flag, Notes`（列表附 `DrawingName, WorkflowName, AssigneeName, WorksSubset`）
-  - 状态机：`"0"`就绪 `"1"`运行 `"2"`暂停 `"3"`结束
-  - POST `/create`：`Taskname`✔, `Taskdescripte?`, `Workflow_ID?`, `Drawing_ID?`, `TaskAssignment_id?`, `Notes?`
-  - GET `/list`（query `keyword?, status?, drawing_id?, workflow_id?`）、GET/PUT/DELETE `/{id}`
-  - POST `/{id}/start|pause|resume|finish|dispatch`（dispatch：仅 "0" 可调度，其余运行中任务置 "2"）
-  - GET `/{id}/tracing`（operate_type：0 启动/1 暂停/2 唤醒/3 结束/4 进度/5 调度/6 删除）、GET `/{id}/works`、POST `/{id}/progress`（body `Notes`✔；前端将工件记录 JSON 字符串化存入）
+- **任务 `/task`（登录，JSON body）**：`task_to_dict` 保持兼容响应键 `Task_ID, Taskname, Taskdescripte, Workflow_ID, Drawing_ID, creater_id, Createtime, TaskAssignment_id, Status(int), Modifytime, del_flag, Notes`（列表附 `DrawingName, WorkflowName, AssigneeName, WorksSubset`）
+  - V2 整数五态（`Tasks.Status`）：`0` 待分配、`1` 已分配、`2` 进行中、`3` 已完成、`4` 已暂停；读取与流转对遗留数字字符串（`'0'..'4'`）做防御性归一化为整数
+  - 状态迁移规则：
+    - `POST /create`：`Taskname`✔, `Taskdescripte?`, `Workflow_ID?`, `Drawing_ID?`, `TaskAssignment_id?`, `Notes?`；提供 `TaskAssignment_id` 时初始为 `1`（已分配），否则为 `0`（待分配）
+    - `PUT /{id}`：更新字段并写入 `Operate_type=4`（编辑）追踪记录；任务处于 `0`/`1` 时随 `TaskAssignment_id` 显式设值或清空自动在 `0 ↔ 1` 间切换
+    - `GET /list`（query `keyword?, status?(int 0~4), drawing_id?, workflow_id?`，越界状态返回 422）、`GET /{id}`
+    - `POST /{id}/start`：`0`/`1` → `2`（进行中，`Operate_type=0`）
+    - `POST /{id}/pause`：`2` → `4`（已暂停，`Operate_type=1`）
+    - `POST /{id}/resume`：`4` → `2`（进行中，`Operate_type=2`）
+    - `POST /{id}/finish`：`2`/`4` → `3`（已完成，`Operate_type=3`；拒绝未启动的 `0`/`1`）
+    - `POST /{id}/dispatch`：`0`/`1`/`4` → `2`（进行中，`Operate_type=5`；若有其他运行中任务 `2`，自动暂停为 `4` 并记 `Operate_type=1`）
+    - `DELETE /{id}`：软删除并记 `Operate_type=6`；拒绝删除运行中（`2`）的任务（返回 400）
+  - `GET /{id}/tracing`（`Tasks_tracing.Operate_type`：`0` 启动 / `1` 暂停 / `2` 恢复 / `3` 结束 / `4` 编辑 / `5` 调度入流水线 / `6` 删除）、`GET /{id}/works`、`POST /{id}/progress`（body `Notes`✔；前端将工件记录 JSON 字符串化存入，记 `Operate_type=4`）
 
 ### 9.3 设备四层 CRUD `/model` `/device` `/unit` `/sensors`（均免认证）
 
 - **型号**：`Model_ID, Modelname, Modeldescripte, creater_id, Createtime, del_flag, Notes, Type_ID, Typename, Typedescripte`；GET `/`、GET `/tree`（四级树 `model→device→unit→sensor`）、GET/PUT/DELETE `/{id}`、POST `/`（`Modelname`✔）
-- **模块**（Module 表别名）：`Device_ID, Model_ID, DeviceAddress(int), Devicedescript, ...`；GET `/`、GET `/by_model/{id}`、GET/PUT/DELETE `/{id}`、POST `/`（`Model_ID`✔, `DeviceAddress`✔=(x<<4)\|y；坐标冲突 409）
+- **模块**（Module 表别名）：`Device_ID, Model_ID, DeviceAddress(int), Devicedescript, ..., Module_ID, Type_ID, ModuleAddress(str), Moduledescript`；GET `/`、GET `/by_model/{id}`、GET/PUT/DELETE `/{id}`、POST `/`（`Module_id`✔ 为 0~14 整数 CAN SEG，`Model_ID`✔, `DeviceAddress`✔=(x<<4)\|y；SEG 或同型号坐标冲突 409，越界 422）
 - **机械臂**：`id, Unit_ID, UnitDescript, Module_ID, ...`；GET `/`、GET `/by_device/{id}`、GET/PUT/DELETE `/{id}`、POST `/`（`Unit_ID`✔，须在设备配置内；`Module_ID`/`Device_ID` 二选一且须为已登记模块；同模块重复 409）
 - **传感器**：`id, sensor_ID, sensordescript, IsRead, Module_ID, Unit_ID, Unit_address, ...`；GET `/`、GET `/by_unit/{id}`、GET/PUT/DELETE `/{id}`、POST `/`（`Unit_ID`✔、配置内 `sensordescript`✔，归属通过 `Module_ID`/`Device_ID` 或 `unit_row_id` 指定；`sensor_ID`、`Unit_address` 可省略，由后端生成；显式传值须与配置一致；同模块业务号重复 409）
 - `/model/tree` 节点结构（`TreeNode`）：`{id:"model-<Type_ID>"|"device-<Module_ID>"|"unit-<id>"|"sensor-<id>", label, type, raw_id, arm_type?, sensor_type?, module_id?, device_id?, children?}`
@@ -687,11 +694,11 @@ ROS2 的 `app/db/models.py` 已按用户提供的《数据库设计V2.0（统一
 | 配置 | `Fine_tuning_config.Fine_tuning_config_id` | `Unit_id/Sensor_id` 外键存行主键，由后端按模块和硬件编号解析；请求 JSON 及响应的兼容编号不变 |
 | 会话 | `Control_sessions.Session_id` | `Module_id` 即 SEG；`Module_row_id` 从模块记录解析，不使用坐标地址代替行主键 |
 
-`POST /device/` 在原字段外必须提供 `Module_id: integer`（0~14）；缺少或越界返回422，SEG已登记返回409，不自动分配 SEG。示例：`{"Module_id":0,"Model_ID":1,"DeviceAddress":17,"Devicedescript":"模块一"}`。网页新增模块表单尚未增加此输入，因此须通过 API 实操或后续单独适配表单；本次没有修改网页文件。
+`POST /device/` 在原字段外必须提供 `Module_id: integer`（0~14）；缺少或越界返回422，SEG已登记返回409，不自动分配 SEG。示例：`{"Module_id":0,"Model_ID":1,"DeviceAddress":17,"Devicedescript":"模块一"}`。`HardWorkPage.vue` 已于 2026-12-14 补齐新增模块弹窗的 `Module_id`（0~14）录入、唯一性校验与提交（保留 `DeviceAddress` 与既有响应字段不变，模块详情页以只读方式展示 `Module_ID`，避免误改外键目标）。
 
 ROS2 下 `/device/config` 返回臂号21~25，轴号1~15、压力31~35、陀螺36~40；电机/编码器共用轴地址，只展示一条轴登记选项。ROS1协议兼容测试仍使用旧编号。不得将根 `sqlite_create.py` 的旧种子直接写入新库。
 
-配置保存先校验机械臂与传感器归属，再发送校零命令；归属非法返回422且不发命令。微调历史的 `Module_address` 按设计改为字符串。`Tasks.Status` 数据库为整数五态，但任务接口及网页流程仍待独立适配，不能将本次模型变更视为任务功能迁移完成。
+配置保存先校验机械臂与传感器归属，再发送校零命令；归属非法返回422且不发命令。微调历史的 `Module_address` 按设计改为字符串。`Tasks.Status` 整数五态（`0~4`）与 `Tasks_tracing.Operate_type`（`0~6`）前后端适配已于 2026-12-14 在软件侧完成（详见 §9.2）。
 
 启动顺序仍为 `create_all` → `ensure_schema` → `runtime_settings.load()`。专用 V2 拒绝启动护栏已移除，未知列拒绝重建、NULL保护、事务回滚与只读检查保留。`ensure_schema()` 不自动重命名或搬迁 V1 历史数据，也不逐项校验已有库的主外键。升级已有库必须另行安排数据迁移；本次仅在隔离测试库建表和写入。
 
