@@ -28,18 +28,26 @@ if not _running_under_tests():
 def _find_project_root(start_dir: str) -> str:
     """从 start_dir 逐级向上查找仓库根目录。
 
-    判定标记：目录下存在 robot_control_backend（ROS 端包）或 .git。
-    这样前后端文件夹无论放在仓库哪一层，都无需修改层级数字。
+    判定标记与 ROS 侧 ros2_robot_control_backend/scripts/db_path.py 对齐：
+    ros2_robot_control_backend、mes_web_ros2、sqlite_create_ros2.py、
+    robot_control_backend、.git。使用 os.path.exists，可同时识别目录、
+    普通文件和 worktree 的 .git 文件。全部未命中时回退到 start_dir 向上两级
+    （mes_web_ros2/ros_mes_hou → 仓库根），绝不退回到盘符根。
     """
+    markers = (
+        "ros2_robot_control_backend",
+        "mes_web_ros2",
+        "sqlite_create_ros2.py",
+        "robot_control_backend",
+        ".git",
+    )
     current = os.path.abspath(start_dir)
     while True:
-        if os.path.isdir(os.path.join(current, "robot_control_backend")) or os.path.isdir(
-            os.path.join(current, ".git")
-        ):
+        if any(os.path.exists(os.path.join(current, marker)) for marker in markers):
             return current
         parent = os.path.dirname(current)
         if parent == current:
-            return current
+            return os.path.abspath(os.path.join(start_dir, "..", ".."))
         current = parent
 
 

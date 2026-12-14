@@ -97,7 +97,7 @@ class Repository(unittest.TestCase):
 
     def test_shared_and_ros_teams(self):
         for path in ("AGENTS.md", "docs/共享.md", "deploy/guide", "robot_control_backend/node.py",
-                     "ros2_robot_control_backend/node.py", "sqlite_create_v2.py", "mes_web_extra/file"):
+                     "ros2_robot_control_backend/node.py", "sqlite_create_ros2.py", "mes_web_extra/file"):
             self.put(path)
         self.assertIn("错误 0 | 提醒 0", self.check())
 
