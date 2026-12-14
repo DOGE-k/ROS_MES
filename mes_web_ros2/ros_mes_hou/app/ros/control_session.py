@@ -336,7 +336,7 @@ class ControlSessionManager:
             bindings_by_module = {item["module_id"]: item for item in bindings}
             previous = bindings_by_module.get(module_id, {})
             merged_arms = list(dict.fromkeys([*previous.get("arm_ids", []), *units]))
-            self._mark_conflicts(db, seg=seg, unit_ids=units, except_id=session_id)
+            replaced = self._mark_conflicts(db, seg=seg, unit_ids=units, except_id=session_id)
 
             row.Module_id = module_id
             row.Module_row_id = (
@@ -352,8 +352,8 @@ class ControlSessionManager:
             row.Last_active_time = utcnow_naive()
             db.commit()
             db.refresh(row)
-            logger.info("会话追加绑定 session=%.8s module=%s seg=%s arms=%s revision=%s",
-                        row.Session_id, module_id, seg, merged_arms, current_revision)
+            logger.info("会话追加绑定 session=%.8s module=%s seg=%s arms=%s revision=%s superseded=%s",
+                        row.Session_id, module_id, seg, merged_arms, current_revision, replaced)
             return self.snapshot(row)
 
     def read(self, db, session_id: str, *, current_revision: Optional[int] = None) -> Optional[Dict[str, Any]]:

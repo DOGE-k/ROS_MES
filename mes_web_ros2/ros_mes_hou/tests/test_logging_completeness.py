@@ -1,5 +1,6 @@
 import logging
 import unittest
+from contextlib import nullcontext
 from unittest.mock import Mock, patch
 
 from fastapi import HTTPException
@@ -10,7 +11,6 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.logging_setup import LOG_DATE_FORMAT, LOG_FORMAT, REQUEST_KIND, RouterFormatter
 from app.core.request_log import RequestLogMiddleware
-from app.db import models
 from app.db.database import Base
 from app.api.endpoints import module, coordination, control
 from app.ros.base import RosbridgeError
@@ -108,13 +108,25 @@ class LoggingCompletenessTest(unittest.TestCase):
         self.assertNotIn("private-value", str(logs.output))
         dispatcher.dispatch.side_effect = None
         dispatcher.dispatch.return_value = {"simulated": True}
-        dispatcher.operation.return_value = __import__("contextlib").nullcontext()
+        dispatcher.operation.return_value = nullcontext()
         job = {"session_id": "private-value", "bindings": [{"seg": 0, "arm_ids": [21, 22]}]}
         with patch.object(coordination, "_drawing_targets", return_value=({"module_id": 0, "unit_id": 21}, job)), \
                 self.assertLogs(coordination.logger) as logs:
             coordination.send_coordination({"drawing_source": "builtin_mock"}, dispatcher=dispatcher)
         self.assertIn("seg_arms=[(0, [21, 22])]", logs.output[0])
         self.assertNotIn("private-value", str(logs.output))
+
+    def test_job_failure_and_timeout_keep_original_status(self):
+        dispatcher = Mock(revision=2, connection_settings={"drawing_mode": "mock"})
+        dispatcher.operation.side_effect = nullcontext
+        dispatcher.dispatch.side_effect = [RosbridgeError("private-value"), {"simulated": False}]
+        payload = dict(drawing_source="builtin_mock", module_id=0, unit_id=21, unit_row_id=1, device_id=1)
+        for status, result in ((502, "dispatch_failed"), (504, "views_timeout")):
+            with self.assertLogs(coordination.logger, level="WARNING") as logs, self.assertRaises(HTTPException) as err:
+                coordination.send_coordination(payload, dispatcher=dispatcher, wait_for_views=lambda: False)
+            self.assertEqual(err.exception.status_code, status)
+            self.assertIn(result, logs.output[0])
+            self.assertNotIn("private-value", str(logs.output))
 
     def test_resume_and_close_logs(self):
         with patch.object(control, "get_ros_dispatcher", return_value=Mock(revision=2)), \

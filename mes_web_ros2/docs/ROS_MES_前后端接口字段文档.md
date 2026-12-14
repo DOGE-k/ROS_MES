@@ -465,6 +465,10 @@ ROS 模拟时，串口/硬件检查和大屏底层工具不拉起 ROS/串口脚�
 
 保存配置的 `feedback_state` 记录每个实测字段的 `status` 和 `age_ms`。无有效样本的原始读数和 IMU x/y/z 使用 null，三轴 `reference_position` 按 `reference_source` 保存图纸固定基准或动作起点，`initial` 分别保存图纸固定基准或无图纸调试模式的相对起点 0。缺少有效原始读数或对应基准的 `current` 为 null。历史或过期值连同其状态保存，基准及相对字段含义见 2.4.3 节。新元数据进入已有 `config_json`，不改表结构；旧客户端省略字段仍兼容。
 
+#### 2.7.1 图纸管理离线预览（2026-12-14）
+
+登录后 GET `/api/drawing/{drawing_id}/preview-3d`，只读当前有效图纸，返回模拟点云、模块和每格五臂，显示最多 30000 点。字段、单位、空值、状态码与合成响应见[预览契约、几何与兼容评估](ROS2_图纸3D预览与控制日志.md)。预览 module_id、unit_id 不得用于控制。前端与现场验收待完成。
+
 ### 2.8 微调会话保持与续接（2026-11-11）
 
 微调页模块握手会在 `Control_sessions` 表登记会话：`Session_id / Module_id / Module_row_id / X / Y / Arm_ids_json / Bindings_json / Connection_revision / Creator_id / Create_time / Last_active_time / Invalidated_time / Invalid_reason`。首次握手 `POST /module/` 不带 `session_id`，成功时返回新 `session_id` 与 `session`；后续跨模块握手带该 `session_id`，把绑定追加到同一 `Bindings_json`，并在响应快照的 `bindings` 中返回完整清单。同一模块新增机械臂会合并进该模块的 `arm_ids` / `unit_ids`；追加时若模块表查无对应行，则优先保留本次传入 `device_id` 再回退上一条绑定的 `module_row_id`。`bindings[]` 每条统一输出 `{module_id, module_row_id, device_id, x, y, seg, arm_ids, unit_ids}`（`device_id == module_row_id`、`unit_ids == arm_ids`、`seg = resolve_module_seg(module_id)`），与顶层会话快照及 ROS1 三步工作台前端保持一致。ROS2 V2 的 `Module_id=0` 是有效 SEG。只有历史行 `Bindings_json IS NULL` 时才兼容回退到单模块主绑定；若 `Bindings_json` 非空但 JSON 非法、为空列表或条目缺少合法整数 `module_id` / 非空整数 `arm_ids`，不会静默缩回单模块，而是在读取/下发校验阶段显式拒绝（`/coordination/send` 与 `/module/` 返回 409 且不触发 `dispatch`，历史行 `snapshot()` 返回 `bindings: []` 不崩溃）。登记失败不影响已完成的物理握手，但响应带 `session_error`（无 `session_id`），前端提示“本次不可续接”。

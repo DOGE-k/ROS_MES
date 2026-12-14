@@ -11,7 +11,6 @@ from app.api.deps import get_current_user
 from app.core.config import settings
 from app.db import models
 from app.db.database import get_db
-
 from app.services.drawing_preview import DrawingPreviewError, build_drawing_preview
 
 router = APIRouter()
@@ -128,6 +127,8 @@ def get_drawing_preview_3d(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
+    if not -(2**63) <= drawing_id < 2**63:
+        raise HTTPException(404, "图纸不存在")
     drawing = db.query(models.Drawing).filter(
         models.Drawing.Drawing_id == drawing_id, models.Drawing.Del_flag == False
     ).first()
@@ -150,10 +151,13 @@ def get_drawing_preview_3d(
             raise HTTPException(404, "图纸文件不存在")
         if not path.is_absolute():
             path = Path(settings.PROJECT_ROOT) / path
-        path = path.resolve()
-        # 兼容早期仓库 Drawing/ 图纸，拒绝经符号链接指向两处图纸目录外的文件。
+        # 先排除目录外地址，再验证真实路径，避免通过子目录链接越界。
         roots = (Path(UPLOAD_DIR), Path(settings.PROJECT_ROOT) / "Drawing")
-        if not any(path.is_relative_to(root.resolve()) for root in roots) or not path.is_file():
+        root = next((root for root in roots if path.is_relative_to(root)), None)
+        if root is None:
+            raise HTTPException(404, "图纸文件不存在")
+        path = path.resolve(strict=True)
+        if not path.is_relative_to(root.resolve()) or not path.is_file():
             raise HTTPException(404, "图纸文件不存在")
         with path.open(encoding="utf-8-sig") as file:
             payload = json.load(file)

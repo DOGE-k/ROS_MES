@@ -206,6 +206,7 @@ def send_coordination(
     started = time.monotonic()
     dispatcher = dispatcher or get_ros_dispatcher()
     if payload.get("connection_revision") is not None and payload["connection_revision"] != getattr(dispatcher, "revision", None):
+        logger.warning("图纸下发被拦截 reason=revision_changed")
         raise HTTPException(409, "连接配置已更改，请重新确认机械臂后下发图纸")
     try:
         targets, job = _drawing_targets(payload, db, getattr(dispatcher, "revision", None))

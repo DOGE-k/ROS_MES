@@ -108,6 +108,15 @@ class PreviewCalculationTest(unittest.TestCase):
         self.config.PREVIEW_ARM_TIP_ZERO_CM = 10
         self.assertEqual(solve_3dof([0, 0, 9.5], self.config), (0, 0, -5))
 
+    def test_ros2_geometry_limits_and_azimuth(self):
+        config = Settings()
+        for point, angles in (([0, 0, 8], (0, 0, -20)), ([0, 0, 12], (0, 0, 20)),
+                              ([0, 2, 10], (90, 11.31, 1.98)), ([-2, 0, 10], (180, 11.31, 1.98))):
+            arm = select_target(np.array([point]), [0, 0, 0], config)
+            self.assertEqual((arm["j1_deg"], arm["j2_deg"], arm["j3_mm"]), angles)
+        config.PREVIEW_ROTATION_MAX_DEG = 45
+        self.assertFalse(select_target(np.array([[0, 2, 10]]), [0, 0, 0], config)["is_reachable"])
+
     def test_sampling_is_stable_and_does_not_affect_ik(self):
         points = np.random.default_rng(10).random((30001, 3)).tolist()
         self.config.PREVIEW_MAX_RENDER_POINTS = 50000
@@ -210,6 +219,25 @@ class PreviewRouteTest(unittest.TestCase):
         self.path.write_text("[[0,0,0]]")
         with patch.object(drawing, "UPLOAD_DIR", str(self.path.parent / "other")):
             self.assertEqual(self.get()[0], 404)
+
+    def test_locked_user_and_invalid_id(self):
+        self.assertEqual(self.get(2**63)[0], 404)
+        with self.sessions() as db:
+            db.get(models.User, 1).Is_lock = True
+            db.commit()
+        self.assertEqual(self.get()[0], 403)
+
+    def test_legacy_relative_path_and_traversal(self):
+        root = self.path.parent
+        legacy = root / "Drawing"
+        legacy.mkdir()
+        (legacy / "legacy.json").write_text("[[0,0,0]]")
+        with patch.object(drawing.settings, "PROJECT_ROOT", str(root)), self.sessions() as db:
+            for address, status in (("Drawing/legacy.json", 200), ("Drawing/../Drawing/legacy.json", 404),
+                                    ("Drawing", 404), ("", 404)):
+                db.get(models.Drawing, 1).Drawing_file_address = address
+                db.commit()
+                self.assertEqual(self.get()[0], status)
 
     def test_version_ownership_and_consistency(self):
         self.path.write_text("[[0,0,0]]")
