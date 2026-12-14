@@ -26,7 +26,7 @@
 - `ros_mes_front/` 是 Vue 前端；`ros_mes_hou/` 是 FastAPI 业务后端。后端 `app/ros/` 是本侧维护的 ROS 适配层。
 - `../robot_control_backend/`（ROS1）与 `../ros2_robot_control_backend/`（ROS2）中的节点、消息、启动文件、硬件配置**只读**，不修改 ROS 或固件协议。需要 ROS 侧调整的，记录证据、缺口和负责人待确认事项。
 - `../docs/` 的共享契约、ROS/CAN 资料、测试报告不因前后端整理而迁移或重写。
-- `../deploy/`、根数据库、`../sqlite_create.py`、`../sqlite_create_ros2.py`、`../sqlite_create_v2.py` 是共享资源；**不自动运行建库/种子脚本**，不清理与任务无关的数据或服务。
+- `../deploy/`、根数据库、`../sqlite_create.py`、`../sqlite_create_ros2.py` 是共享资源；**不自动运行建库/种子脚本**，不清理与任务无关的数据或服务。
 - 本目录**不修改** `../mes_web/`（ROS1 线）的任何文件。
 
 ## 按任务阅读
@@ -62,11 +62,11 @@ V2 专用拒绝启动护栏已移除，未知列保护与事务回滚仍保留�
 
 [后端启动](ros_mes_hou/app/main.py)先用 `create_all()` 建缺表，再由 [ensure_schema()](ros_mes_hou/app/db/schema.py)处理支持的结构差异。它不会自动执行根目录建库脚本。结构获批后，须分别评估模型、生成文档、启动对齐、独立建库和种子数据的影响。
 
-根目录两份 ROS2 建库脚本并存，均可能写入 `ros_database_v2.db`。本入口不指定唯一脚本，不自动开库或执行建库。
+根目录 ROS2 建库入口**只有一个**：[sqlite_create_ros2.py](../sqlite_create_ros2.py)，产物为 `<仓库根>/ros_database_v2.db`（设计文档 V2.0 §6.1）。本入口不自动开库或执行建库。
 
-- [sqlite_create_ros2.py](../sqlite_create_ros2.py) 手写建表 SQL 和初始数据。索引、外键等须与 ORM 分别核对。
-- [sqlite_create_v2.py](../sqlite_create_v2.py) 引用本线 ORM，通过 `Base.metadata.create_all` 建表并单独写入初始数据。检查列差异不能证明索引、外键及种子一致。
-- 统一入口、历史库迁移与漂移检查范围仍需分别确认，见[移植清单](docs/ROS2_移植清单.md)。根 `sqlite_create.py` 属于 ROS1，不能代替 V2 建库。
+- `sqlite_create_ros2.py` 按飞书 V2.0 Sheet1 手写建表 SQL + 索引 + 初始数据（幂等）；建表时 `PRAGMA foreign_keys=ON`、`journal_mode=WAL`；23 张表数量与 `ros_database.db`（ROS1 主库）名都会被守卫拦下。
+- 2026-12-14：原 `sqlite_create_v2.py`（走本线 ORM `create_all`）已删除，两脚本并存口径作废；索引/外键/种子的核对改以 `tools/check_schema_drift.py` + 人工为准。
+- 历史库迁移与漂移检查范围仍需分别确认，见[移植清单](docs/ROS2_移植清单.md)。根 `sqlite_create.py` 属于 ROS1，不能代替 V2 建库。
 
 改完先看会动哪些表（只读，不改库）：
 

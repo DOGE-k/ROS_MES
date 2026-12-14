@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""数据库路径唯一解析（ROS 端唯一口径：<仓库根>/ros_database.db）
+"""数据库路径唯一解析（ROS 端唯一口径：<仓库根>/ros_database_v2.db）
 
 背景（2026-12-14 整改）：
     改造前 9 个节点各写一套解析，同一次 launch 会落到不同文件：
       A 组 calculation/data_process/kinematics
           repo_root = dirname(__file__)/../.. + DB_PATH
           → 源码跑落到仓库根；colcon install 后 dirname 变成 install/lib/<pkg>，
-            ../.. = install/，库落到 install/ros_database.db（重建 install 即清零）
+            ../.. = install/，库落到 install/ros_database_v2.db（重建 install 即清零）
       B/C 组 hardware/三轴/sensor_control/tuo_luo_yi
           把相对 DB_PATH 原样交给 sqlite3.connect → 相对进程 CWD
           （ros2 launch 时通常是工作空间根，于是又落一个文件）
@@ -17,7 +17,7 @@
 解析规则（优先级从高到低）：
     1) DB_PATH 为绝对路径（~ 会先展开）→ 直接用；父目录不存在则告警并回退
     2) DB_PATH 为相对路径 → 相对「仓库根」，绝不相对 CWD
-    3) 未设置 DB_PATH → ros_database.db（相对仓库根）
+    3) 未设置 DB_PATH → ros_database_v2.db（相对仓库根）
 
 仓库根判定：
     1) 环境变量 PROJECT_ROOT（最高优先级，部署时可显式指定）
@@ -33,7 +33,7 @@
 import os
 import sys
 
-DEFAULT_DB_NAME = "ros_database.db"
+DEFAULT_DB_NAME = "ros_database_v2.db"  # 设计文档 V2.0 §6.1：ROS2 线专属库名
 
 # 仓库根标记：这些文件/目录只存在于 ROS_MES 仓库根
 _REPO_MARKERS = (

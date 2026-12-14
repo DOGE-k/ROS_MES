@@ -1,7 +1,8 @@
 """PR #47 审核遗留缺陷的回归测试。
 
 覆盖：
-1. sqlite_create_v2.py 的 ROS_VERSION 锁 + V2 臂号断言；
+1. 【2026-12-14 起作废】原 `sqlite_create_v2.py` 的建库用例已随该脚本删除移除——
+   V2 建库收口到 `sqlite_create_ros2.py`（设计文档 V2.0 §6.1）；
 2. --force 的临时库/原子替换/文件名校验；
 3. 管理员口令不回显；
 4. 连接池只对文件型 SQLite 用 NullPool（内存库不再被套）；
@@ -11,10 +12,8 @@
 """
 import ast
 import asyncio
-import contextlib
 import hashlib
 import importlib.util
-import io
 import os
 import shutil
 import sqlite3
@@ -34,7 +33,6 @@ from app.db.database import Base, _make_engine, is_file_sqlite_url
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 BACKEND_ROOT = os.path.dirname(TESTS_DIR)
 REPO_ROOT = os.path.dirname(os.path.dirname(BACKEND_ROOT))
-SCRIPT_PATH = os.path.join(REPO_ROOT, "sqlite_create_v2.py")
 DRIFT_TOOL_PATH = os.path.join(BACKEND_ROOT, "tools", "check_schema_drift.py")
 
 LEGACY_USER_KWARGS = {"Username", "Type_ID", "Creator_ID", "User_ID"}
@@ -66,186 +64,6 @@ def make_tmpdir(testcase) -> str:
 def sha256(path: str) -> str:
     with open(path, "rb") as fh:
         return hashlib.sha256(fh.read()).hexdigest()
-
-
-def arm_ids(path: str):
-    connection = sqlite3.connect(path)
-    try:
-        return [row[0] for row in connection.execute("SELECT Arm_id FROM Unit ORDER BY Arm_id")]
-    finally:
-        connection.close()
-
-
-class SqliteCreateV2Test(unittest.TestCase):
-    def setUp(self):
-        self.tmp = make_tmpdir(self)
-
-    def load_script(self):
-        """在测试内按需加载脚本；脚本模块级会强制 ROS_VERSION=2，测试结束恢复环境。"""
-        prior = os.environ.get("ROS_VERSION")
-
-        def restore():
-            if prior is None:
-                os.environ.pop("ROS_VERSION", None)
-            else:
-                os.environ["ROS_VERSION"] = prior
-
-        self.addCleanup(restore)
-        return load_module(SCRIPT_PATH, "sqlite_create_v2")
-
-    def test_ros_version_is_forced_even_when_ambient_is_1(self):
-        os.environ["ROS_VERSION"] = "1"
-        module = self.load_script()
-        # setdefault 会被继承的 ROS_VERSION=1 顶掉；强制赋值才是对的
-        self.assertEqual("2", os.environ["ROS_VERSION"])
-
-        target = os.path.join(self.tmp, "forced_v2.db")
-        result = module.build_database(target)
-        self.assertEqual(23, result["table_count"])
-        self.assertEqual([21, 22, 23, 24, 25], arm_ids(target))
-
-    def test_seed_assertion_rejects_ros1_arm_ids(self):
-        module = self.load_script()
-        engine = _make_engine("sqlite://")
-        self.addCleanup(engine.dispose)
-        Base.metadata.create_all(engine)
-        from sqlalchemy.orm import Session
-
-        with Session(engine) as db:
-            for arm_id in (32, 64, 96, 128, 160):
-                db.add(models.Unit(Arm_id=arm_id, Module_id=0, Creator_id=1))
-            db.commit()
-            with self.assertRaises(module.BuildError):
-                module.assert_v2_arm_ids(db)
-
-    def test_rejects_ros1_database_and_non_v2_filename(self):
-        module = self.load_script()
-        guarded = os.path.join(self.tmp, "ros_database.db")
-        with self.assertRaises(module.BuildError):
-            module.build_database(guarded, force=True)
-        self.assertFalse(os.path.exists(guarded))
-
-        other = os.path.join(self.tmp, "random.db")
-        with self.assertRaises(module.BuildError):
-            module.build_database(other, force=True)
-        self.assertFalse(os.path.exists(other))
-
-    def test_force_build_failure_keeps_old_database(self):
-        module = self.load_script()
-        target = os.path.join(self.tmp, "keep_v2.db")
-        with open(target, "wb") as fh:
-            fh.write(b"ORIGINAL-DB")
-
-        def boom(_db):
-            raise RuntimeError("seed failed")
-
-        with patch.object(module, "seed", boom):
-            with self.assertRaises(module.BuildError):
-                module.build_database(target, force=True)
-
-        with open(target, "rb") as fh:
-            self.assertEqual(b"ORIGINAL-DB", fh.read())
-        leftovers = [name for name in os.listdir(self.tmp) if name.startswith(".keep_v2.db.")]
-        self.assertEqual([], leftovers, f"临时文件未清理：{leftovers}")
-
-    def test_force_replaces_database_and_removes_stale_sidecars(self):
-        module = self.load_script()
-        target = os.path.join(self.tmp, "replace_v2.db")
-        with open(target, "wb") as fh:
-            fh.write(b"OLD-DB")
-        with open(target + "-wal", "wb") as fh:
-            fh.write(b"STALE-WAL")
-        with open(target + "-shm", "wb") as fh:
-            fh.write(b"STALE-SHM")
-
-        result = module.build_database(target, force=True)
-
-        self.assertEqual(23, result["table_count"])
-        self.assertEqual([21, 22, 23, 24, 25], arm_ids(target))
-        self.assertFalse(os.path.exists(target + "-wal"))
-        self.assertFalse(os.path.exists(target + "-shm"))
-        self.assertFalse(os.path.exists(target + "-wal.bak"))
-        self.assertFalse(os.path.exists(target + "-shm.bak"))
-
-    def test_main_does_not_print_admin_password(self):
-        module = self.load_script()
-        target = os.path.join(self.tmp, "stdout_v2.db")
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            code = module.main(["--db", target])
-
-        self.assertEqual(0, code)
-        text = output.getvalue()
-        self.assertNotIn(module.ADMIN_PASSWORD, text)
-        self.assertNotIn(module._DEFAULT_ADMIN_PASSWORD, text)
-        self.assertIn("MES_ADMIN_PASSWORD", text)
-        self.assertIn("不回显", text)
-
-    def test_admin_password_default_and_env_override_reach_stored_hash(self):
-        from app.core.security import verify_password
-
-        prior = os.environ.pop("MES_ADMIN_PASSWORD", None)
-
-        def restore_password_env():
-            if prior is None:
-                os.environ.pop("MES_ADMIN_PASSWORD", None)
-            else:
-                os.environ["MES_ADMIN_PASSWORD"] = prior
-
-        self.addCleanup(restore_password_env)
-
-        # 不设 MES_ADMIN_PASSWORD：默认口令仍是 123456，且写进库的是它的 hash
-        module = self.load_script()
-        self.assertTrue(module.ADMIN_PASSWORD_IS_DEFAULT)
-        self.assertEqual("123456", module.ADMIN_PASSWORD)
-        default_db = os.path.join(self.tmp, "default_pwd_v2.db")
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(0, module.main(["--db", default_db]))
-        self.assertTrue(verify_password("123456", self._stored_admin_password(default_db)))
-
-        # 设了 MES_ADMIN_PASSWORD：建库后用新口令能校验通过，旧默认口令不通过
-        override = "env-override-strong-pwd"
-        with patch.dict(os.environ, {"MES_ADMIN_PASSWORD": override}, clear=False):
-            overridden = self.load_script()
-            self.assertFalse(overridden.ADMIN_PASSWORD_IS_DEFAULT)
-            self.assertEqual(override, overridden.ADMIN_PASSWORD)
-            env_db = os.path.join(self.tmp, "env_over_pwd_v2.db")
-            with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(0, overridden.main(["--db", env_db]))
-
-        stored = self._stored_admin_password(env_db)
-        self.assertTrue(verify_password(override, stored))
-        self.assertFalse(verify_password("123456", stored))
-
-    def _stored_admin_password(self, db_path: str) -> str:
-        connection = sqlite3.connect(db_path)
-        try:
-            row = connection.execute(
-                "SELECT Password FROM Users WHERE User_name = 'admin'"
-            ).fetchone()
-        finally:
-            connection.close()
-        self.assertIsNotNone(row, "Users 表里没有默认管理员 admin")
-        return row[0]
-
-    def test_admin_password_env_override_used_and_not_printed(self):
-        override = "s3cret-override-value"
-        os.environ["MES_ADMIN_PASSWORD"] = override
-        self.addCleanup(os.environ.pop, "MES_ADMIN_PASSWORD", None)
-        module = self.load_script()
-
-        self.assertEqual(override, module.ADMIN_PASSWORD)
-        self.assertFalse(module.ADMIN_PASSWORD_IS_DEFAULT)
-
-        target = os.path.join(self.tmp, "env_pwd_v2.db")
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            code = module.main(["--db", target])
-
-        self.assertEqual(0, code)
-        text = output.getvalue()
-        self.assertNotIn(override, text)
-        self.assertIn("MES_ADMIN_PASSWORD", text)
 
 
 class DatabasePoolTest(unittest.TestCase):

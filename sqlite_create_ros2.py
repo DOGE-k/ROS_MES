@@ -27,10 +27,14 @@
 
 执行
 ----
-    python sqlite_create_ros2.py                # 生成仓库根目录 ros_database.db（含初始数据）
-    python sqlite_create_ros2.py /path/to/x.db  # 指定其它路径
-    python sqlite_create_ros2.py --no-seed      # 只建表建索引，不写初始数据
-    python sqlite_create_ros2.py --force        # 目标文件是 V1 遗留库时仍然强行建（不推荐）
+    python sqlite_create_ros2.py                  # 生成仓库根目录 ros_database_v2.db（含初始数据）
+    python sqlite_create_ros2.py /path/to/x_v2.db # 指定其它路径（V2 库名请保持 *_v2.db）
+    python sqlite_create_ros2.py --no-seed        # 只建表建索引，不写初始数据
+    python sqlite_create_ros2.py --force          # 目标是 V1 遗留库/ROS1 主库名时仍强行建（不推荐）
+
+库文件名以设计文档 V2.0 §6.1 为准：`<仓库根>/ros_database_v2.db`。
+ROS 节点侧不再各自拼路径，统一走 `ros2_robot_control_backend/scripts/db_path.py`
+的 `resolve_db_path()`（读 `rob_arm.env` 的 `DB_PATH`，相对路径按仓库根解析）。
 """
 
 import os
@@ -55,13 +59,21 @@ def _find_project_root(start_dir: str) -> str:
         current = parent
 
 
-# 库文件固定在仓库根目录：全项目唯一 <仓库根>/ros_database.db
-# （2026-12-14 整改：与 rob_arm.env 的 DB_PATH、deploy/ 的 TARGET_DB_PATH 统一，
-#   不再产出 ros_database_v2.db；后端 DATABASE_URL 也应指向这个文件）
+# 库文件固定在仓库根目录：全项目唯一 <仓库根>/ros_database_v2.db
+# 依据：设计文档 V2.0 §6.1「库文件 ros_database_v2.db（仓库根）」、§10.1 分线隔离表。
+# 2026-12-14 回退说明：当日「统一数据库读取路径」曾把这里改成 ros_database.db，
+#   但那是 ROS1 线的主库名（两线必须物理隔离），与 V2 文档冲突；现按文档恢复。
+#   节点侧由 rob_arm.env 的 DB_PATH（改为 ros_database_v2.db）+ scripts/db_path.py 指向同一文件。
+V2_DB_NAME = "ros_database_v2.db"
 DB_PATH = os.path.join(
     os.getenv("PROJECT_ROOT") or _find_project_root(os.path.dirname(__file__)),
-    "ros_database.db",
+    V2_DB_NAME,
 )
+
+# 设计文档 §6.1：V2 库共 23 张表（18 张业务/日志表 + 5 张 MES 控制态表）
+EXPECTED_TABLE_COUNT = 23
+# 两线物理隔离（§2.1/§10.1）：本脚本绝不允许把 V2 表建到 ROS1 主库上
+ROS1_DB_NAMES = frozenset({"ros_database.db", "ros_database.sqlite", "ros_database.sqlite3"})
 
 
 # ======================================================================
@@ -880,8 +892,17 @@ def create_ros2_database(db_path=DB_PATH, verbose=True, seed=True, force=False):
     """按飞书 V2.0 建表并创建索引；已存在的表/索引不重建（IF NOT EXISTS，可重复执行）。
 
     seed=True（默认）时在建表后写入初始数据，见 seed_initial_data()。
-    force=False（默认）时，检测到目标文件是 V1 遗留库就拒绝建表，避免 V1/V2 混进同一张表。
+    force=False（默认）时有两道守卫：
+      1) 目标是 ROS1 主库名（ros_database.db 等）→ 直接拒绝：两线必须物理隔离；
+      2) 目标文件是 V1 遗留库 → 拒绝，避免 V1/V2 同名表混建。
     """
+    if not force and os.path.basename(db_path).lower() in ROS1_DB_NAMES:
+        raise SystemExit(
+            f"❌ 拒绝把 V2 表建到 ROS1 主库上：{os.path.abspath(db_path)}\n"
+            f"   V2 库固定为 <仓库根>/{V2_DB_NAME}（设计文档 §6.1），换路径重跑；"
+            "确实要覆盖 ROS1 主库才加 --force"
+        )
+
     db_dir = os.path.dirname(db_path)
     if db_dir and not os.path.exists(db_dir):
         os.makedirs(db_dir)
@@ -942,9 +963,17 @@ def create_ros2_database(db_path=DB_PATH, verbose=True, seed=True, force=False):
     if missing:
         conn.close()
         raise RuntimeError(f"建表后自检失败，缺表：{missing}")
-
+    # 设计文档 §6.1 定为 23 张：少一张就是脚本漏声明（上面已拦），多出来的表说明
+    # 库被别的线的 DDL 混入了（典型是 V1 节点建的 sensor_log），只告警不阻断，
+    # 否则库里一旦混入 V1 表就再也跑不了本脚本。
     if verbose:
-        print(f"\n共 {len(created)} 张表：{', '.join(created)}")
+        print(f"\n共 {len(created)} 张表（设计文档期望 {EXPECTED_TABLE_COUNT}）：{', '.join(created)}")
+    if len(created) > EXPECTED_TABLE_COUNT:
+        extra = [n for n in created if n not in {t for t, _ in TABLES}]
+        print(
+            f"  ⚠️ 多出 {len(created) - EXPECTED_TABLE_COUNT} 张不属于 V2 的表：{', '.join(extra)}"
+            "（疑似 V1 线 DDL 混入；V2 库应只含设计文档 §6.1 的 23 张）"
+        )
         for table in created:
             col_count = len(cursor.execute(f'PRAGMA table_info("{table}")').fetchall())
             fk_count = len(cursor.execute(f'PRAGMA foreign_key_list("{table}")').fetchall())

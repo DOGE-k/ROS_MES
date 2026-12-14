@@ -34,7 +34,7 @@
 
 `robot_control_backend/`、`ros2_robot_control_backend/` 是 ROS 团队维护的节点、消息、launch 和硬件配置，**不由前后端修改**。发现协议不一致，先核查本侧适配层能否兼容；确实需要 ROS 侧调整的，记录证据与缺口，交回 ROS 团队。
 
-`docs/`（共享契约、ROS/CAN 资料、跨系统报告）、`deploy/`、根数据库、`sqlite_create.py`、`sqlite_create_ros2.py` 和 `sqlite_create_v2.py` 是共享资源，按任务明确范围处理，不擅自重写、不自动跑建库/种子脚本、不清理无关数据。
+`docs/`（共享契约、ROS/CAN 资料、跨系统报告）、`deploy/`、根数据库、`sqlite_create.py`、`sqlite_create_ros2.py`（V2 唯一建库入口，2026-12-14 起 `sqlite_create_v2.py` 已删除）是共享资源，按任务明确范围处理，不擅自重写、不自动跑建库/种子脚本、不清理无关数据。
 
 ## 新增字段前必须先经用户审核（硬约束）
 

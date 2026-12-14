@@ -82,8 +82,8 @@ class SensorLogWriter:
         self._warned = set()
         if not os.path.isabs(db_path):
             logger.warning(
-                f"⚠️ DB_PATH={db_path} 为相对路径，会落到进程工作目录；"
-                "V2 应改为指向 ros_database_v2.db 的绝对路径")
+                f"⚠️ DB_PATH={db_path} 为相对路径，库会落到进程工作目录；"
+                "上游应传 db_path.resolve_db_path() 解析后的绝对路径")
         if not os.path.exists(db_path):
             logger.warning(f"⚠️ 数据库 {db_path} 不存在，轴增量归档已禁用（不影响指令下发）")
             return
