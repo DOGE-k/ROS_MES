@@ -26,6 +26,7 @@ const MIN_PAD_HEIGHT_CM = 0.5;
 const HOUSING_PAD_CLEARANCE_CM = 0.2;
 const SHAFT_SEATING_MIN_CM = 0.5;
 const SHAFT_BOTTOM_CLEARANCE_CM = 0.2;
+const SHOULDER_SHAFT_CLEARANCE_CM = 0.15;
 
 async function decodeMesh(data: MeshData) {
   const bytes = Uint8Array.from(atob(data.b64), c => c.charCodeAt(0));
@@ -55,10 +56,18 @@ export async function decodeArmAsset(asset: Asset) {
   const atPivot = new THREE.Matrix4().makeTranslation(0, 0, -pivotZ).multiply(centered);
   const rest = matrices.map((m, i) => (i < 2 ? centered : atPivot).clone().multiply(m));
 
+  // 实测 1_Link 肩部最高点（相对底板），用于计算短行程伸缩杆下端防相交净空。
+  const vertex = new THREE.Vector3();
+  let shoulderMaxZ = -Infinity;
+  const shoulderPos = geometries[1].getAttribute('position');
+  for (let i = 0; i < shoulderPos.count; i++) {
+    vertex.fromBufferAttribute(shoulderPos, i).applyMatrix4(rest[1]);
+    if (vertex.z > shoulderMaxZ) shoulderMaxZ = vertex.z;
+  }
+
   // 实测 2_Link 摆动套筒相对铰点的轴向范围（原 CAD 顶部高约 11.48 cm），用于 ROS2 10 cm 零位防穿模缩放。
   const housingBox = new THREE.Box3();
   const housingPos = geometries[2].getAttribute('position');
-  const vertex = new THREE.Vector3();
   for (let i = 0; i < housingPos.count; i++) {
     vertex.fromBufferAttribute(housingPos, i).applyMatrix4(rest[2]);
     housingBox.expandByPoint(vertex);
@@ -67,6 +76,13 @@ export async function decodeArmAsset(asset: Asset) {
   const housingMaxZ = housingBox.max.z;
   const housingTopZ = pivotZ + housingMaxZ;
 
+  // 实测 3_Link 伸缩杆轴向长度与最大径向半径。
+  let shaftRadius = 0;
+  const shaftPos = geometries[3].getAttribute('position');
+  for (let i = 0; i < shaftPos.count; i++) {
+    const r = Math.hypot(shaftPos.getX(i), shaftPos.getY(i));
+    if (r > shaftRadius) shaftRadius = r;
+  }
   const shaftBottom = geometries[3].boundingBox!.min.z;
   const shaftTop = geometries[3].boundingBox!.max.z;
   const shaftLength = shaftTop - shaftBottom;
@@ -75,12 +91,14 @@ export async function decodeArmAsset(asset: Asset) {
     geometries,
     rest,
     pivotZ,
+    shoulderMaxZ,
     housingMinZ,
     housingMaxZ,
     housingTopZ,
     shaftBottom,
     shaftTop,
     shaftLength,
+    shaftRadius,
     topZ,
   };
 }
@@ -112,7 +130,19 @@ function resolveArmSpec(input: ArmSpecInput) {
 }
 
 export function createArm(asset: ArmAsset, base: PreviewPoint, specInput: ArmSpecInput, materials: THREE.Material[]) {
-  const { geometries, rest, pivotZ, housingMinZ, housingMaxZ, housingTopZ, shaftTop, shaftLength, topZ } = asset;
+  const {
+    geometries,
+    rest,
+    pivotZ,
+    shoulderMaxZ,
+    housingMinZ,
+    housingMaxZ,
+    housingTopZ,
+    shaftTop,
+    shaftLength,
+    shaftRadius,
+    topZ,
+  } = asset;
   const spec = resolveArmSpec(specInput);
   const tipZero = spec.arm_tip_zero_cm;
   const minReach = tipZero + spec.telescopic_min_mm / 10;
@@ -120,13 +150,15 @@ export function createArm(asset: ArmAsset, base: PreviewPoint, specInput: ArmSpe
   const padHeight = Math.max(MIN_PAD_HEIGHT_CM, tipZero - topZ);
 
   // 原 arm_meshes.json 针对 ROS1 12.5 cm 零位建模（2_Link 顶部 11.48 cm、杆顶 11.98 cm）。
-  // ROS2 零位 10.0 cm（下限 8.0 cm）若仅把 3_Link 下移 -2.48 cm，2_Link 套筒将高于吸盘造成穿模；
-  // 按下限可达高度对底座/肩部/套筒等比缩放并匹配杆长，使全行程无穿模、无脱节且吸盘端点精确对齐运动学。
+  // ROS2 零位 10.0 cm（下限 8.0 cm）按行程下限等比缩放底座/肩部/套筒，并使伸缩杆在短行程时
+  // 沿套筒内腔分节收短（底端不低于肩部净空面），确保全行程无穿模、无肩部相交且吸盘端点精确。
   const maxHousingTopAllowed = Math.max(0.25 * housingTopZ, minReach - padHeight - HOUSING_PAD_CLEARANCE_CM);
   const bodyScale = Math.min(1, maxHousingTopAllowed / housingTopZ);
   const scaledPivotZ = pivotZ * bodyScale;
+  const scaledShoulderMaxZ = shoulderMaxZ * bodyScale;
   const scaledHousingMinZ = housingMinZ * bodyScale;
   const scaledHousingMaxZ = housingMaxZ * bodyScale;
+  const scaledShaftRadius = shaftRadius * bodyScale;
 
   const swingRad = Math.min(89, Math.max(0, spec.swing_max_deg)) * RAD;
   const minPadBottomRelPivot = minReach - scaledPivotZ - padHeight;
@@ -134,12 +166,29 @@ export function createArm(asset: ArmAsset, base: PreviewPoint, specInput: ArmSpe
     maxReach * Math.sin(swingRad),
     maxReach * Math.cos(swingRad) - scaledPivotZ,
   ) - padHeight;
+  const maxHingeTiltRad = Math.atan2(
+    minReach * Math.sin(swingRad),
+    Math.max(1e-3, minReach * Math.cos(swingRad) - scaledPivotZ),
+  );
+
+  // 倾斜 maxHingeTiltRad 时，杆底圆周最低点的世界 Z 为 scaledPivotZ + s*cos(tilt) - r*sin(tilt)。
+  // 令其严格高于 1_Link 最高点 + SHOULDER_SHAFT_CLEARANCE_CM，并同时高于 2_Link 底端 + SHAFT_BOTTOM_CLEARANCE_CM。
+  const shoulderSafeRelPivot = (
+    scaledShoulderMaxZ
+    + SHOULDER_SHAFT_CLEARANCE_CM
+    - scaledPivotZ
+    + scaledShaftRadius * Math.sin(maxHingeTiltRad)
+  ) / Math.max(0.25, Math.cos(maxHingeTiltRad));
+  const housingBottomSafeRelPivot = scaledHousingMinZ + SHAFT_BOTTOM_CLEARANCE_CM;
+  const minShaftBottomRelPivot = Math.min(
+    Math.max(0, minPadBottomRelPivot - 0.5),
+    Math.max(shoulderSafeRelPivot, housingBottomSafeRelPivot),
+  );
+
+  // 名义杆长保证最大伸出时在 2_Link 内仍有 >= SHAFT_SEATING_MIN_CM 的搭接；短行程按 minShaftBottomRelPivot 收短。
   const minNeededShaftLen = Math.max(0.5, maxPadBottomRelPivot - scaledHousingMaxZ + SHAFT_SEATING_MIN_CM);
-  const maxAllowedShaftLen = Math.max(0.5, minPadBottomRelPivot - scaledHousingMinZ - SHAFT_BOTTOM_CLEARANCE_CM);
-  const targetShaftLength = maxAllowedShaftLen >= minNeededShaftLen
-    ? Math.min(shaftLength, (minNeededShaftLen + maxAllowedShaftLen) / 2)
-    : Math.min(shaftLength, maxAllowedShaftLen);
-  const shaftScaleZ = targetShaftLength / shaftLength;
+  const maxPreferredShaftLen = Math.max(minNeededShaftLen, minPadBottomRelPivot - housingBottomSafeRelPivot);
+  const nominalShaftLength = Math.min(shaftLength, (minNeededShaftLen + maxPreferredShaftLen) / 2);
 
   const root = new THREE.Group();
   root.position.fromArray(base);
@@ -167,9 +216,17 @@ export function createArm(asset: ArmAsset, base: PreviewPoint, specInput: ArmSpe
   const j3Group = new THREE.Group();
   j2.add(j3Group);
   const shaftMesh = new THREE.Mesh(geometries[3], materials[3]);
-  shaftMesh.scale.set(bodyScale, bodyScale, shaftScaleZ);
-  shaftMesh.position.z = -shaftTop * shaftScaleZ;
   j3Group.add(shaftMesh);
+
+  let currentShaftLength = nominalShaftLength;
+  function updateShaftGeometry(padBottomRelPivot: number) {
+    const shaftBottomRelPivot = Math.max(minShaftBottomRelPivot, padBottomRelPivot - nominalShaftLength);
+    currentShaftLength = Math.max(0.2, padBottomRelPivot - shaftBottomRelPivot);
+    const shaftScaleZ = currentShaftLength / shaftLength;
+    shaftMesh.scale.set(bodyScale, bodyScale, shaftScaleZ);
+    shaftMesh.position.z = -shaftTop * shaftScaleZ;
+  }
+  updateShaftGeometry(tipZero - scaledPivotZ - padHeight);
 
   const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.84, 0.94, padHeight, 32), materials[4]);
   pad.rotation.x = Math.PI / 2;
@@ -192,8 +249,10 @@ export function createArm(asset: ArmAsset, base: PreviewPoint, specInput: ArmSpe
     const horizontal = length * Math.sin(pose.j2_deg * RAD);
     const vertical = length * Math.cos(pose.j2_deg * RAD) - scaledPivotZ;
     const pivotToTip = Math.hypot(horizontal, vertical);
+    const padBottomRelPivot = pivotToTip - padHeight;
     j2.quaternion.setFromAxisAngle(axis, Math.atan2(horizontal, vertical));
-    j3Group.position.set(0, 0, pivotToTip - padHeight);
+    j3Group.position.set(0, 0, padBottomRelPivot);
+    updateShaftGeometry(padBottomRelPivot);
   }
 
   const calibration = {
@@ -201,9 +260,14 @@ export function createArm(asset: ArmAsset, base: PreviewPoint, specInput: ArmSpe
     padHeight,
     bodyScale,
     scaledPivotZ,
+    scaledShoulderMaxZ,
     housingMinRelPivot: scaledHousingMinZ,
     housingMaxRelPivot: scaledHousingMaxZ,
-    shaftLength: targetShaftLength,
+    minShaftBottomRelPivot,
+    shaftLength: nominalShaftLength,
+    get currentShaftLength() {
+      return currentShaftLength;
+    },
     zeroShiftVsNativeCm: tipZero - (topZ + padHeight),
   };
 

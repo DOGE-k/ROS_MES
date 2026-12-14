@@ -257,10 +257,15 @@ export const sendCoordination = sendCoordinate;
 export const saveFineTuningConfig = saveFineTuningConfigApi;
 
 // ==================== 图纸管理 ====================
-export function getDrawingPreview3DApi(drawingId: number) {
+export function getDrawingPreview3DApi(
+	drawingId: number,
+	options?: { signal?: AbortSignal },
+) {
 	return request<any, ApiResponse<DrawingPreview3D>>({
 		url: `/drawing/${drawingId}/preview-3d`,
 		method: 'get',
+		signal: options?.signal,
+		suppressErrorMessage: true,
 	});
 }
 
