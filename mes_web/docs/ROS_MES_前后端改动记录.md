@@ -11,6 +11,13 @@
 
 ---
 
+## 2026-12-14（ROS1 入口同步 ROS2 默认库路径与唯一建库脚本口径，纯文档，无需移植）
+
+- [本线入口](../AGENTS.md)仅同步 ROS2 现状口径：ROS2 默认库与 ROS1 同为仓库根 `ros_database.db`（结构不同，不可同时运行），唯一建库入口为根 `sqlite_create_ros2.py`，原 `sqlite_create_v2.py` 已删除。未改动 ROS1 代码、配置、数据库或测试。
+- ➖ 无需移植；ROS2 侧实现与验证见 [ROS2 改动记录](../../mes_web_ros2/docs/ROS_MES_前后端改动记录.md) 与 [ROS2 移植清单](../../mes_web_ros2/docs/ROS2_移植清单.md)。
+
+---
+
 ## 2026-12-13（图纸管理 3D 离线预览，已完成本地软件验收）
 
 - [图纸端点](../ros_mes_hou/app/api/endpoints/drawing.py)新增登录只读 GET `/api/drawing/{drawing_id}/preview-3d`，使用[预览配置](../ros_mes_hou/app/core/config.py)和[独立计算服务](../ros_mes_hou/app/services/drawing_preview.py)完成坐标校验、PCA、落位、模块切分、五臂选点、三轴逆解和显示抽稀。新增 NumPy，未改表、原图、ROS、微调或三视图。字段见[接口文档 §9.2.1](ROS_MES_前后端接口字段文档.md#921-图纸管理-3d-离线预览)。
