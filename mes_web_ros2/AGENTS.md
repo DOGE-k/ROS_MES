@@ -9,7 +9,7 @@
 
 | 项目 | ROS1 线（`../mes_web/`） | ROS2 线（本目录） |
 |---|---|---|
-| 后端端口 | 8000 | **8001** |
+| 后端端口 | 8000（已停用） | **8000**（2026-12-15 统一回 8000） |
 | 前端端口 | 5173 | **5174** |
 | 数据库 | 仓库根 `ros_database.db` | 仓库根 **`ros_database_v2.db`** |
 | `ROS_VERSION` | 1 | **2** |
@@ -19,7 +19,9 @@
 | `header.stamp` | `secs/nsecs` | `sec/nanosec` |
 | 原生 rospy 节点 | 启动 | 不启动 |
 
-库路径与 ROS2 差异项在 `ros_mes_hou/app/core/config.py` 有默认值，可由 `.env` 覆盖（注意 `.env` 未入库，需按部署说明自建并设 `ROS_VERSION=2`）；后端监听端口由启动命令 `--port 8001` 指定，不要使用仍硬编码 8000 的 `start_server.py`；前端端口与 API 代理目标在 `.env.development`（`vite.config.ts` 有 5174 / 8001 兜底）。
+库路径与 ROS2 差异项在 `ros_mes_hou/app/core/config.py` 有默认值，可由 `.env` 覆盖（注意 `.env` 未入库，需按部署说明自建并设 `ROS_VERSION=2`）；后端监听端口统一为 **8000**，用 `--port 8000` 启动（`start_server.py` 也监听 8000）；前端端口与 API 代理目标在 `.env.development`（`vite.config.ts` 有 5174 / 8000 兜底）。
+
+> **ROS1 线已停用**（2026-12-15 起）：后续只在本目录开发部署；ROS1 与 ROS2 后端都是 8000，启动本线前确认 ROS1 后端/ROS 端已关闭。
 
 ## 工作范围
 
@@ -99,7 +101,7 @@ cd mes_web_ros2/ros_mes_hou && python tools/check_schema_drift.py
 cd mes_web_ros2\ros_mes_hou
 python -m venv venv
 .\venv\Scripts\pip install -r requirements.txt
-.\venv\Scripts\python -m uvicorn app.main:app --reload --port 8001
+.\venv\Scripts\python -m uvicorn app.main:app --reload --port 8000
 ```
 
 前端首次使用需装依赖（`node_modules/` 未复制过来）：
@@ -116,12 +118,12 @@ npm run dev          # 起在 5174
 - 检查 Markdown 引用、`git diff --check` 和实际改动路径；报告通过项、未测项及环境。不要用旧测试总数证明新增场景。
 - 默认使用模拟消息、测试替身和隔离数据库验证控制改动，不自动操作真实设备。模拟结果不能写成真实反馈或真机验证。
 
-## 两条线并行时的注意事项
+## 两条线并行时的注意事项（ROS1 线已停用）
 
 - **改代码前先确认在哪个目录。** 两个目录结构相同，容易改错。
 - ROS1 线任何改动都按上方全量登记规则处理。
 - 两条线的 `docs/` 是各自独立的副本，**不会自动同步**。共享契约以根 `docs/` 为准。
-- 同时启动时：ROS1 用 8000/5173，ROS2 用 8001/5174；两线 `ROSBRIDGE_URL` 默认都指向本机 `ws://localhost:9010`，且 ROS1 的 `ros_robot.launch` 会监听 9010，同机并行时必须显式修改一侧的 `ROSBRIDGE_URL` 或 rosbridge 监听端口；ROS2 线需自行启动 rosbridge 并配置到错开后的端口。
+- ROS1 线已定于 2026-12-15 本次测试后停用，后续只在本目录开发。两线后端端口现在都是 **8000**，前端 ROS1 5173 / ROS2 5174；`ROSBRIDGE_URL` 默认都指向 `ws://localhost:9010`（ROS1 的 `ros_robot.launch` 也监听 9010）。**启动本线前先关掉 ROS1 的后端与 ROS 端**，不要两条线同时起。
 
 ## ROS2 长期维护与接口字段治理规则（2026-12-14 拍板）
 

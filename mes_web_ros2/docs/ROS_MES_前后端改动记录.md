@@ -13,6 +13,16 @@
 
 ---
 
+## 2026-12-15（ROS2 后端端口统一回 8000，ROS1 线停用，已完成）
+
+- 背景：用户 2026-12-15 拍板 ROS1 线本次测试后停用、后续只用 ROS2，两线并存才需要的 8001 分工因此取消（ROS2 启动时 ROS1 后端与 ROS 端均已关闭）。
+- 代码/配置：`ros_mes_front/.env.development` 的 `VITE_API_TARGET` 由 `http://127.0.0.1:8001` 改为 `http://127.0.0.1:8000`（连带改说明注释）；`ros_mes_front/vite.config.ts` 代理兜底 `8001` → `8000`（端口兜底仍 5174）。`start_server.py` 本来就是 8000，未改；前端开发端口 `VITE_DEV_PORT=5174` 未改。
+- 文档：根 `README.md`（目录表、端口表、ROS2 启动段、并行说明）、根 `AGENTS.md`（定位表、默认线由 ROS1 改为 ROS2、端口注意）、`mes_web_ros2/AGENTS.md`（端口表、启动命令、并行注意）、[接口字段文档](ROS_MES_前后端接口字段文档.md) §1 端口与 `VITE_API_TARGET`、[移植清单](ROS2_移植清单.md) 分线审计表加 2026-12-15 标注。
+- 验证：`node --test tests/*.test.mjs` 279/279 通过；`npm run build`（两份 `vue-tsc` + Vite）0 错误，仅大分块提示；`tools/check_docs.py --worktree` 0 错误 1 提醒（仅提示 `.env.development` 需自行核对验收证据，即本条）。未起真实服务、ROS 或真机。
+- ??? 未动、待用户定：`mes_web/`（ROS1 停用线）入口文档里仍写「ROS2 后端 8001」；`deploy/` 的启动脚本/部署指南仍指向 `mes_web/` 且写 5173/8000；ROS2 `start_server.py` 上半段老 Python 3.8 cryptography 补丁是否删除。
+
+---
+
 ## 2026-12-15（文档与代码一致性同步：按基线 `f0fb452` 全量核查修复 63 处，已完成，文档为主）
 
 - 基线 `origin/main` `2a35d30`（含 #64/#65/#66）。逐条对照源码核对后修复 13 个文件，均为**文档口径纠错**，不改接口、字段、数据库结构与运行行为。
