@@ -382,7 +382,7 @@ function createTabEnv(t, options = {}) {
         },
         {
           window: {
-            location: { protocol: 'http:', host: 'localhost:5174' },
+            location: { protocol: 'http:', host: 'localhost:5173' },
             addEventListener: (name, cb) => windowEvents.set(name, cb),
             removeEventListener: (name) => windowEvents.delete(name),
           },
@@ -554,7 +554,7 @@ function createTabEnv(t, options = {}) {
         },
         {
           window: {
-            location: { protocol: 'http:', host: 'localhost:5174' },
+            location: { protocol: 'http:', host: 'localhost:5173' },
             addEventListener: (name, cb) => windowEvents.set(name, cb),
             removeEventListener: (name) => windowEvents.delete(name),
           },

@@ -131,6 +131,11 @@ def lock_and_dispatch_module(payload: dict = Body(...), db: Session = Depends(ge
     except (TypeError, ValueError):
         raise HTTPException(status_code=422, detail="invalid module parameters")
 
+    # 坐标范围：0 表示「无网格坐标」（侧栏/已登记坐标入口、SEG 0 模块），1~8 为网格坐标。
+    # 只拦截明显越界的值，不影响既有的 0 坐标入口。
+    if not (0 <= x <= 8 and 0 <= y <= 8):
+        raise HTTPException(status_code=422, detail="x/y 坐标必须在 0~8 之间（0 表示无网格坐标）")
+
     try:
         seg = resolve_module_seg(module_id)
     except RosbridgeError as exc:

@@ -40,7 +40,7 @@ function setupCanStore(t, initialSnapshot = null, options = {}) {
     },
   }, {
     localStorage: localStorageStub,
-    window: { location: { protocol: 'http:', host: 'localhost:5174' } },
+    window: { location: { protocol: 'http:', host: 'localhost:5173' } },
   });
 
   class FakeWs {
@@ -120,7 +120,7 @@ test('CAN status WebSocket attaches encoded token, skips without token, and stop
   assert.equal(authed.sockets.length, 1);
   assert.equal(
     authed.sockets[0].url,
-    'ws://localhost:5174/api/control/can_status/ws?token=tok%2B1%2F2%3D3',
+    'ws://localhost:5173/api/control/can_status/ws?token=tok%2B1%2F2%3D3',
   );
 
   // 普通断线 1006 触发重连；后端 1008 鉴权拒绝不再无限重连
@@ -270,7 +270,7 @@ test('over-limit cmd_ack opens centered ElMessageBox.alert and stepProgressInfo 
     '@/api/tuningTotals': evaluate(read('../src/api/tuningTotals.ts'), {}),
     '@/stores/debugSettings': debugModule,
   }, {
-    window: { location: { protocol: 'http:', host: 'localhost:5174' }, addEventListener() {}, removeEventListener() {} },
+    window: { location: { protocol: 'http:', host: 'localhost:5173' }, addEventListener() {}, removeEventListener() {} },
     performance: { now: () => 1000 },
     setInterval: () => 1, clearInterval() {},
     setTimeout: () => 1, clearTimeout() {},
@@ -391,7 +391,7 @@ test('workbench hides held session when off, validates on resume, and supports R
       '@/stores/debugSettings': debugModule,
       '@/stores/fineTuningSession': sessionModule,
     }, {
-      window: { location: { protocol: 'http:', host: 'localhost:5174' }, addEventListener() {}, removeEventListener() {} },
+      window: { location: { protocol: 'http:', host: 'localhost:5173' }, addEventListener() {}, removeEventListener() {} },
       performance: { now: () => 1000 },
       setInterval: () => 1, clearInterval() {},
       console: { warn() {}, error() {}, log() {} },

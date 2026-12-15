@@ -10,7 +10,7 @@
 | 项目 | ROS1 线（`../mes_web/`） | ROS2 线（本目录） |
 |---|---|---|
 | 后端端口 | 8000（已停用） | **8000**（2026-12-15 统一回 8000） |
-| 前端端口 | 5173 | **5174** |
+| 前端端口 | 5173 | **5173**（2026-12-15 起与 ROS1 一致） |
 | 数据库 | 仓库根 `ros_database.db` | 仓库根 **`ros_database_v2.db`** |
 | `ROS_VERSION` | 1 | **2** |
 | `ROS_SCRIPTS_DIR` | `robot_control_backend/scripts` | **`ros2_robot_control_backend/scripts`** |
@@ -19,7 +19,7 @@
 | `header.stamp` | `secs/nsecs` | `sec/nanosec` |
 | 原生 rospy 节点 | 启动 | 不启动 |
 
-库路径与 ROS2 差异项在 `ros_mes_hou/app/core/config.py` 有默认值，可由 `.env` 覆盖（注意 `.env` 未入库，需按部署说明自建并设 `ROS_VERSION=2`）；后端监听端口统一为 **8000**，用 `--port 8000` 启动（`start_server.py` 也监听 8000）；前端端口与 API 代理目标在 `.env.development`（`vite.config.ts` 有 5174 / 8000 兜底）。
+库路径与 ROS2 差异项在 `ros_mes_hou/app/core/config.py` 有默认值，可由 `.env` 覆盖（注意 `.env` 未入库，需按部署说明自建并设 `ROS_VERSION=2`）；后端监听端口统一为 **8000**，用 `--port 8000` 启动（`start_server.py` 也监听 8000）；前端端口与 API 代理目标在 `.env.development`（`vite.config.ts` 有 5173 / 8000 兜底）。
 
 > **ROS1 线已停用**（2026-12-15 起）：后续只在本目录开发部署；ROS1 与 ROS2 后端都是 8000，启动本线前确认 ROS1 后端/ROS 端已关闭。
 
@@ -109,7 +109,7 @@ python -m venv venv
 ```powershell
 cd mes_web_ros2\ros_mes_front
 npm install
-npm run dev          # 起在 5174
+npm run dev          # 起在 5173
 ```
 
 - 升级旧环境也须在 `ros_mes_hou/` 的后端虚拟环境执行 `pip install -r requirements.txt` 安装 NumPy 并重启。3D 预览计算时才导入，缺包时已通过登录与图纸校验的有效预览请求返回 HTTP 503 和中文安装提示，其他接口可独立使用。验收需区分缺包降级测试与完整依赖回归，见[预览契约](docs/ROS2_图纸3D预览与控制日志.md)。
@@ -123,7 +123,7 @@ npm run dev          # 起在 5174
 - **改代码前先确认在哪个目录。** 两个目录结构相同，容易改错。
 - ROS1 线任何改动都按上方全量登记规则处理。
 - 两条线的 `docs/` 是各自独立的副本，**不会自动同步**。共享契约以根 `docs/` 为准。
-- ROS1 线已定于 2026-12-15 本次测试后停用，后续只在本目录开发。两线后端端口现在都是 **8000**，前端 ROS1 5173 / ROS2 5174；`ROSBRIDGE_URL` 默认都指向 `ws://localhost:9010`（ROS1 的 `ros_robot.launch` 也监听 9010）。**启动本线前先关掉 ROS1 的后端与 ROS 端**，不要两条线同时起。
+- ROS1 线已定于 2026-12-15 本次测试后停用，后续只在本目录开发。两线端口已完全一致：后端 **8000**、前端 **5173**；`ROSBRIDGE_URL` 默认都指向 `ws://localhost:9010`（ROS1 的 `ros_robot.launch` 也监听 9010）。**启动本线前先关掉 ROS1 的后端、前端与 ROS 端**，不要两条线同时起。
 
 ## ROS2 长期维护与接口字段治理规则（2026-12-14 拍板）
 

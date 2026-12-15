@@ -2,6 +2,7 @@
 
 > 版本：**V1.1**（2026-11-20）
 > 适用源码：当前 `robot_control_backend/`（ROS1 Noetic）+ `mes_web/`（FastAPI + Vue3）
+> **2026-12-15 说明**：本目录全部脚本与指南（含 `config/rob_arm.env` 的 `DB_PATH`）**只适用于已停用的 ROS1 线**，尚未适配 ROS2。ROS2 线（`mes_web_ros2/` + `ros2_robot_control_backend/`，库 `ros_database_v2.db`）暂按根 [README](../README.md) 的「ROS2 线启动」手工启动；ROS2 版部署脚本另立任务再做。
 > V1.0 部署文档（2026-11-02）对应串口/CH340 旧链路，已废止；请以本文为准。
 > **驱动包已内置**：ZLG USBCAN-II 的 x64/x86/aarch64 预编译库随仓库放在 `deploy/drivers/`，无需额外下载。
 > 零基础照做：见 [零基础部署手册](BEGINNER_DEPLOY_GUIDE_V1.1.md)。
