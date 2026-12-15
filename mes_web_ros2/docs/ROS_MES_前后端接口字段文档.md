@@ -19,11 +19,11 @@
 
 ## 1. 整体架构
 
-前端 `ros_mes_front`（Vue/TypeScript）通过 `/api` HTTP 和后端 WebSocket 访问 `ros_mes_hou`（FastAPI/SQLite）。业务后端经 `app/ros/` 适配层连接 rosbridge；前端不直接连接 rosbridge。ROS2 线默认端口：前端 5174、后端 8001、rosbridge 9010、点云视图服务 5000（ROS1 线为 5173 / 8000）。
+前端 `ros_mes_front`（Vue/TypeScript）通过 `/api` HTTP 和后端 WebSocket 访问 `ros_mes_hou`（FastAPI/SQLite）。业务后端经 `app/ros/` 适配层连接 rosbridge；前端不直接连接 rosbridge。ROS2 线默认端口：前端 5174、后端 8000（与 ROS1 统一，ROS1 线已停用）、rosbridge 9010、点云视图服务 5000。
 
 | 配置 | 环境变量/默认 | 说明 |
 |---|---|---|
-| 前端开发代理 | `VITE_API_TARGET` | `/api` HTTP/WS 同源代理，默认 `http://127.0.0.1:8001` |
+| 前端开发代理 | `VITE_API_TARGET` | `/api` HTTP/WS 同源代理，默认 `http://127.0.0.1:8000` |
 | rosbridge | `ROSBRIDGE_URL`，`ws://localhost:9010` | 后端连接地址（两线默认相同，同机并行须错开） |
 | API 前缀 | `API_STR=/api` | 接口表省略此前缀 |
 | JWT | `MES_SECRET_KEY`、`MES_TOKEN_EXPIRE_MINUTES` | 凭据不写文档，默认有效期 60 分钟 |

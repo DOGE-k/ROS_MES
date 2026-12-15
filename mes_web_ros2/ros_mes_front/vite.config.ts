@@ -19,15 +19,15 @@ export default defineConfig(({ mode }) => {
 
     server: {
       host: "0.0.0.0",
-      // ROS2 线默认 5174，与 ROS1 线的 5173 区分，两条线可同时起。
+      // ROS2 线默认 5174，与 ROS1 线的 5173 区分。
       // 需要改端口时改 .env.development 的 VITE_DEV_PORT，不要改这里。
       port: Number(env.VITE_DEV_PORT) || 5174,
       open: true,
 
       proxy: {
         "/api": {
-          // ROS2 后端默认 8001（见 .env.development 的 VITE_API_TARGET）
-          target: env.VITE_API_TARGET || "http://127.0.0.1:8001",
+          // 后端统一用 8000（见 .env.development 的 VITE_API_TARGET）
+          target: env.VITE_API_TARGET || "http://127.0.0.1:8000",
           changeOrigin: true,
           ws: true,
         },
