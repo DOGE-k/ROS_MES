@@ -45,7 +45,7 @@ if settings.BACKEND_CORS_ORIGINS:
         allow_origins=cors_origins,
         # 安全修复：按 CORS 规范，allow_origins 为 "*" 时不能同时携带凭据；
         # 本系统使用 Authorization 头而非 Cookie，credentials 关闭不影响现有功能。
-        # 如需限定来源，请在 .env 中设置 BACKEND_CORS_ORIGINS=http://<前端地址>:5174
+        # 如需限定来源，请在 .env 中设置 BACKEND_CORS_ORIGINS=http://<前端地址>:5173
         allow_credentials="*" not in cors_origins,
         allow_methods=["*"],
         allow_headers=["*"],

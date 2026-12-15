@@ -19,7 +19,7 @@
 
 ## 1. 整体架构
 
-前端 `ros_mes_front`（Vue/TypeScript）通过 `/api` HTTP 和后端 WebSocket 访问 `ros_mes_hou`（FastAPI/SQLite）。业务后端经 `app/ros/` 适配层连接 rosbridge；前端不直接连接 rosbridge。ROS2 线默认端口：前端 5174、后端 8000（与 ROS1 统一，ROS1 线已停用）、rosbridge 9010、点云视图服务 5000。
+前端 `ros_mes_front`（Vue/TypeScript）通过 `/api` HTTP 和后端 WebSocket 访问 `ros_mes_hou`（FastAPI/SQLite）。业务后端经 `app/ros/` 适配层连接 rosbridge；前端不直接连接 rosbridge。ROS2 线默认端口：前端 5173、后端 8000（2026-12-15 起与 ROS1 完全一致，ROS1 线已停用）、rosbridge 9010、点云视图服务 5000。
 
 | 配置 | 环境变量/默认 | 说明 |
 |---|---|---|

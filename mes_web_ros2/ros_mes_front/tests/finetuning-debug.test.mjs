@@ -2650,7 +2650,7 @@ test('registered grid address 17 routes to SEG 0, missing or ambiguous address n
     '@/stores/debugSettings': debugModule,
     '@/stores/fineTuningSession': sessionStoreMod,
   }, {
-    window: { location: { protocol: 'http:', host: 'localhost:5174' }, addEventListener() {}, removeEventListener() {} },
+    window: { location: { protocol: 'http:', host: 'localhost:5173' }, addEventListener() {}, removeEventListener() {} },
     performance: { now: () => 1000 },
     setInterval: () => 1, clearInterval() {},
     console: { warn() {}, error() {}, log() {} },

@@ -99,6 +99,37 @@ class ModuleConfirmDispatchTest(unittest.TestCase):
         self.assertEqual(ctx.exception.status_code, 422)
         self.assertIn("unit_ids", ctx.exception.detail)
 
+    @patch.dict("os.environ", {"ROS_VERSION": "2"})
+    def test_lock_module_rejects_out_of_range_coordinates(self):
+        from fastapi import HTTPException
+
+        for payload in (
+            {"x": -1, "y": 2, "module_id": 3, "unit_ids": [21]},
+            {"x": 1, "y": 9, "module_id": 3, "unit_ids": [21]},
+        ):
+            dispatcher = DummyDispatcher()
+            with self.assertRaises(HTTPException) as ctx:
+                lock_and_dispatch_module(payload, dispatcher=dispatcher)
+
+            self.assertEqual(ctx.exception.status_code, 422)
+            self.assertIn("0~8", ctx.exception.detail)
+            self.assertEqual(dispatcher.calls, [])
+
+    @patch.dict("os.environ", {"ROS_VERSION": "2"})
+    def test_lock_module_accepts_zero_and_eight_coordinates(self):
+        # 0 表示无网格坐标（侧栏/已登记坐标入口），8 是网格上限，都不应被范围校验拦下。
+        for x, y in ((0, 0), (8, 8)):
+            dispatcher = DummyDispatcher()
+            response = lock_and_dispatch_module(
+                {"x": x, "y": y, "module_id": 3, "unit_ids": [21]},
+                dispatcher=dispatcher,
+            )
+
+            self.assertEqual(response["code"], 200)
+            self.assertEqual(response["data"]["x"], x)
+            self.assertEqual(response["data"]["y"], y)
+            self.assertEqual(len(dispatcher.calls), 1)
+
     @patch.dict("os.environ", {"ROS_VERSION": "1"})
     def test_lock_module_stops_after_first_failed_arm(self):
         from fastapi import HTTPException

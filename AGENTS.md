@@ -5,12 +5,12 @@
 | | `mes_web/`（ROS1 线） | `mes_web_ros2/`（ROS2 线） |
 |---|---|---|
 | 定位 | 本次测试后停用，只读备查 | **后续唯一开发线（默认）** |
-| 后端 / 前端端口 | 8000 / 5173 | 8000 / 5174 |
+| 后端 / 前端端口 | 8000 / 5173 | 8000 / 5173 |
 | 数据库 | 根 `ros_database.db` | 根 `ros_database_v2.db` |
 | `ROS_VERSION` | 1 | 2 |
 | AI 入口 | [mes_web/AGENTS.md](mes_web/AGENTS.md) | [mes_web_ros2/AGENTS.md](mes_web_ros2/AGENTS.md) |
 
-两条线代码互不引用、数据库互不共用。**ROS1 线已定于 2026-12-15 本次测试结束后停用**，后续只在 `mes_web_ros2/` 开发部署，因此两线后端端口都是 **8000**（不能同时起后端；ROS2 启动时 ROS1 必须关闭）。rosbridge 默认均为 `ws://localhost:9010`，同样只能起一条线的 ROS 端。
+两条线代码互不引用、数据库互不共用。**ROS1 线已定于 2026-12-15 本次测试结束后停用**，后续只在 `mes_web_ros2/` 开发部署，因此两线端口已统一为后端 **8000**、前端 **5173**（ROS2 启动时 ROS1 的前后端必须关闭）。rosbridge 默认均为 `ws://localhost:9010`，同样只能起一条线的 ROS 端。
 
 ## 先确认在改哪条线
 
@@ -67,6 +67,6 @@
 ## 容易踩的坑
 
 - **两个目录结构完全相同**，`grep`、全局搜索会同时命中两份。看到重复结果先分清是哪条线，别在两份里各改一半。
-- **端口别撞**：两线后端都是 8000（ROS1 已停用，起 ROS2 前先关掉 ROS1 后端），前端 ROS1 5173 / ROS2 5174；两线 `ROSBRIDGE_URL` 默认都是 `ws://localhost:9010`（ROS1 的 launch 也会监听 9010），不要同时起两条线的后端或 ROS 端。
+- **端口别撞**：两线端口已完全一致（后端 8000、前端 5173，2026-12-15 起），ROS1 已停用，起 ROS2 前先关掉 ROS1 的后端与前端；两线 `ROSBRIDGE_URL` 默认都是 `ws://localhost:9010`（ROS1 的 launch 也会监听 9010），不要同时起两条线的后端、前端或 ROS 端。
 - **分别核对库路径**，两线独立配置 `DATABASE_URL`。ROS2 [模型](mes_web_ros2/ros_mes_hou/app/db/models.py)已按 V2 定义，[启动流程](mes_web_ros2/ros_mes_hou/app/main.py)先只读检查旧 ROS1(V1) 结构库与未初始化空库，再执行 `create_all()` 和 `ensure_schema()`，不能据此迁移 V1 数据。根目录唯一 ROS2 建库入口是 `sqlite_create_ros2.py`（默认生成 `<仓库根>/ros_database_v2.db`），详见 [ROS2 入口](mes_web_ros2/AGENTS.md)。不要用启动服务来探测库结构。
 - **别跨线复制粘贴当“同步”**：跨线同步走移植清单，逐条确认语义。

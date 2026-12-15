@@ -13,6 +13,20 @@
 
 ---
 
+## 2026-12-15（批次整改：坐标范围校验、start_server 精简、前端端口回 5173、deploy 适用范围说明，已完成）
+
+本批是「七个问题逐个讨论」后用户逐项拍板的改动，只包含他批准的部分；端口 PR #68 经他复核后**保留**。
+
+- **坐标范围校验（A′）**：`ros_mes_hou/app/api/endpoints/module.py` 在 `int()` 转换后增加 `0 <= x,y <= 8` 检查，越界返回 422（`x/y 坐标必须在 0~8 之间（0 表示无网格坐标）`）。**0 是合法值**——侧栏/已登记坐标入口与 SEG 0 模块都用 0 表示无网格坐标，因此不做 1~8 的严格限制；校验在 `resolve_module_seg()` 与任何下发之前。`tests/test_module_confirm_dispatch.py` 新增 2 个用例：越界（x=-1、y=9）必须 422 且零下发；(0,0) 与 (8,8) 正常放行。
+- **start_server.py 精简（G2）**：删除 ROS1 时代针对 Python 3.8 / 旧 OpenSSL 的约 90 行 cryptography 兼容补丁（本线 `requirements.txt` 已固定 cryptography 48.0.0、pydantic 2.x，不存在该场景），只保留 `uvicorn.run("app.main:app", host="0.0.0.0", port=8000)`，95 行 → 13 行；启动方式与端口不变。
+- **前端开发端口回 5173**（用户「跟 ROS1 的一致」）：`.env.development` `VITE_DEV_PORT=5174` → `5173`，`vite.config.ts` 端口兜底同步；`app/main.py` CORS 注释、前端 3 个测试文件里伪 `window.location.host` 的 5174 一并改为 5173（仅测试夹具，不影响断言语义）。
+- **deploy 适用范围说明（F1）**：`deploy/README_DEPLOY.md` 顶部注明本目录脚本与配置只适用于已停用的 ROS1 线，ROS2 暂按 README 手工启动，ROS2 版部署脚本另立任务。
+- 文档同步：根 `README.md`、根 `AGENTS.md`、`mes_web_ros2/AGENTS.md`、接口字段文档 §1 端口、移植清单分线审计表的 2026-12-15 标注。
+- 验证：后端 `python -m unittest discover -s tests` **454 项全部通过**（Python 3.12.7，含新增 2 例；Python 3.11 下 `tests/test_finetuning_batch.py:605` 的 f-string 语法本就不可导入，与本次无关，环境须用 3.12）；前端 `node --test tests/*.test.mjs` **279/279 通过**；`npm run build` 0 错误（仅大分块提示）；`start_server.py` 通过 `py_compile`；`tools/check_docs.py --worktree` 0 错误 1 提醒；`git diff --check` 通过。未起真实服务、ROS 或真机。
+- ??? 未做、待办：压力传感器 `sensor_control_node`(21~25) 与 `hardware_node`(31~40) 口径不一致——先真机确认日志（R2）再交 ROS 团队（R1），MES 侧不改；`check_schema_drift.py` 只读补比索引/外键（E2）；ROS2 部署脚本（F2）；`mes_web/`（停用线）入口文档仍写「ROS2 后端 8001 / 前端 5174」。
+
+---
+
 ## 2026-12-15（ROS2 后端端口统一回 8000，ROS1 线停用，已完成）
 
 - 背景：用户 2026-12-15 拍板 ROS1 线本次测试后停用、后续只用 ROS2，两线并存才需要的 8001 分工因此取消（ROS2 启动时 ROS1 后端与 ROS 端均已关闭）。

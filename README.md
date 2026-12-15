@@ -22,7 +22,7 @@
 | `mes_web_ros2/docs/` | ROS2 线文档；含 [ROS2 移植清单](mes_web_ros2/docs/ROS2_移植清单.md) 与 [数据库设计评审](mes_web_ros2/docs/ROS2_数据库设计评审.md) | — |
 | `mes_web/ros_mes_front/` | ROS1 线 Web 前端（5173） | Vue 3 · TypeScript · Vite · Element Plus · Pinia |
 | `mes_web/ros_mes_hou/` | ROS1 线业务后端（8000） | FastAPI · SQLAlchemy · SQLite · rosbridge-websocket |
-| `mes_web_ros2/ros_mes_front/` | ROS2 线 Web 前端（5174） | 同上 |
+| `mes_web_ros2/ros_mes_front/` | ROS2 线 Web 前端（5173） | 同上 |
 | `mes_web_ros2/ros_mes_hou/` | ROS2 线业务后端（8000） | 同上 |
 | `robot_control_backend/` | ROS 机器人控制节点（现场运行入口） | ROS1 Noetic · Python |
 | `ros2_robot_control_backend/` | ROS2（rclpy）实现，当前 `ros_robot.launch.py` 可拉起 15 个业务节点；`launch/` 目录另保留未安装的旧 ROS1 XML launch 文件；尚未作为现网入口 | ROS2 · rclpy（迁移中） |
@@ -33,12 +33,12 @@
 
 ### 两条前后端线
 
-ROS1 与 ROS2 的前后端已拆成两个独立目录，代码互不引用、数据库互不共用。**ROS1 线已定于本次测试结束后停用**，后续只在 `mes_web_ros2/` 开发部署；因此 ROS2 后端端口已统一回 **8000**（不再保留原来的 8001），两条线的后端不能同时运行。
+ROS1 与 ROS2 的前后端已拆成两个独立目录，代码互不引用、数据库互不共用。**ROS1 线已定于本次测试结束后停用**，后续只在 `mes_web_ros2/` 开发部署；因此 ROS2 端口已与 ROS1 完全统一为后端 **8000**、前端 **5173**（不再保留原来的 8001 / 5174），两条线的前后端不能同时运行。
 
 | 项目 | `mes_web/`（ROS1 线，已停用） | `mes_web_ros2/`（ROS2 线） |
 |---|---|---|
 | 后端端口 | 8000 | 8000（2026-12-15 统一） |
-| 前端端口 | 5173 | 5174 |
+| 前端端口 | 5173 | 5173 |
 | 数据库 | 根 `ros_database.db` | 根 `ros_database_v2.db` |
 | `ROS_VERSION` | 1 | 2 |
 | `ROS_SCRIPTS_DIR` | `robot_control_backend/scripts` | `ros2_robot_control_backend/scripts` |
@@ -92,9 +92,9 @@ npm run dev
 
 > 无 ROS 环境调试：在「个人中心 → 调试设置 → ROS 通信与微调」中选择模拟连接（`ros_mode=mock`、`drawing_mode=mock`），由后端运行期配置控制；历史 `VITE_DEBUG_NO_ROS` 已不再绕过后端。
 
-### ROS2 线启动（后端 8000 / 前端 5174）
+### ROS2 线启动（后端 8000 / 前端 5173）
 
-ROS2 线的 `venv/`、`node_modules/` 未随目录复制，首次需自行安装。前端 `.env.development` 已预置 ROS2 配置（5174 / 代理到 8000）；后端 `.env` 未入库，需按部署说明创建并设置 `ROS_VERSION=2` 等差异项（仅改代码无效）。
+ROS2 线的 `venv/`、`node_modules/` 未随目录复制，首次需自行安装。前端 `.env.development` 已预置 ROS2 配置（5173 / 代理到 8000）；后端 `.env` 未入库，需按部署说明创建并设置 `ROS_VERSION=2` 等差异项（仅改代码无效）。
 
 ```powershell
 # 后端：首次先建 venv 并装依赖
@@ -124,7 +124,7 @@ cd mes_web_ros2\ros_mes_hou
 # 前端（另开终端）
 cd mes_web_ros2/ros_mes_front
 npm install
-npm run dev          # 起在 5174
+npm run dev          # 起在 5173
 ```
 
 ROS1 线已停用，日常只起 ROS2 线即可；若要接本机 rosbridge，两线 `ROSBRIDGE_URL` 默认都是 `ws://localhost:9010`（ROS1 的 launch 也监听 9010），**不要同时起 ROS1 的 ROS 端**。ROS2 线当前进度与阻塞项见 [ROS2 移植清单](mes_web_ros2/docs/ROS2_移植清单.md)。
