@@ -15,7 +15,7 @@ from flask import Flask, send_file
 import threading
 import os
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 
 app = Flask(__name__)
 output_dir = "/tmp/ros_pointcloud_output/"
@@ -78,15 +78,19 @@ def save_modules_to_database(modules):
     try:
         conn = sqlite3.connect(DB_FILE)
         cursor = conn.cursor()
-        current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
+        # Createtime 是 point_data 的主键，必须逐条唯一。
+        # 原来时间戳在循环外算一次、所有模块共用同一个值，第 2 条 INSERT 就会
+        # 触发 UNIQUE constraint failed，异常跳出后 commit 不执行，整批回滚 → 入库 0 条。
+        batch_time = datetime.now()
         success_count = 0
-        for module in modules:
+        for idx, module in enumerate(modules):
             point_json = json.dumps(module["points"])
             arms_json = json.dumps(module["arms"])
+            createtime = (batch_time + timedelta(microseconds=idx)).strftime("%Y-%m-%d %H:%M:%S.%f")
             cursor.execute('''
             INSERT INTO point_data (Createtime, creater_id, Module_id, point, arms_address, del_flag, Notes)
             VALUES (?, ?, ?, ?, ?, ?, ?)
-            ''', (current_time, DEFAULT_CREATER_ID, module["module_id"], point_json, arms_json, DEFAULT_DEL_FLAG, DEFAULT_NOTES))
+            ''', (createtime, DEFAULT_CREATER_ID, module["module_id"], point_json, arms_json, DEFAULT_DEL_FLAG, DEFAULT_NOTES))
             success_count += 1
         conn.commit()
         conn.close()

@@ -19,12 +19,22 @@ import math
 import time
 import os
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
+from itertools import count
 from threading import Lock
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from std_msgs.msg import Header, String
 from robot_control_backend.msg import RotationCmd, SwingCmd, TelescopicCmd
+
+# Createtime 是 calculation 表主键。同一模块 5 个臂是连续写库的，
+# datetime.now() 有可能撞在同一微秒，这里叠加单调递增的微秒偏移保证唯一。
+_TS_SEQ = count(1)
+
+
+def next_createtime():
+    """生成进程内唯一的 Createtime（单调递增，保留微秒 6 位）。"""
+    return (datetime.now() + timedelta(microseconds=next(_TS_SEQ))).strftime("%Y-%m-%d %H:%M:%S.%f")
 
 
 # ===================== 配置加载 =====================
@@ -57,12 +67,12 @@ def update_config_from_env():
     Config.MAX_SWING_ANGLE    = float(os.environ['MAX_SWING_ANGLE'])
     Config.TELESCOPIC_MIN_MM  = float(os.environ['TELESCOPIC_MIN_MM'])
     Config.TELESCOPIC_MAX_MM  = float(os.environ['TELESCOPIC_MAX_MM'])
-    # 伸缩轴零点：伸缩读数为 0 时，臂端接触面距基座的高度（cm，现场实测 12.5）
-    # 逆解得到的「基座→目标」距离必须减掉它，才是能下发的位移量，
-    # 因为伸缩行程（±20mm）是相对这个零位量的，不是从基座量起。
+    # 臂长零点：伸缩读数为 0 时，臂端接触面距基座的高度（cm）。现场实测 12.5cm。
+    # 逆解伸出量 = 目标点距离 - 本值。旧实现直接用绝对距离，把 12cm 当伸缩量，
+    # 超出 ±20mm 行程 6 倍，被静默裁到 +20mm 后当作正常指令下发。
     Config.ARM_TIP_HEIGHT_AT_ZERO = float(os.environ['ARM_TIP_HEIGHT_AT_ZERO'])
     # 伸缩轴为直线位移轴，反馈/指令单位均为 mm（CAN 字段 0.01mm，由 feedback_node 换算）
-    # 单次伸缩增量告警阈值（mm），超过仅告警，不裁剪解算结果
+    # 单次伸缩增量限幅（mm），publish_cmd 增量限幅用；与 telescopic_node 共用同一配置键
     Config.TELESCOPIC_MAX_DELTA_MM = float(os.environ['TELESCOPIC_MAX_DELTA_MM'])
     Config.MAX_WORKERS      = int(os.environ['MAX_WORKERS'])
     Config.CYCLE_INTERVAL   = float(os.environ['CYCLE_INTERVAL'])       # 指令周期间隔
@@ -70,71 +80,44 @@ def update_config_from_env():
 
 # ===================== 运动学解算 =====================
 def solve_3dof(arm_base, target_p):
-    """3自由度逆运动学解算，返回 (j1_deg, j2_deg, j3_ext_cm, reachable, reason)。
+    """3 自由度逆运动学解算。
 
-    图纸下发：解算结果必须按 rob_arm.env 的三轴软限位裁剪后再下发。
-    轴节点（rotation/swing/telescopic）对超位指令是直接丢弃并回执 CmdAck，
-    解算端不裁剪会导致图纸指令全部被判超位、命令下发不出去。
-    微调不经过本节点，不受此裁剪影响。
+    返回 (j1_deg, j2_deg, j3_ext_cm, reachable, reason)。
 
-    j3_ext_cm 是**相对臂端零位的伸出量**，不是基座到目标的绝对距离。
+    j3_ext_cm 是**相对臂长零点的伸出量**（cm），不是基座到目标的绝对距离。
     伸缩轴只有 ±20mm 行程，且这个行程是对着「伸缩读数为 0 时的臂端位置」量的，
-    必须减去 ARM_TIP_HEIGHT_AT_ZERO 才能当指令用。
-    reachable=False 表示即使裁到限位也够不到目标（摆动超软限位，或伸出量超行程），
-    调用方据此把三轴置 0 并上报，不再把「歪着伸过去但托空」当成功指令发出去。
+    所以必须减去 ARM_TIP_HEIGHT_AT_ZERO 之后才能当指令用。
     """
     dx, dy, dz = target_p - arm_base
-    dxy = np.hypot(dx, dy)
+    dxy = float(np.hypot(dx, dy))
     r = float(np.hypot(dxy, dz))
-
-    # 旋转轴限位裁剪（°）
     j1 = np.degrees(np.arctan2(dy, dx)) if dxy > 1e-3 else 0.0
-    j1_clipped = float(np.clip(j1, Config.ROTATION_MIN_ANGLE, Config.ROTATION_MAX_ANGLE))
-    if not np.isclose(j1_clipped, j1):
-        rospy.logwarn("旋转解算值 %.2f° 超出限位 [%.1f, %.1f]°，已裁剪为 %.2f°",
-                      j1, Config.ROTATION_MIN_ANGLE, Config.ROTATION_MAX_ANGLE, j1_clipped)
-    j1 = j1_clipped
 
-    # 摆动轴限位裁剪（°）
-    ideal_j2 = np.pi/2 if abs(dz) < 1e-6 else np.arctan2(dxy, dz)
-    j2_deg = np.degrees(ideal_j2)
-    j2_clipped = float(np.clip(j2_deg, Config.SWING_MIN_ANGLE, Config.MAX_SWING_ANGLE))
-    swing_ok = bool(np.isclose(j2_clipped, j2_deg))
-    if not swing_ok:
-        rospy.logwarn("摆动解算值 %.2f° 超出限位 [%.1f, %.1f]°，已裁剪为 %.2f°",
-                      j2_deg, Config.SWING_MIN_ANGLE, Config.MAX_SWING_ANGLE, j2_clipped)
-    j2_deg = j2_clipped
+    ideal_j2 = np.pi / 2 if abs(dz) < 1e-6 else np.arctan2(dxy, dz)
+    j2_min = np.radians(Config.SWING_MIN_ANGLE)
+    j2_max = np.radians(Config.MAX_SWING_ANGLE)
+    limited_j2 = float(np.clip(ideal_j2, j2_min, j2_max))
+    swing_ok = abs(ideal_j2 - limited_j2) < 1e-9
 
-    # 伸缩轴：先用裁剪后的摆动角反算需要的臂长（保高度），再减掉零位得到伸出量。
-    # 摆动未被裁剪时 dz/cos(j2) 就等于三维距离 r，两种情形连续，不会跳变。
-    cos_j2 = float(np.cos(np.radians(j2_deg)))
-    reach_cm = r if abs(cos_j2) < 1e-6 else float(dz) / cos_j2
+    # 摆动被限位时按「保高度」反算所需臂长（横向必然够不到）；否则直接取三维距离。
+    # 注意不能用 abs(dz)<1e-6 切分支：那样接近水平时 j3 会从 dxy 突然掉到 dz。
+    if abs(np.cos(limited_j2)) < 1e-6:
+        reach_cm = r
+    else:
+        reach_cm = dz / np.cos(limited_j2)
+    ext_cm = reach_cm - Config.ARM_TIP_HEIGHT_AT_ZERO
 
-    # 轴节点限位单位是 mm，伸出量单位是 cm，需先换算
-    j3_raw = reach_cm - Config.ARM_TIP_HEIGHT_AT_ZERO
-    j3_min_cm = Config.TELESCOPIC_MIN_MM / 10.0
-    j3_max_cm = Config.TELESCOPIC_MAX_MM / 10.0
-    j3 = float(np.clip(j3_raw, j3_min_cm, j3_max_cm))
-    ext_ok = bool(np.isclose(j3, j3_raw))
-    if not ext_ok:
-        rospy.logwarn("伸缩解算值 %.2fcm（基座→目标 %.2fcm − 零位 %.2fcm）"
-                      "超出限位 [%.1f, %.1f]mm，已裁剪为 %.2fcm",
-                      j3_raw, reach_cm, Config.ARM_TIP_HEIGHT_AT_ZERO,
-                      Config.TELESCOPIC_MIN_MM, Config.TELESCOPIC_MAX_MM, j3)
-
+    ext_min = Config.TELESCOPIC_MIN_MM / 10.0
+    ext_max = Config.TELESCOPIC_MAX_MM / 10.0
     if not swing_ok:
         reason = (f"摆动 {np.degrees(ideal_j2):.2f}° 超出软限位 "
                   f"[{Config.SWING_MIN_ANGLE:.1f}, {Config.MAX_SWING_ANGLE:.1f}]°")
-        reachable = False
-    elif not ext_ok:
-        reason = (f"伸缩需 {j3_raw * 10:.1f}mm 超出软限位 "
+    elif not (ext_min <= ext_cm <= ext_max):
+        reason = (f"伸缩需 {ext_cm * 10:.1f}mm 超出软限位 "
                   f"[{Config.TELESCOPIC_MIN_MM:.0f}, {Config.TELESCOPIC_MAX_MM:.0f}]mm")
-        reachable = False
     else:
         reason = ""
-        reachable = True
-
-    return round(j1, 2), round(j2_deg, 2), round(j3, 3), reachable, reason
+    return round(j1, 2), round(np.degrees(limited_j2), 2), round(ext_cm, 3), reason == "", reason
 
 
 # ===================== ROS 节点B =====================
@@ -310,16 +293,18 @@ class KinematicsNode:
         target_j3_cm = cmd.get("target_j3_cm", 0.0)
 
         self._ensure_arm(arm_id)
+        note = ""
 
         # V2 空指令：该臂本模块无需动作，三轴增量精确为 0（不读取反馈基准，避免缺反馈时取不到状态）
         if cmd.get("empty"):
             delta_rot = delta_sw = delta_tel = 0.0
         elif not cmd.get("reachable", True):
-            # 目标不在可达域内：裁到限位也够不到，发出去只会「歪着伸过去但托空」，
-            # 且不会报错，比不动更隐蔽。这里三轴置 0 并上报原因。
+            # 不可达：三轴一律不动。只动一部分会让臂停在半途形成不可预期姿态，
+            # 比不动更危险。这里保留占位指令（控制节点要集齐 5 臂×3 轴才放行），
+            # 但把原因写进日志和数据库，不再静默裁到 +20mm 假装成功。
             delta_rot = delta_sw = delta_tel = 0.0
-            rospy.logerr("⛔ 模块%s 臂%d 目标不可达，三轴保持不动 | %s",
-                         mid, arm_id, cmd.get("reason", "未知"))
+            note = "不可达未下发：" + str(cmd.get("reason", ""))
+            rospy.logerr("⛔ 模块%s 臂%s 目标不可达，三轴保持不动 | %s", mid, arm_id, note)
         else:
             cur_rot = self.current_state[arm_id]["rotation"]
             cur_sw  = self.current_state[arm_id]["swing"]
@@ -328,14 +313,21 @@ class KinematicsNode:
             # 计算增量（目标 - 当前 = 应移动的增量）
             delta_rot = target_j1 - cur_rot
             delta_sw  = target_j2 - cur_sw
-            target_j3_mm = target_j3_cm * 10.0
-            delta_tel = target_j3_mm - cur_tel
+            # target_j3_cm 是相对臂长零点的伸出量，×10 换成 mm 后与反馈长度同量纲
+            delta_tel = target_j3_cm * 10.0 - cur_tel
 
-            # 解算目标已在 solve_3dof 按三轴软限位裁剪，这里只按裁剪后的目标求增量，
-            # 不再额外裁剪增量，保证轴节点收到的是限位内的位置。
-            if abs(delta_tel) > Config.TELESCOPIC_MAX_DELTA_MM:
-                rospy.logwarn("Arm%d 伸缩增量 %.2fmm 超过建议单次值 %.1fmm，按已裁剪目标下发",
-                              arm_id, delta_tel, Config.TELESCOPIC_MAX_DELTA_MM)
+            # 旋转/摆动：限幅到轴绝对范围；伸缩：单次增量限幅
+            delta_rot = max(Config.ROTATION_MIN_ANGLE, min(delta_rot, Config.ROTATION_MAX_ANGLE))
+            delta_sw  = max(Config.SWING_MIN_ANGLE, min(delta_sw, Config.MAX_SWING_ANGLE))
+            delta_tel = max(-Config.TELESCOPIC_MAX_DELTA_MM,
+                            min(delta_tel, Config.TELESCOPIC_MAX_DELTA_MM))
+            # 伸缩绝对行程校验：越界说明上游算错，撤回这一轴的增量并记录，
+            # 不再像旧实现那样钳到边界后当成功下发。
+            if not (Config.TELESCOPIC_MIN_MM <= cur_tel + delta_tel <= Config.TELESCOPIC_MAX_MM):
+                note = (f"伸缩越界未下发：当前 {cur_tel:.2f}mm + 增量 {delta_tel:+.2f}mm "
+                        f"超出 [{Config.TELESCOPIC_MIN_MM:.0f}, {Config.TELESCOPIC_MAX_MM:.0f}]mm")
+                rospy.logerr("⛔ 模块%s 臂%s %s", mid, arm_id, note)
+                delta_tel = 0.0
 
         # V2 device_id 规则（device_id 即 AXIS 寻址单元，不再乘 100）：
         #   每臂 3 轴（J1旋转/J2摆动/J3伸缩），轴号=1~15
@@ -365,18 +357,15 @@ class KinematicsNode:
         tel_msg.header = Header(stamp=now); tel_msg.module_id = mid; tel_msg.device_id = dev_tel; tel_msg.position = [delta_tel]
         self.pub_telescopic.publish(tel_msg)
 
-        # 写入数据库（device_ID 固定为0）；不可达时把原因写进 Notes 供后端/前端展示
+        # 写入数据库（device_ID 固定为0）
+        # alpha 第三项自本次起是「相对臂长零点的伸出量 cm」，不再是基座到目标的绝对距离
         alpha = [target_j1, target_j2, target_j3_cm]
-        notes = "" if cmd.get("reachable", True) else f"不可达：{cmd.get('reason', '')}"
-        self._save_arm_record(mid, arm_id, alpha, delta_rot, delta_sw, delta_tel, notes)
+        self._save_arm_record(mid, arm_id, alpha, delta_rot, delta_sw, delta_tel, note)
 
-        if cmd.get("reachable", True):
-            rospy.loginfo(f"📤 模块{mid} 臂{arm_id} | 旋转增量:{delta_rot:+.2f}° 摆动增量:{delta_sw:+.2f}° 伸缩增量:{delta_tel:+.1f}mm")
-        else:
-            rospy.logwarn(f"📤 模块{mid} 臂{arm_id} | 不可达，三轴 0 增量（%s）",
-                          cmd.get("reason", "未知"))
+        rospy.loginfo(f"📤 模块{mid} 臂{arm_id} | 旋转增量:{delta_rot:+.2f}° 摆动增量:{delta_sw:+.2f}° 伸缩增量:{delta_tel:+.1f}mm"
+                      + (f" | {note}" if note else ""))
 
-    def _save_arm_record(self, module_id, arm_id, alpha, delta_rot, delta_sw, delta_tel, notes=""):
+    def _save_arm_record(self, module_id, arm_id, alpha, delta_rot, delta_sw, delta_tel, note=""):
         """存储一条臂记录到数据库，device_ID 固定为 0，真正的电机ID在 position JSON 中"""
         unit = self.arm_to_unit(arm_id)
 
@@ -390,7 +379,7 @@ class KinematicsNode:
             str(axis_tel): round(delta_tel, 1)
         }
 
-        createtime = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
+        createtime = next_createtime()
 
         try:
             self.conn.execute("""
@@ -408,7 +397,7 @@ class KinematicsNode:
                 json.dumps(coord_dict),
                 json.dumps(position_dict),
                 False,
-                notes
+                note
             ))
             self.conn.commit()
         except Exception as e:
@@ -424,11 +413,11 @@ class KinematicsNode:
             mid = mod["module_id"]
             arm_items = mod["alpha_beta"]
             arm_results = []
-
-            # 串行遍历，不再向 self.executor 提交：
-            # process_module 本身已经跑在线程池里（task_callback 里 submit 的），
-            # 内层再 submit 到同一个池，MAX_WORKERS=4 且模块数 ≥4 时，
-            # 4 个 process_module 占满池并在 result() 上阻塞，内层任务永远排不上队，永久死锁。
+            # 刻意用串行循环，不再往 self.executor 里 submit：
+            # process_module 本身已经跑在线程池里（alpha_beta_callback 第 219 行），
+            # 内层再 submit 到同一个池，池满（MAX_WORKERS=4 且模块数 >=4）时
+            # 外层等内层、内层等空位，4 个 worker 一起僵死，节点再无输出。
+            # solve_3dof 只是纯数学，单臂耗时微秒级，串行完全够快。
             for item in arm_items:
                 res = self.process_single_arm(item)
                 res["arm_id"] = item["arm_id"]
@@ -448,13 +437,13 @@ class KinematicsNode:
         """单个机械臂的运动学解算"""
         base = np.array(item["base"])
         alpha = np.array(item["alpha"])
-        j1, j2, j3, reachable, reason = solve_3dof(base, alpha)
+        j1, j2, j3_ext, reachable, reason = solve_3dof(base, alpha)
         return {
             "alpha": alpha.tolist(),
             "beta": item["beta"],
             "j1_rotate_deg": j1,
             "j2_swing_deg": j2,
-            "j3_extend_cm": j3,
+            "j3_extend_cm": j3_ext,
             "reachable": reachable,
             "reason": reason,
         }
