@@ -13,10 +13,21 @@ import time
 import sqlite3
 import open3d as o3d
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
+from itertools import count
 from concurrent.futures import ThreadPoolExecutor
 from scipy.spatial import KDTree
 from std_msgs.msg import String
+
+# Createtime 是 calculation 表的主键，同一批模块在毫秒内连续写库时，
+# datetime.now() 有可能落在同一微秒（Windows 的时钟分辨率更粗），导致唯一约束冲突。
+# 这里给每次取时间戳叠加一个单调递增的微秒偏移，保证进程内绝不重复。
+_TS_SEQ = count(1)
+
+
+def next_createtime():
+    """生成进程内唯一的 Createtime（单调递增，保留微秒 6 位）。"""
+    return (datetime.now() + timedelta(microseconds=next(_TS_SEQ))).strftime("%Y-%m-%d %H:%M:%S.%f")
 
 
 # =============== 性能监控装饰器 ===============
@@ -185,10 +196,9 @@ class FusionPointSelector:
         if r < 1e-6:
             return False
         dxy = float(np.linalg.norm(d[:2]))
-        # 摆动角口径必须与 kinematics_node.solve_3dof 一致：atan2(dxy, dz)，值域 0~180°。
-        # 之前用 arcsin(dxy/r)，值域只有 0~90°，等价于 arccos(dz/r)，
-        # 目标低于基座（dz<0）时真实摆动角是 180°-arcsin，这里却给出一个小于 90° 的锐角，
-        # 会把「在下方、根本摆不到」的目标判成可达，下游再裁限位照发，臂就托空。
+        # 摆动角 = 与竖直方向的夹角，正确口径是 atan2(水平投影, 竖直分量)，取值 0~180°。
+        # arcsin(dxy/r) 只在目标高于基座（dz>0）时与它等价；目标落到基座下方时
+        # 会把 168.69° 算成 11.31°，于是够不到的点被判成合法候选。
         phi = np.degrees(np.arctan2(dxy, d[2]))
         return (Config.ARM_MIN_EXTEND <= r <= Config.ARM_MAX_EXTEND) and (phi <= Config.MAX_SWING_ANGLE)
 
@@ -198,8 +208,7 @@ class FusionPointSelector:
         local = points - base
         r = np.linalg.norm(local, axis=1)
         dxy = np.linalg.norm(local[:, :2], axis=1)
-        # 同样用 atan2(dxy, dz) 而非 arcsin(dxy/r)：目标落在基座平面以下时，
-        # arcsin 会把 180°-真实摆动角当成摆动角，选出够不到的点。
+        # 同上：atan2 口径在目标低于基座时才算得对（返回弧度，与下面 radians 比较一致）
         phi = np.arctan2(dxy, local[:, 2])
         # 硬约束：臂长在伸缩行程内 + 摆动角在软限位内（phi 只做惩罚会选出够不到的点）
         valid_mask = (r >= Config.ARM_MIN_EXTEND) & (r <= Config.ARM_MAX_EXTEND) & \
@@ -365,7 +374,7 @@ class PointSelectorNode:
             rospy.logerr(f"节点A处理异常: {str(e)}", exc_info=True)
 
     def _save_module_record(self, module_id, coord_dict, position_dict):
-        createtime = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
+        createtime = next_createtime()
         try:
             self.conn.execute("""
                 INSERT INTO calculation

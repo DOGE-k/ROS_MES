@@ -1,0 +1,837 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>模块 · 机械臂 · 点云 3D 视图</title>
+<style>
+  :root{
+    --bg:#0b0f14; --panel:rgba(20,26,34,.94); --line:#2b3542;
+    --tx:#c9d1d9; --dim:#7d8896; --accent:#58a6ff;
+    --ok:#3fb950; --bad:#f85149; --warn:#d29922;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);
+    font:13px/1.5 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:var(--tx)}
+  canvas{display:block}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;
+    backdrop-filter:blur(12px);box-shadow:0 8px 28px rgba(0,0,0,.45)}
+  #panel{position:absolute;left:16px;top:16px;width:236px;padding:14px 14px 12px;z-index:10;
+    max-height:calc(100vh - 108px);overflow-y:auto;scrollbar-width:thin}
+  #panel::-webkit-scrollbar{width:6px}
+  #panel::-webkit-scrollbar-thumb{background:#2f3a47;border-radius:3px}
+  #panel h1{margin:0 0 2px;font-size:14px;font-weight:600;letter-spacing:.3px}
+  #panel .sub{color:var(--dim);font-size:11px;margin-bottom:12px}
+  .grp{border-top:1px solid var(--line);padding-top:10px;margin-top:10px}
+  .grp:first-of-type{border-top:0;padding-top:0;margin-top:0}
+  .grp-t{color:var(--dim);font-size:10px;letter-spacing:1.2px;text-transform:uppercase;margin-bottom:7px}
+  .row{display:flex;align-items:center;justify-content:space-between;margin:5px 0}
+  label{display:flex;align-items:center;gap:7px;cursor:pointer;user-select:none;font-size:12px}
+  input[type=checkbox]{appearance:none;width:14px;height:14px;border:1px solid #3d4956;
+    border-radius:3px;background:#151b23;position:relative;cursor:pointer;flex:0 0 auto}
+  input[type=checkbox]:checked{background:var(--accent);border-color:var(--accent)}
+  input[type=checkbox]:checked::after{content:"";position:absolute;left:4px;top:1px;
+    width:4px;height:8px;border:solid #0b0f14;border-width:0 2px 2px 0;transform:rotate(42deg)}
+  input[type=range]{appearance:none;width:100%;height:3px;border-radius:2px;background:#2b3542;outline:0}
+  input[type=range]::-webkit-slider-thumb{appearance:none;width:12px;height:12px;border-radius:50%;
+    background:var(--accent);cursor:pointer;border:2px solid #0b0f14}
+  .sl{margin:8px 0 2px}
+  .sl .hd{display:flex;justify-content:space-between;font-size:11px;color:var(--dim);margin-bottom:5px}
+  button{flex:1;padding:6px 0;font-size:11.5px;color:var(--tx);background:#1a212b;
+    border:1px solid var(--line);border-radius:6px;cursor:pointer;transition:.15s}
+  button:hover{background:#232c38;border-color:#3d4956}
+  button.on{background:#1f3a5f;border-color:#2f6fbf;color:#cfe3ff}
+  .btns{display:flex;gap:6px;margin-top:7px}
+  .anglebox{margin-top:11px;padding-top:10px;border-top:1px solid var(--line)}
+  .ab-h{display:flex;justify-content:space-between;align-items:baseline;
+    font-size:10px;letter-spacing:1px;color:var(--dim);margin-bottom:7px}
+  .ab-h span{letter-spacing:0;color:#4b5765;font-size:10px}
+  #armIn .r3{display:grid;grid-template-columns:44px 1fr 1fr 1fr;gap:6px;align-items:center;margin:5px 0}
+  #armIn .r3.head{margin:0 0 6px;font-size:9.5px;color:#4b5765;letter-spacing:.5px}
+  #armIn .r3.head span{text-align:right}
+  #armIn .lb{font-size:10.5px;color:var(--dim);white-space:nowrap}
+  #armIn .lb em{font-style:normal;color:#4b5765;font-size:9px;margin-left:2px}
+  #armIn .cell{position:relative;display:block}
+  #armIn input[type=number]{width:100%;padding:3px 20px 3px 5px;font-size:11px;text-align:right;
+    color:var(--tx);background:#151b23;border:1px solid var(--line);border-radius:5px;outline:0;
+    font-variant-numeric:tabular-nums;font-family:inherit;
+    -webkit-appearance:none;appearance:textfield}
+  #armIn input[type=number]::-webkit-outer-spin-button,
+  #armIn input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+  #armIn input[type=number]:focus{border-color:#2f6fbf;background:#182231}
+  #armIn .cell i{position:absolute;right:4px;top:50%;transform:translateY(-50%);
+    font-style:normal;font-size:9px;color:#4b5765;pointer-events:none}
+  #verdict{margin-top:9px;font-size:10.5px;line-height:1.8;color:var(--dim)}
+  #verdict b{font-variant-numeric:tabular-nums}
+
+  #info{position:absolute;right:16px;top:16px;width:346px;padding:12px 14px;z-index:10}
+  #info .t{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:9px}
+  #info .t b{font-size:12.5px;font-weight:600}
+  #info .t span{font-size:10.5px;color:var(--dim)}
+  table{width:100%;border-collapse:collapse;font-size:11.5px;font-variant-numeric:tabular-nums}
+  th{color:var(--dim);font-weight:500;font-size:10px;letter-spacing:.5px;text-align:right;
+    padding:0 0 6px;border-bottom:1px solid var(--line)}
+  th:first-child,td:first-child{text-align:left}
+  td{padding:5px 0;text-align:right;border-bottom:1px solid rgba(43,53,66,.5)}
+  tr:last-child td{border-bottom:0}
+  .tag{display:inline-block;padding:1px 6px;border-radius:9px;font-size:10px;line-height:1.5}
+  .tag.ok{background:rgba(63,185,80,.14);color:var(--ok);border:1px solid rgba(63,185,80,.3)}
+  .tag.no{background:rgba(248,81,73,.12);color:var(--bad);border:1px solid rgba(248,81,73,.28)}
+  .tag.idle{background:rgba(125,136,150,.12);color:var(--dim);border:1px solid rgba(125,136,150,.28)}
+
+  #meta{position:absolute;left:16px;bottom:16px;padding:9px 13px;font-size:11px;color:var(--dim);z-index:10}
+  #meta b{color:var(--tx);font-weight:500}
+  #hint{position:absolute;right:16px;bottom:16px;font-size:10.5px;color:#5b6673;z-index:10}
+
+  .chead{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+  .cbtn{flex:0 0 auto;width:22px;height:22px;padding:0;font-size:14px;line-height:1;
+    color:var(--dim);background:transparent;border:1px solid var(--line);border-radius:5px}
+  .cbtn:hover{color:var(--tx);background:#232c38}
+  .cbody{margin-top:10px}
+  #panel .cbody{margin-top:2px}
+  .card.collapsed .cbody,.card.collapsed .sub{display:none}
+  .card.collapsed{padding:8px 10px}
+  .card.collapsed .chead{align-items:center}
+  #panel.collapsed,#info.collapsed{width:auto;max-width:calc(100vw - 32px)}
+  #info .chead .t{flex:1;margin-bottom:0}
+
+  body.narrow #panel{left:8px;top:8px}
+  body.narrow #panel:not(.collapsed){width:min(300px,calc(100vw - 16px));max-height:44vh}
+  body.narrow #info{left:8px;right:8px;bottom:8px;top:auto;width:auto;
+    max-height:48vh;overflow-y:auto;padding:10px 12px 14px}
+  body.narrow table{font-size:10.5px}
+  body.narrow th,body.narrow td{padding:4px 2px}
+  body.narrow #info{overflow-x:hidden}
+  body.narrow .anglebox{margin-top:8px;padding-top:8px}
+  body.narrow #info .t span{font-size:10.5px}
+  body.narrow #info.collapsed{right:auto}
+  body.narrow #meta{display:none}
+  @media (max-height:820px){ body.narrow #info{max-height:42vh} }
+  body.narrow #hint{display:none}
+  #load{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+    background:var(--bg);z-index:50;font-size:12px;color:var(--dim);flex-direction:column;gap:12px}
+  .spin{width:22px;height:22px;border:2px solid #2b3542;border-top-color:var(--accent);
+    border-radius:50%;animation:sp .7s linear infinite}
+  @keyframes sp{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+
+<div id="panel" class="card">
+  <div class="chead">
+    <div>
+      <h1>模块 / 机械臂 / 点云</h1>
+      <div class="sub" id="subline">加载中…</div>
+    </div>
+    <button class="cbtn" id="tPanel" title="收起 / 展开">−</button>
+  </div>
+  <div class="cbody">
+
+  <div class="grp">
+    <div class="grp-t">显示</div>
+    <div class="row"><label><input type="checkbox" id="cArm" checked>机械臂</label></div>
+    <div class="row"><label><input type="checkbox" id="cMod" checked>模块托盘</label></div>
+    <div class="row"><label><input type="checkbox" id="cBand" checked>分带（每臂责任区）</label></div>
+    <div class="row"><label><input type="checkbox" id="cPts" checked>工件点云</label></div>
+    <div class="row"><label><input type="checkbox" id="cPick" checked>托举点</label></div>
+    <div class="row"><label><input type="checkbox" id="cLabel" checked>编号</label></div>
+  </div>
+
+  <div class="grp">
+    <div class="grp-t">样式</div>
+    <div class="row"><label><input type="checkbox" id="cWire">机械臂线框</label></div>
+    <div class="sl">
+      <div class="hd"><span>点大小</span><span id="vPt">0.22</span></div>
+      <input type="range" id="rPt" min="0.05" max="0.5" step="0.01" value="0.22">
+    </div>
+  </div>
+
+  <div class="grp">
+    <div class="grp-t">视角</div>
+    <div class="btns"><button id="vHome">全景</button><button id="vTop">俯视</button></div>
+    <div class="btns"><button id="vSide">侧视</button><button id="vRot">自动旋转</button></div>
+  </div>
+
+  </div>
+</div>
+
+<div id="info" class="card">
+  <div class="chead">
+    <div class="t"><b>选点与角度</b><span id="sumTag">–</span></div>
+    <button class="cbtn" id="tInfo" title="收起 / 展开">−</button>
+  </div>
+  <div class="cbody">
+  <table>
+    <thead><tr><th>臂</th><th>基座 y</th><th>状态</th><th>j1°</th><th>j2°</th><th>j3cm</th></tr></thead>
+    <tbody id="tbody"></tbody>
+  </table>
+
+  <div class="anglebox">
+    <div class="ab-h">关节角（0° = 竖直零位）<span>旋转 / 摆动 / 伸缩</span></div>
+    <div id="armIn"></div>
+    <div class="btns"><button id="bBake">归零</button></div>
+    <div id="verdict"></div>
+  </div>
+  </div>
+</div>
+
+<div id="meta" class="card">
+  工件 <b id="mBbox">–</b> ｜ 臂端零位 <b>12.5cm</b> ｜ 行程 <b>±20mm</b>
+</div>
+<div id="hint">左键旋转 · 滚轮缩放 · 右键平移</div>
+
+<div id="load"><div class="spin"></div><div>正在从渲染节点加载场景…</div></div>
+
+<script type="importmap">
+{"imports":{
+  "three":"./three/three.module.js",
+  "three/addons/":"./three/addons/"
+}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+// ============ 动态场景：从渲染节点 /api/scene 拉取 ============
+let D = null;
+async function fetchScene() {
+  const r = await fetch('/api/scene');
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const d = await r.json();
+  if (d && d.ready === false) throw new Error(d.error || '尚未收到三节点数据');
+  if (!d || !d.meshes || !d.arm0) throw new Error('场景数据缺少 meshes/arm0');
+  return d;
+}
+
+const CX = 5, CZ = 8;
+
+// ---------- 渲染器 ----------
+const canvas = document.getElementById('cv');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0f14);
+scene.fog = new THREE.Fog(0x0b0f14, 130, 300);
+
+const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 0.5, 900);
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.minDistance = 10;
+controls.maxDistance = 260;
+controls.autoRotateSpeed = 1.0;
+
+const root = new THREE.Group();
+root.rotation.x = -Math.PI / 2;
+scene.add(root);      // 必须挂进场景，否则整套模型（托盘/点云/机械臂）都不渲染
+
+const HOME_CAM = new THREE.Vector3(40, 33, 46);
+camera.position.copy(HOME_CAM);
+controls.target.set(0, 0, 0);
+controls.update();
+
+// ---------- 布局 ----------
+const panelEl = document.getElementById('panel');
+const infoEl = document.getElementById('info');
+const NARROW = 1180;
+let lastNarrow = null;
+
+function setCollapsed(card, on) {
+  card.classList.toggle('collapsed', on);
+  const b = card.querySelector('.cbtn');
+  if (b) b.textContent = on ? '+' : '−';
+}
+
+function layout(refit) {
+  const W = innerWidth, H = innerHeight;
+  if (!W || !H) return;
+  const narrow = W < NARROW;
+  document.body.classList.toggle('narrow', narrow);
+  const modeChanged = narrow !== lastNarrow;
+  if (modeChanged) { lastNarrow = narrow; setCollapsed(panelEl, narrow); setCollapsed(infoEl, true); }
+  renderer.setSize(W, H);
+  const pr = panelEl.getBoundingClientRect();
+  const ir = infoEl.getBoundingClientRect();
+  let vx = 0, vy = 0, vw = W, vh = H;
+  if (narrow) {
+    vh = Math.max(220, Math.round(ir.top) - 10);
+  } else {
+    vx = Math.max(0, Math.round(pr.right) + 8);
+    vw = Math.max(240, Math.round(ir.left) - 8 - vx);
+    vh = H - 48;
+  }
+  renderer.setScissorTest(true);
+  renderer.setViewport(vx, H - vy - vh, vw, vh);
+  renderer.setScissor(vx, H - vy - vh, vw, vh);
+  camera.aspect = vw / vh;
+  camera.updateProjectionMatrix();
+  if ((modeChanged || refit) && ARMS.length) fitCamera(camera.position.clone().sub(controls.target));
+}
+
+const _box = new THREE.Box3();
+const _ctr = new THREE.Vector3();
+function fitCamera(dir) {
+  scene.updateMatrixWorld(true);
+  _box.setFromObject(armGroup);
+  if (_box.isEmpty()) _box.setFromObject(modGroup);
+  if (_box.isEmpty()) return;
+  _box.getCenter(_ctr);
+  const d = dir && dir.lengthSq() ? dir.clone().normalize() : new THREE.Vector3(1, 0.8, 1.1).normalize();
+  const f = d.clone().negate();
+  let right = new THREE.Vector3().crossVectors(f, new THREE.Vector3(0, 1, 0));
+  if (right.lengthSq() < 1e-6) right.set(1, 0, 0);
+  right.normalize();
+  const up = new THREE.Vector3().crossVectors(right, f).normalize();
+  const tanV = Math.tan(camera.fov * Math.PI / 360);
+  const tanH = tanV * camera.aspect;
+  const w = new THREE.Vector3();
+  let need = 0;
+  const min = _box.min, max = _box.max;
+  for (let i = 0; i < 8; i++) {
+    w.set(i & 1 ? max.x : min.x, i & 2 ? max.y : min.y, i & 4 ? max.z : min.z).sub(_ctr);
+    const a = w.dot(f);
+    need = Math.max(need, Math.abs(w.dot(right)) / tanH - a, Math.abs(w.dot(up)) / tanV - a);
+  }
+  need *= 1.08;
+  controls.target.copy(_ctr);
+  camera.position.copy(_ctr).add(d.multiplyScalar(need));
+  controls.update();
+}
+
+document.getElementById('tPanel').onclick = () => { setCollapsed(panelEl, !panelEl.classList.contains('collapsed')); requestAnimationFrame(() => layout(true)); };
+document.getElementById('tInfo').onclick = () => { setCollapsed(infoEl, !infoEl.classList.contains('collapsed')); requestAnimationFrame(() => layout(true)); };
+
+// ---------- 灯光 ----------
+scene.add(new THREE.AmbientLight(0xffffff, 1.15));
+const key = new THREE.DirectionalLight(0xffffff, 2.1); key.position.set(40, 70, 50); scene.add(key);
+const fill = new THREE.DirectionalLight(0x88aaff, 1.0); fill.position.set(-50, 20, -40); scene.add(fill);
+const rim = new THREE.DirectionalLight(0xc8dcff, 0.55); rim.position.set(0, -60, 30); scene.add(rim);
+
+// ---------- 分组 ----------
+const modGroup = new THREE.Group(); root.add(modGroup);
+const bandGroup = new THREE.Group(); root.add(bandGroup);
+const cloudGroup = new THREE.Group(); root.add(cloudGroup);
+const armGroup = new THREE.Group(); root.add(armGroup);
+const sectorGroup = new THREE.Group(); root.add(sectorGroup);
+const pickGroup = new THREE.Group(); root.add(pickGroup);
+const labelGroup = new THREE.Group(); root.add(labelGroup);
+const ARMS = [];
+
+const matSolid = new THREE.MeshStandardMaterial({ color: 0x9aa8b8, metalness: 0.62, roughness: 0.38 });
+const matIdle = new THREE.MeshStandardMaterial({ color: 0x545e6b, metalness: 0.45, roughness: 0.55 });
+const matWire = new THREE.MeshBasicMaterial({ color: 0x58a6ff, wireframe: true, transparent: true, opacity: 0.5 });
+const matGrip = new THREE.MeshStandardMaterial({ color: 0xd5dde6, metalness: 0.75, roughness: 0.28 });
+const matTip = new THREE.MeshStandardMaterial({ color: 0xff5252, emissive: 0x8a1010, emissiveIntensity: 0.6, metalness: 0.2, roughness: 0.35 });
+// 托举点红点相对「点大小」的倍数。滑块的处理函数在 main() 之外，所以必须放模块级
+const PICK_DOT_SCALE = 2.5;
+
+function makeText(text, size, color) {
+  const FS = 58, PAD = 36;
+  const meas = document.createElement('canvas').getContext('2d');
+  meas.font = `bold ${FS}px "Microsoft YaHei",sans-serif`;
+  const tw = Math.ceil(meas.measureText(text).width);
+  const w = tw + PAD * 2, h = FS + PAD;
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const x = c.getContext('2d');
+  x.font = `bold ${FS}px "Microsoft YaHei",sans-serif`;
+  x.fillStyle = color || '#8b96a5';
+  x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.fillText(text, w / 2, h / 2);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false, opacity: 0.95 }));
+  sp.scale.set(size * w / h, size, 1);
+  sp.renderOrder = 9;
+  return sp;
+}
+
+function makeLabel(text, pos) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const x = c.getContext('2d');
+  x.fillStyle = 'rgba(20,26,34,0.9)';
+  x.beginPath(); x.arc(64, 64, 52, 0, 6.2832); x.fill();
+  x.strokeStyle = '#58a6ff'; x.lineWidth = 5; x.stroke();
+  x.fillStyle = '#e6edf3'; x.font = 'bold 62px sans-serif';
+  x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.fillText(text, 64, 68);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
+  sp.position.copy(pos);
+  sp.scale.set(2.6, 2.6, 1);
+  sp.renderOrder = 10;
+  return sp;
+}
+
+// 托举点：点云里那个点本身染色（跟随「点大小」滑块），这里只出一行小字注明是哪个托举点
+function makePickMarker(text, pos) {
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 64;
+  const x = c.getContext('2d');
+  x.font = 'bold 26px "Microsoft YaHei",sans-serif';
+  const tw = Math.ceil(x.measureText(text).width);
+  const cw = Math.max(80, tw + 20), ch = 44;
+  c.width = cw; c.height = ch;
+  const y = c.getContext('2d');
+  y.clearRect(0, 0, cw, ch);
+  y.fillStyle = '#ff5566';
+  y.strokeStyle = 'rgba(0,0,0,0.65)';
+  y.lineWidth = 4;
+  y.textAlign = 'center'; y.textBaseline = 'middle';
+  y.font = 'bold 26px "Microsoft YaHei",sans-serif';
+  y.strokeText(text, cw / 2, ch / 2 + 1);
+  y.fillText(text, cw / 2, ch / 2 + 1);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
+  // 贴在点的正上方一点，不遮挡点本身
+  sp.position.set(pos.x, pos.y, pos.z + 0.75);
+  sp.scale.set(0.85 * cw / ch, 0.85, 1);
+  sp.renderOrder = 11;
+  sp.userData.pickLabel = true;
+  sp.userData.aspect = cw / ch;                        // 记录宽高比，缩放时保持字形
+  (window._pickLabels = window._pickLabels || []).push(sp);
+  return { ball: null, label: sp };
+}
+
+async function ungzipB64(b64) {
+  const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+  const st = new Blob([bin]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return new Uint8Array(await new Response(st).arrayBuffer());
+}
+
+async function buildGeometry(m) {
+  const buf = await ungzipB64(m.b64);
+  const nv = m.nv, nf = m.nf;
+  const qOff = 0, iOff = nv * 3 * 2;
+  const q = new Uint16Array(buf.buffer, buf.byteOffset + qOff, nv * 3);
+  const idx = new Uint32Array(buf.slice(buf.byteOffset + iOff, buf.byteOffset + iOff + nf * 3 * 4).buffer);
+  const min = m.min, span = m.span;
+  const pos = new Float32Array(nv * 3);
+  for (let i = 0; i < nv; i++) {
+    pos[i*3]     = min[0] + q[i*3]     / 65535 * span[0];
+    pos[i*3+1]   = min[1] + q[i*3+1]   / 65535 * span[1];
+    pos[i*3+2]   = min[2] + q[i*3+2]   / 65535 * span[2];
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setIndex(new THREE.BufferAttribute(idx, 1));
+  g.computeVertexNormals();
+  return g;
+}
+
+function wrap180(d) { while (d > 180) d -= 360; while (d <= -180) d += 360; return d; }
+
+const _qa = new THREE.Quaternion();
+function applyArmPose(r) {
+  r.j1.rotation.z = wrap180(r.rot) * Math.PI / 180;
+  r.j2.quaternion.copy(r.q2z).multiply(_qa.setFromAxisAngle(r.axis2, r.swing * Math.PI / 180));
+  r.j3.position.copy(r.p3).addScaledVector(r.extDir, r.ext);
+  // 托举点钉在点云上（它的真实坐标），不跟着臂端跑；臂端只负责去够它
+  if (r.tipObj && r.anchor) {
+    const p = tipWorld(r);
+    r.tipObj.position.copy(p);
+  }
+}
+
+const _tipV = new THREE.Vector3();
+function tipWorld(r) {
+  if (!r.anchor) return null;
+  r.anchor.updateWorldMatrix(true, false);
+  _tipV.setFromMatrixPosition(r.anchor.matrixWorld);
+  return root.worldToLocal(_tipV);
+}
+
+function poseOf(r) {
+  const a = r.arm;
+  const on = !!a.reachable && a.j1_alg != null;
+  return {
+    rot: on ? a.j1_alg : 0,
+    swing: on ? a.j2_alg : 0,
+    ext: on ? a.j3_alg : 0
+  };
+}
+
+function num(v, d) { return Number.isFinite(v) ? (Math.abs(v) < 0.05 ? 0 : v).toFixed(d) : '0'; }
+
+function buildAngleUI() {
+  const wrap = document.getElementById('armIn');
+  wrap.innerHTML =
+    `<div class="r3 head"><span></span><span>旋转°</span><span>摆动°</span><span>伸缩cm</span></div>` +
+    ARMS.map(r => {
+      const a = r.arm;
+      return `<div class="r3">
+        <span class="lb">臂${a.id}${a.reachable ? '' : ' <em>无料</em>'}</span>
+        <label class="cell"><input type="number" id="ir${a.id}" step="1" value="${num(r.rot, 2)}"><i>°</i></label>
+        <label class="cell"><input type="number" id="is${a.id}" step="0.5" value="${num(r.swing, 2)}"><i>°</i></label>
+        <label class="cell"><input type="number" id="ie${a.id}" step="0.1" value="${num(r.ext, 1)}"><i>cm</i></label>
+      </div>`;
+    }).join('');
+
+  const LIM = { rot: [-360, 360], swing: [-45, 45], ext: [-2, 2] };
+  const KEY = { ir: 'rot', is: 'swing', ie: 'ext' };
+  ARMS.forEach(r => {
+    Object.keys(KEY).forEach(pre => {
+      const key = KEY[pre];
+      const el = document.getElementById(pre + r.arm.id);
+      if (!el) return;
+      el.oninput = () => {
+        const v = parseFloat(el.value);
+        if (!Number.isFinite(v)) return;
+        r[key] = v;
+        applyArmPose(r);
+      };
+      el.onchange = () => {
+        const [lo, hi] = LIM[key];
+        const v = Math.max(lo, Math.min(hi, parseFloat(el.value) || 0));
+        r[key] = v;
+        el.value = key === 'ext' ? v.toFixed(1) : v.toFixed(2);
+        applyArmPose(r);
+      };
+    });
+  });
+  document.getElementById('bBake').onclick = () => {
+    const FRAMES = 48;                     // 约 0.8s（16ms 一步）
+    const from = ARMS.map(r => ({ rot: r.rot, swing: r.swing, ext: r.ext }));
+    const setInputs = (r, exact) => {
+      const rEl = document.getElementById('ir' + r.arm.id);
+      const sEl = document.getElementById('is' + r.arm.id);
+      const eEl = document.getElementById('ie' + r.arm.id);
+      if (rEl) rEl.value = exact ? '0.00' : r.rot.toFixed(2);
+      if (sEl) sEl.value = exact ? '0.00' : r.swing.toFixed(2);
+      if (eEl) eEl.value = exact ? '0.0' : r.ext.toFixed(1);
+    };
+    let f = 0;
+    const step = () => {
+      f++;
+      const k = Math.min(1, f / FRAMES);
+      const e = 1 - Math.pow(1 - k, 3);    // ease-out，先快后慢
+      ARMS.forEach((r, i) => {
+        r.rot   = from[i].rot   * (1 - e);
+        r.swing = from[i].swing * (1 - e);
+        r.ext   = from[i].ext   * (1 - e);
+        applyArmPose(r);
+        setInputs(r, false);
+      });
+      if (f < FRAMES) return;
+      clearInterval(iv);
+      ARMS.forEach(r => {                  // 收尾：精确落到 0
+        r.rot = 0; r.swing = 0; r.ext = 0;
+        applyArmPose(r); setInputs(r, true);
+      });
+    };
+    const iv = setInterval(step, 16);
+    step();
+  };
+}
+
+async function main() {
+  const geos = {};
+  for (const k of ['base_link', '1_Link', '2_Link', '3_Link']) {
+    geos[k] = await buildGeometry(D.meshes[k]);
+  }
+
+  const I4 = new THREE.Matrix4();
+
+  const refA = D.arm0;
+  const refT0 = new THREE.Matrix4().makeTranslation(refA.base[0], refA.base[1], 0).invert();
+  const mBref = new THREE.Matrix4().fromArray(refA.mats.base_link);
+  const rB = refT0.clone().multiply(mBref);
+  const r1 = new THREE.Matrix4().fromArray(refA.mats['1_Link']);
+  const r2 = new THREE.Matrix4().fromArray(refA.mats['2_Link']);
+  const r3 = new THREE.Matrix4().fromArray(refA.mats['3_Link']);
+  const CANON_BASE = rB.clone();
+  // 000 初始姿态的摆正角：CAD 里整条臂相对模块（托盘）边是斜着装进坐标系的，
+  // base_link 平板长轴实测 +18.90°，整臂绕自身基点转 -18.9° 后底座边与模块边平行。
+  // 三关节全 0 时即「000 姿态」；这一层只影响朝向，不改任何关节的相对关系。
+  const ARM_ALIGN_DEG = -18.9;
+  const ARM_ALIGN_RAD = ARM_ALIGN_DEG * Math.PI / 180;
+  const CANON_L1 = mBref.clone().invert().multiply(r1);
+  const CANON_J2 = r1.clone().invert().multiply(r2);
+  const CANON_J3 = r2.clone().invert().multiply(r3);
+  const CANON_P3 = new THREE.Vector3();
+  const CANON_Q2 = new THREE.Quaternion();
+  const CANON_Q3 = new THREE.Quaternion();
+  CANON_J2.decompose(new THREE.Vector3(), CANON_Q2, new THREE.Vector3());
+  CANON_J3.decompose(CANON_P3, CANON_Q3, new THREE.Vector3());
+  const AXIS2 = new THREE.Vector3(0, 1, 0);
+  const EXT_DIR = new THREE.Vector3(0, 0, 1).applyQuaternion(CANON_Q3);
+  const TIP_LOCAL = refA.alpha
+    ? new THREE.Vector3().fromArray(refA.alpha).applyMatrix4(r3.clone().invert())
+    : new THREE.Vector3(0, 0, 5.95);
+
+  const CY = D.module ? D.module.size_y / 2 : 25;
+  root.position.set(-CX, -CZ, CY);
+
+  // ---------- 模块托盘 ----------
+  const MX = D.module.size_x, MY = D.module.size_y;
+  const MODS = D.modules || [{ id: 11, origin: [0, 0] }];
+  for (const M of MODS) {
+    const OX = M.origin[0], OY = M.origin[1];
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(MX, MY),
+      new THREE.MeshStandardMaterial({ color: 0x1b2430, metalness: 0.1, roughness: 0.95, transparent: true, opacity: 0.72, side: THREE.DoubleSide }));
+    floor.position.set(OX + MX / 2, OY + MY / 2, 0.05);
+    modGroup.add(floor);
+    const H = 1.2;
+    const corners = [[OX,OY],[OX+MX,OY],[OX+MX,OY+MY],[OX,OY+MY],[OX,OY]];
+    const v = [];
+    for (let i = 0; i < 4; i++) {
+      const [x1,y1] = corners[i], [x2,y2] = corners[i+1];
+      v.push(x1,y1,0, x2,y2,0); v.push(x1,y1,H, x2,y2,H); v.push(x1,y1,0, x1,y1,H);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
+    modGroup.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x3b7dd8, transparent: true, opacity: 0.85 })));
+    const lb = makeText('模块 ' + M.id, 2.0, '#4a7fd4');
+    lb.position.set(OX + MX / 2, OY - 2.6, 1.0);
+    modGroup.add(lb);
+  }
+
+  // ---------- 分带 ----------
+  const B = D.bands || [0, 10, 20, 30, 40, 50];
+  for (const MM of MODS)
+  for (let i = 0; i < B.length - 1; i++) {
+    const y0 = B[i], y1 = B[i + 1];
+    const plane = new THREE.Mesh(new THREE.PlaneGeometry(MX, y1 - y0),
+      new THREE.MeshBasicMaterial({ color: i % 2 ? 0x58a6ff : 0x7ee7c7, transparent: true, opacity: i % 2 ? 0.07 : 0.15, side: THREE.DoubleSide, depthWrite: false }));
+    plane.position.set(MM.origin[0] + MX / 2, MM.origin[1] + (y0 + y1) / 2, 0.09);
+    bandGroup.add(plane);
+    if (i > 0) {
+      const g = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(MM.origin[0], MM.origin[1] + y0, 0.1),
+        new THREE.Vector3(MM.origin[0] + MX, MM.origin[1] + y0, 0.1)]);
+      const l = new THREE.Line(g, new THREE.LineDashedMaterial({ color: 0xd29922, dashSize: 0.55, gapSize: 0.4, transparent: true, opacity: 0.55 }));
+      l.computeLineDistances();
+      bandGroup.add(l);
+    }
+  }
+
+  // ---------- 点云 ----------
+  const PICK_PTS = [];            // 托举点坐标：就是点云里那个点，单独染红显示
+  window._pickLabels = [];        // 托举点小字标签，供「点大小」滑块统一缩放
+  const nPts = D.points.length;
+  if (nPts) {
+    const pos = new Float32Array(nPts * 3), col = new Float32Array(nPts * 3);
+    const zmin = D.bbox.min[2], zmax = D.bbox.max[2];
+    const cA = new THREE.Color(0x1f6feb), cB = new THREE.Color(0x58c7ff), cC = new THREE.Color(0xff9a3d);
+    const tmp = new THREE.Color();
+    for (let i = 0; i < nPts; i++) {
+      const p = D.points[i];
+      pos[i*3] = p[0]; pos[i*3+1] = p[1]; pos[i*3+2] = p[2];
+      const t = Math.pow((p[2] - zmin) / (zmax - zmin || 1), 0.7);
+      if (t < 0.5) tmp.copy(cA).lerp(cB, t * 2); else tmp.copy(cB).lerp(cC, (t - 0.5) * 2);
+      col[i*3] = tmp.r; col[i*3+1] = tmp.g; col[i*3+2] = tmp.b;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    const m = new THREE.PointsMaterial({ size: (parseFloat(new URLSearchParams(location.search).get('ps')) || 0.22), vertexColors: true, sizeAttenuation: true });
+    window._ptMat = m;
+    cloudGroup.add(new THREE.Points(g, m));
+  }
+
+  // ---------- 机械臂 ----------
+  D.arms.forEach((a) => {
+    const mat = (a.reachable ? matSolid : matIdle).clone();
+    mat.emissive = new THREE.Color(0x000000);
+
+    const addLink = (parent, geo, rel) => {
+      const body = new THREE.Mesh(geo, mat);
+      body.userData.body = true;
+      body.matrixAutoUpdate = false;
+      body.matrix.copy(rel);
+      parent.add(body);
+      const wf = new THREE.Mesh(geo, matWire);
+      wf.userData.isWire = true;
+      wf.visible = false;
+      wf.matrixAutoUpdate = false;
+      wf.matrix.copy(rel);
+      parent.add(wf);
+    };
+
+    // 摆正层：整条臂（底座+立柱+横臂+伸缩杆）绕自己的基点一起转，定出 000 姿态
+    const alignGrp = new THREE.Group();
+    alignGrp.position.set(a.base[0], a.base[1], 0);
+    alignGrp.rotation.z = ARM_ALIGN_RAD;
+    armGroup.add(alignGrp);
+
+    const j1 = new THREE.Group();
+    alignGrp.add(j1);
+
+    const baseGrp = new THREE.Group();
+    // 底座拧死在托盘上：只吃摆正角，绝不跟着 j1 转
+    baseGrp.position.set(a.base[0], a.base[1], 0);
+    baseGrp.rotation.z = ARM_ALIGN_RAD;
+    armGroup.add(baseGrp);
+    addLink(baseGrp, geos.base_link, CANON_BASE);
+
+    const g1 = new THREE.Group();
+    g1.matrixAutoUpdate = false;
+    g1.matrix.copy(CANON_BASE).multiply(CANON_L1);
+    j1.add(g1);
+    addLink(g1, geos['1_Link'], I4);
+
+    const j2 = new THREE.Group();
+    CANON_J2.decompose(j2.position, j2.quaternion, j2.scale);
+    g1.add(j2);
+    addLink(j2, geos['2_Link'], I4);
+
+    const j3 = new THREE.Group();
+    j3.position.copy(CANON_P3); j3.quaternion.copy(CANON_Q3);
+    j2.add(j3);
+    addLink(j3, geos['3_Link'], I4);
+
+    const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 0.95, 0.5, 22), matGrip);
+    grip.rotation.x = Math.PI / 2;
+    grip.position.set(0, 0, 5.95 + 0.25);
+    j3.add(grip);
+
+    const foot = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 2.6, 0.12, 40),
+      new THREE.MeshBasicMaterial({ color: a.reachable ? 0x2f6fed : 0x565e6a, transparent: true, opacity: 0.35 }));
+    foot.rotation.x = Math.PI / 2;
+    foot.position.set(0, 0, 0.06);
+    baseGrp.add(foot);
+
+    const q2z = CANON_Q2.clone();
+    const axis2 = AXIS2.clone();
+    const extDir = EXT_DIR.clone();
+
+    const anchor = new THREE.Group();
+    anchor.position.copy(TIP_LOCAL);
+    j3.add(anchor);
+
+    const rec = {
+      arm: a, j1, j2, j3, anchor, q2z, p3: j3.position.clone(),
+      axis2, extDir, rot: 0, swing: 0, ext: 0, bodyMat: mat,
+      tipObj: null, pickMarker: null
+    };
+    ARMS.push(rec);
+
+    if (a.reachable && a.alpha) {
+      const pos = new THREE.Vector3(a.alpha[0], a.alpha[1], a.alpha[2]);
+      PICK_PTS.push(pos.x, pos.y, pos.z);   // 待会儿统一染成红点，不另画球
+      const mk = makePickMarker('托举点' + a.id, pos);
+      if (mk.ball) pickGroup.add(mk.ball);
+      pickGroup.add(mk.label);
+      rec.pickMarker = mk;
+    }
+
+    labelGroup.add(makeLabel(String(a.id), new THREE.Vector3(a.base[0], a.base[1] - 4.2, 2.6)));
+  });
+
+  // 托举点落在点云上的那几个点，染成红色；大小跟着「点大小」滑块一起变
+  if (PICK_PTS.length) {
+    const pg = new THREE.BufferGeometry();
+    pg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(PICK_PTS), 3));
+    const pm = new THREE.PointsMaterial({
+      size: 0.22 * PICK_DOT_SCALE, color: 0xff2a3d, sizeAttenuation: true,
+      depthTest: false            // 不被周围点云遮住，保证这个点始终看得见
+    });
+    window._pickMat = pm;
+    const ppts = new THREE.Points(pg, pm);
+    ppts.renderOrder = 9;         // 在点云之上、文字标签（11）之下
+    pickGroup.add(ppts);
+  }
+
+  // 表格
+  const tb = document.getElementById('tbody');
+  tb.innerHTML = D.arms.map(a => {
+    const st = a.reachable ? '<span class="tag ok">可达</span>'
+      : (a.strategy === 'no_material' ? '<span class="tag idle">无料</span>' : '<span class="tag no">不可达</span>');
+    const fmt = (v, d = 2) => (v === null || v === undefined) ? '–' : Number(v).toFixed(d);
+    return `<tr><td>臂${a.id}</td><td>${a.base[1].toFixed(1)}</td><td data-st="${a.id}">${st}</td>
+      <td>${a.reachable ? fmt(a.j1_alg) : '–'}</td>
+      <td>${a.reachable ? fmt(a.j2_alg) : '–'}</td>
+      <td>${a.reachable ? fmt(a.j3_alg, 1) : '–'}</td></tr>`;
+  }).join('');
+
+  const bb = D.bbox;
+  document.getElementById('mBbox').textContent =
+    `${(bb.max[0]-bb.min[0]).toFixed(1)} × ${(bb.max[1]-bb.min[1]).toFixed(1)} × ${(bb.max[2]-bb.min[2]).toFixed(1)} cm`;
+  document.getElementById('subline').textContent =
+    `${MODS.length} 模块 · ${D.arms.length} 臂 · 模块 ${MX}×${MY}cm`;
+
+  document.getElementById('load').style.display = 'none';
+
+  ARMS.forEach(r => {
+    const p = poseOf(r);
+    r.rot = p.rot; r.swing = p.swing; r.ext = p.ext;
+  });
+
+  buildAngleUI();
+  ARMS.forEach(r => applyArmPose(r));
+  layout();
+  (()=>{const P=new URLSearchParams(location.search);const apply=()=>{if(!ARMS.length)return;const q=(P.get('dir')||'20,54,36').split(',').map(Number);fitCamera(new THREE.Vector3(q[0],q[1],q[2]));const zm=parseFloat(P.get('zoom')||'0');if(zm>0){const t=controls.target.clone();camera.position.copy(t).add(camera.position.clone().sub(t).multiplyScalar(zm));controls.update();}};setTimeout(apply,3000);setTimeout(apply,9000);setTimeout(apply,16000);})();
+  requestAnimationFrame(() => layout(true));
+  animate();
+}
+
+// ---------- 交互 ----------
+const $ = (id) => document.getElementById(id);
+$('cArm').onchange = e => armGroup.visible = e.target.checked;
+$('cMod').onchange = e => modGroup.visible = e.target.checked;
+$('cBand').onchange = e => bandGroup.visible = e.target.checked;
+$('cPts').onchange = e => cloudGroup.visible = e.target.checked;
+$('cPick').onchange = e => pickGroup.visible = e.target.checked;
+$('cLabel').onchange = e => labelGroup.visible = e.target.checked;
+$('cWire').onchange = e => {
+  armGroup.traverse(o => {
+    if (!o.isMesh) return;
+    if (o.userData.isWire) o.visible = e.target.checked;
+    else if (o.userData.body) o.visible = !e.target.checked;
+  });
+};
+$('rPt').oninput = e => {
+  const v = parseFloat(e.target.value);
+  $('vPt').textContent = v.toFixed(2);
+  if (window._ptMat) window._ptMat.size = v;
+  if (window._pickMat) window._pickMat.size = v * PICK_DOT_SCALE;
+  // 托举点的小字跟着一起放大 / 缩小（以默认 0.22 为 1 倍）；
+  // 限幅 0.6~1.8 倍：缩太小时字会糊成一团看不清，放太大又会盖住工件
+  const k = Math.min(1.8, Math.max(0.6, v / 0.22));
+  if (window._pickLabels) {
+    for (const sp of window._pickLabels) {
+      const h = 0.85 * k;
+      sp.scale.set(h * sp.userData.aspect, h, 1);
+    }
+  }
+};
+
+let autoR = false;
+$('vRot').onclick = e => { autoR = !autoR; controls.autoRotate = autoR; e.target.classList.toggle('on', autoR); };
+$('vHome').onclick = () => fitCamera(HOME_CAM);
+$('vTop').onclick = () => fitCamera(new THREE.Vector3(0, 1, 0.0008));
+$('vSide').onclick = () => fitCamera(new THREE.Vector3(1, 0.09, 0.0008));
+
+addEventListener('resize', () => layout(true));
+addEventListener('orientationchange', () => setTimeout(layout, 150));
+
+function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+  renderer.setClearColor(0x0b0f14, 1);
+  renderer.setScissorTest(false);
+  renderer.clear();
+  renderer.setScissorTest(true);
+  renderer.render(scene, camera);
+}
+
+(async () => {
+  try {
+    D = await fetchScene();
+    await main();
+  } catch (err) {
+    document.getElementById('load').innerHTML =
+      '<div style="color:#f85149;max-width:80%;text-align:center">场景加载失败：' + err.message + '（请确认渲染节点已启动，且三节点已下发数据）</div>';
+    console.error(err);
+  }
+})();
+</script>
+</body>
+</html>
