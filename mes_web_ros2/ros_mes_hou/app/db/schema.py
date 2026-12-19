@@ -317,6 +317,13 @@ def _rebuild(conn, plan, dialect, allow_drop_columns=False):
         conn.execute("INSERT INTO %s (%s) SELECT %s FROM %s" % (tmp, cols, cols, name))
     else:
         logger.warning("表 %s 与原表无同名列，重建后数据为空", name)
+    if dialect.name == "sqlite" and table.dialect_options["sqlite"]["autoincrement"]:
+        # 复制现有行只能恢复现存最大主键。保留已删除记录占过的编号，避免配置 ID 被复用。
+        conn.execute(
+            "UPDATE sqlite_sequence SET seq = max(seq, coalesce("
+            "(SELECT seq FROM sqlite_sequence WHERE name = ?), 0)) WHERE name = ?",
+            (name, tmp),
+        )
     conn.execute("DROP TABLE %s" % name)
     conn.execute("ALTER TABLE %s RENAME TO %s" % (tmp, name))
     # DROP TABLE 会带走索引，按 ORM 定义补回

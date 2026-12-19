@@ -640,6 +640,7 @@ class FineTuning(Base):
 
 class FineTuningConfig(Base):
     __tablename__ = "Fine_tuning_config"
+    __table_args__ = {"sqlite_autoincrement": True}
 
     # 配置ID
     Fine_tuning_config_id = Column(Integer, primary_key=True, autoincrement=True, index=True, nullable=False)
@@ -647,8 +648,8 @@ class FineTuningConfig(Base):
     Module_id = Column(Integer, ForeignKey("Module.Module_id"), index=True, nullable=False)
     # 机械臂单元ID，机械臂的数据库主键，引用 Unit.Unit_id
     Unit_id = Column(Integer, ForeignKey("Unit.Unit_id"), index=True, nullable=False)
-    # 传感器ID，传感器的数据库主键，引用 Sensors.Sensor_id
-    Sensor_id = Column(Integer, ForeignKey("Sensors.Sensor_id"), index=True, nullable=False)
+    # 压力传感器的数据库主键，引用 Sensors.Sensor_id；未接入或模拟时允许无登记
+    Sensor_id = Column(Integer, ForeignKey("Sensors.Sensor_id"), index=True, nullable=True)
     # 配置JSON，保存微调页面参数
     Config_json = Column(Text, nullable=False)
     # 创建者ID，外键：Users.User_id
@@ -853,7 +854,7 @@ class RosDebugSettings(Base):
     Setting_id = Column(Integer, primary_key=True, nullable=False)
     # 配置版本，每次保存递增，用于通知前端刷新并作废旧会话
     Revision = Column(Integer, nullable=False, default=0, server_default=text("0"))
-    # 调试设置 JSON：rosbridge 地址、运动/图纸/急停执行模式、微调下发前检查开关（finetuning_preflight_enabled）等
+    # 调试设置 JSON：rosbridge 地址、运动/图纸/急停模式、压力反馈（pressure_mode）、微调下发前检查（finetuning_preflight_enabled）等
     Config_json = Column(Text, nullable=False)
 
     # 兼容现有 Python 调用方的属性名，数据库仅保留上面的 V2 列。

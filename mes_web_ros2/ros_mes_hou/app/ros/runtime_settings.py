@@ -19,6 +19,7 @@ from app.ros.control_session import session_manager
 class ConnectionSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ros_mode: Literal["real", "mock"] = "real"
+    pressure_mode: Literal["off", "mock", "real"] = "real"
     drawing_mode: Literal["skip", "real", "mock"] = "real"
     emergency_mode: Literal["real", "mock"] = "real"
     finetuning_preflight_enabled: StrictBool = True
@@ -29,6 +30,11 @@ class ConnectionSettings(BaseModel):
 
     @model_validator(mode="after")
     def validate_connections(self):
+        if self.ros_mode == "mock" and self.pressure_mode == "real":
+            # 旧配置只有一条反馈通道。显式要求真实压力时不能悄悄换成模拟值。
+            if "pressure_mode" in self.model_fields_set:
+                raise ValueError("接收真实压力需要先将 ROS 通信与微调设为真实")
+            self.pressure_mode = "mock"
         if (self.ros_mode == "real" or self.drawing_mode == "real") and self.emergency_mode != "real":
             raise ValueError("真实微调或图纸下发必须使用真实急停")
         for field in ("ros_url", "drawing_ros_url", "emergency_ros_url", "pointcloud_url"):
@@ -78,8 +84,13 @@ class RuntimeSettings:
                 raise HTTPException(409, "配置已在其他窗口更新，请重新读取后修改")
             if self._operations or db.query(models.FineTuningBatch).filter(models.FineTuningBatch.target_key.is_not(None)).first():
                 raise HTTPException(409, "存在进行中或待核实操作，请先处理完成再修改连接")
+            changes = {**self._config.model_dump(), **request.changes}
+            # 旧客户端只切换 ROS 总开关时沿用旧模拟语义，独立选择的 off 不变。
+            if (request.changes.get("ros_mode") == "mock" and "pressure_mode" not in request.changes
+                    and self._config.pressure_mode == "real"):
+                changes["pressure_mode"] = "mock"
             try:
-                config = ConnectionSettings.model_validate({**self._config.model_dump(), **request.changes})
+                config = ConnectionSettings.model_validate(changes)
             except ValidationError as exc:
                 raise HTTPException(422, str(exc)) from exc
             revision = self._revision + 1

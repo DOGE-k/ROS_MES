@@ -1,9 +1,11 @@
 import request from '@/utils/request';
 
 export type ConnectionMode = 'real' | 'mock';
+export type PressureMode = 'off' | ConnectionMode;
 export interface ConnectionSettings {
   revision: number;
   ros_mode: ConnectionMode;
+  pressure_mode: PressureMode;
   drawing_mode: ConnectionMode | 'skip';
   emergency_mode: ConnectionMode;
   finetuning_preflight_enabled: boolean;

@@ -1087,11 +1087,21 @@ class RosbridgeTransport(RosDispatcher):
 
     async def stream_feedback(self) -> AsyncIterator[Dict[str, Any]]:
         from app.ros.runtime_settings import runtime_settings
+        pressure_mode = self.connection_settings["pressure_mode"]
+        simulated = self.client.execution_mode == "mock"
         async for feedback in self.client.stream_feedback():
             if runtime_settings.snapshot()["revision"] != self.revision:
                 yield {"data_type": "config_changed", "message": "连接配置已变更，请重新确认机械臂"}
                 return
-            yield {**feedback, "simulated": self.client.execution_mode == "mock", "connection_revision": self.revision}
+            # 只过滤瞬时压力（含保留 raw 的异常帧）。失压告警、均值和轴反馈独立转发。
+            # 真实运动配模拟压力时，示例读数由页面展示，不能给整条连接打模拟标记。
+            kind = feedback.get("data_type")
+            if kind == "pressure_sensor" or (
+                kind == "unknown" and feedback.get("topic") == self.profile.topics["feedback_sensor"]
+            ):
+                if pressure_mode != self.client.execution_mode or (not simulated and feedback.get("simulated")):
+                    continue
+            yield {**feedback, "simulated": simulated, "connection_revision": self.revision}
 
     async def trigger_emergency_stop(self) -> bool:
         return await self.emergency_client.publish_softstop()

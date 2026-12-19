@@ -8,6 +8,7 @@ from threading import RLock
 
 from app.core.config import settings
 from app.ros.base import RosbridgeError
+from app.ros2_contract import EntityKind, device_id_for
 
 
 class MockRobot:
@@ -17,7 +18,7 @@ class MockRobot:
         self.generation = 0
         self._lock = RLock()
 
-    def telemetry(self, segs):
+    def telemetry(self, segs, *, ros2=False):
         with self._lock:
             events = []
             for seg in segs:
@@ -31,7 +32,8 @@ class MockRobot:
                          "module_id": seg, "device_id": axis, "position": self.positions.get((seg, axis), 0), "position_valid": True},
                     ])
                 for arm in range(1, 6):
-                    events.append({"data_type": "pressure_sensor", "module_id": seg, "device_id": 20 + arm,
+                    sensor = device_id_for(arm, EntityKind.PRESSURE) if ros2 else 20 + arm
+                    events.append({"data_type": "pressure_sensor", "module_id": seg, "device_id": sensor,
                                    "position": 0.5, "position_valid": True})
             return events
 
@@ -112,7 +114,7 @@ class MockRosClient:
                 events = []
                 while not queue.empty():
                     events.append(queue.get_nowait())
-                for event in events + self.robot.telemetry(segs):
+                for event in events + self.robot.telemetry(segs, ros2=self.profile.name == "ros2"):
                     yield {**event, "simulated": True, "module_id_space": "seg", "time_id": time.time()}
                 await asyncio.sleep(0.05)
         finally:

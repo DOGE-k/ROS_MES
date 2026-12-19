@@ -3,7 +3,7 @@ export const FEEDBACK_FIELDS = [
   'swing_angle', 'rotation_angle', 'x', 'y', 'z',
 ] as const;
 export type FeedbackField = typeof FEEDBACK_FIELDS[number];
-export type FeedbackStatus = 'waiting' | 'current' | 'history' | 'stale' | 'simulated';
+export type FeedbackStatus = 'waiting' | 'current' | 'history' | 'stale' | 'simulated' | 'off';
 export type FeedbackMark = { receivedAt: number | null; historical: boolean };
 
 export function emptyFeedbackMarks(): Record<FeedbackField, FeedbackMark> {
@@ -40,5 +40,5 @@ export function feedbackStatus(mark: FeedbackMark, now: number, timeout: number,
 
 export const FEEDBACK_STATUS_LABELS: Record<FeedbackStatus, string> = {
   waiting: '等待反馈', current: '实时反馈', history: '历史缓存 · 等待新反馈',
-  stale: '数据已过期', simulated: '模拟数据',
+  stale: '数据已过期', simulated: '模拟数据', off: '未接入',
 };

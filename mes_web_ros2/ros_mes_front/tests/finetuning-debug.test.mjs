@@ -32,6 +32,8 @@ const tuningTotals = evaluate(read('../src/api/tuningTotals.ts'), {});
 const { descriptor } = parse(read('../src/components/Main/ModulePage/FineTuningPage.vue'));
 const bindings = `Object.assign(module.exports, {
   isReady, busy, loading, initConfig, draftInitConfig, initDialogVisible,
+  pressureMode, pressureRegistration, pressureNotice, pressureSaveBlocked, retryPressureRegistration,
+  feedbackSimulated,
   armList, armProfiles, armIdList, selectedArmRowId, imuFeedback, pointCloudViews,
   confirmInitConfig, handleArmSwitch, handleSaveConfig, confirmAdjustments, calibrateMode,
   batchState, pollBatch, interruptBatch, acknowledgeBatch, openConfiguration, connectionChanged, resetControlState,
@@ -76,6 +78,15 @@ const DEFAULT_V2_UNITS = [
   { Unit_id: ARM2_ROW_ID, Module_id: 0, Arm_id: ARM2_ID },
 ];
 
+const pressureRow = (overrides = {}) => ({
+  Sensor_id: 106, Module_id: 0, Arm_id: 21, Device_id: 31, Unit_address: 0,
+  Sensor_descript: '压力传感器', Is_read: 1, Del_flag: false, ...overrides,
+});
+const pressureFrame = (overrides = {}) => ({
+  data_type: 'pressure_sensor', module_id_space: 'seg', module_id: 0, device_id: 31,
+  position: 1.2, position_valid: true, simulated: false, ...overrides,
+});
+
 function batch(overrides = {}) {
   return { id: 'batch-test', request_id: 'request-test', module_id: 0, unit_id: ARM1_ID, seg: 0,
     status: 'executing', target_locked: true, message: 'waiting', steps: [
@@ -114,11 +125,18 @@ function setup(t, options = {}) {
       if (options.failDrawings) throw new Error('drawing service unavailable');
       return { data: options.noDrawings ? [] : options.drawings || [{ drawingId: 7, drawingName: 'drawing' }] };
     },
-    async getSensorsByUnitApi(rowId) {
+    async getSensorsByUnitApi(rowId, suppressErrorMessage) {
+      (calls.sensorRequests ??= []).push({ rowId, suppressErrorMessage });
+      if (options.sensors) return options.sensors(rowId);
       if (options.noSensors) return { data: [] };
-      const matched = units.find(u => Number(u.Unit_id ?? u.id) === Number(rowId));
-      const armIdx = matched ? encoding.armIndexFromUnitId(Number(matched.Arm_id ?? matched.Unit_ID)) : 1;
-      return { data: [{ id: 100 + rowId, sensor_ID: 30 + (armIdx || 1), Unit_address: 0 }] };
+      const allUnits = options.unitsByDevice ? Object.values(options.unitsByDevice).flat() : units;
+      const matched = allUnits.find(u => Number(u.Unit_id ?? u.id) === Number(rowId));
+      if (!matched) return { data: [] };
+      const armId = Number(matched.Arm_id ?? matched.Unit_ID);
+      return { code: 200, data: [pressureRow({
+        Sensor_id: 100 + rowId, Module_id: matched.Module_id ?? 0, Arm_id: armId,
+        Device_id: 30 + encoding.armIndexFromUnitId(armId),
+      })] };
     },
     async createModule(payload) {
       calls.confirms.push(payload);
@@ -200,7 +218,8 @@ function setup(t, options = {}) {
       return { data: options.drawingMode === 'mock' ? [{ drawingId: null, drawingName: '内置模拟图纸', drawingSource: 'builtin_mock' }, ...result.data] : result.data };
     } },
     '@/api/connectionSettings': { async getConnectionSettings() { return { data: {
-      revision: 0, drawing_mode: settings.skipDrawingBinding ? 'skip' : options.drawingMode || 'real',
+      revision: options.connectionRevision ?? 0, drawing_mode: settings.skipDrawingBinding ? 'skip' : options.drawingMode || 'real',
+      ros_mode: options.rosMode ?? 'real', pressure_mode: options.pressureMode,
       finetuning_preflight_enabled: options.preflightEnabled,
     } }; } },
     '@/api/noRosDebug': { noRosDebug: Boolean(options.noRosDebug) },
@@ -1733,14 +1752,14 @@ test('debug arm switching preserves independent state and uses the correct busin
   const h = setup(t, { debug: true });
   await enter(h, [ARM1_ROW_ID, ARM2_ROW_ID]);
   h.calls.sockets[0].receive({ module_id: 0, data_type: 'rotation_axis_encoder', device_id: 1, position: 10 });
-  h.calls.sockets[0].receive({ module_id: 0, data_type: 'pressure_sensor', device_id: 21, position: 2.5 });
+  h.calls.sockets[0].receive(pressureFrame({ position: 2.5 }));
   h.calls.sockets[0].receive({ module_id: 0, data_type: 'imu_pose', device_id: 21, x: 1.5, y: 2, z: 3 });
   h.page.armList.device[0].adjust = 3;
   await h.page.handleArmSwitch(ARM2_ROW_ID);
   assert.equal(h.page.isReady.value, true);
   assert.equal(h.page.initConfig.sensorId, 32);
   h.calls.sockets[0].receive({ module_id: 0, data_type: 'rotation_axis_encoder', device_id: 4, position: 20 });
-  h.calls.sockets[0].receive({ module_id: 0, data_type: 'pressure_sensor', device_id: 21, position: 99 });
+  h.calls.sockets[0].receive(pressureFrame({ position: 99 }));
   assert.equal(h.page.armList.device[3].current, 0);
   await h.page.handleSaveConfig();
   assert.equal(h.calls.saves[0].sensor_id, 32);
@@ -1750,11 +1769,14 @@ test('debug arm switching preserves independent state and uses the correct busin
   assert.equal(h.page.armList.device[0].current, 10);
   assert.equal(h.page.armList.device[0].adjust, 3);
   assert.equal(h.page.armList.device[3].current, 2.5);
+  assert.equal(h.page.fieldStatus('pressure'), 'history');
+  assert.deepEqual(h.calls.sensorRequests.map(s => s.rowId), [ARM1_ROW_ID, ARM2_ROW_ID, ARM1_ROW_ID]);
   assert.equal(h.page.initConfig.sensorId, 31);
   await h.page.handleSaveConfig();
   assert.equal(h.calls.saves[1].is_debug, true);
   assert.equal(h.calls.saves[1].drawing_id, null);
   assert.equal(h.calls.saves[1].sensor_id, 31);
+  assert.equal(h.calls.saves[1].devices[3].current, null);
   assert.equal(h.calls.saves[1].x, 1.5);
 });
 
@@ -1796,13 +1818,202 @@ test('command echoes cannot overwrite actual feedback and motion requests preven
   assert.equal(h.page.armList.device[0].current, 14);
 });
 
-test('a missing registered pressure sensor prevents saving with a fabricated sensor number', async t => {
+test('real pressure without registration only blocks save and offers an inline retry without repeated warnings', async t => {
   const h = setup(t, { debug: true, noSensors: true });
   await enter(h);
   assert.equal(h.page.isReady.value, true);
+  assert.equal(h.page.pressureSaveBlocked.value, true);
+  assert.equal(h.page.pressureRegistration.value, 'missing');
+  assert.match(h.page.pressureNotice.value, /未找到有效/);
+  await h.page.handleSaveConfig();
   await h.page.handleSaveConfig();
   assert.equal(h.calls.saves.length, 0);
-  assert.ok(h.warnings.some(text => text.includes('压力传感器')));
+  assert.equal(h.warnings.length, 0);
+  assert.equal(h.calls.sensorRequests.length, 1);
+  assert.equal(h.calls.sensorRequests[0].suppressErrorMessage, true);
+  h.options.noSensors = false;
+  await h.page.retryPressureRegistration();
+  assert.equal(h.calls.saves.length, 0);
+  assert.equal(h.page.pressureSaveBlocked.value, false);
+  await h.page.handleSaveConfig();
+  assert.equal(h.calls.saves[0].sensor_id, 31);
+  assert.equal(h.calls.saves[0].devices[3].current, null);
+});
+
+test('removing registration after binding stops repeated saves until a manual lookup succeeds', async t => {
+  const h = setup(t, { debug: true, save: async () => {
+    throw { response: { status: 422, data: { detail: '压力传感器未登记在指定模块/机械臂中' } } };
+  } });
+  await enter(h);
+  h.page.calibrateMode.value = true;
+  await h.page.handleSaveConfig();
+  assert.equal(h.page.pressureSaveBlocked.value, true);
+  assert.equal(h.page.pressureRegistration.value, 'missing');
+  assert.match(h.page.pressureNotice.value, /调试设置.*未接入/);
+  await h.page.handleSaveConfig();
+  assert.equal(h.calls.saves.length, 1);
+  assert.equal(h.calls.sensorRequests.length, 1);
+  assert.equal(h.errors.length, 0);
+  await h.page.retryPressureRegistration();
+  assert.equal(h.page.pressureSaveBlocked.value, false);
+  assert.equal(h.calls.saves.length, 1);
+});
+
+test('unrelated validation errors do not invalidate sensor registration', async t => {
+  const h = setup(t, { debug: true, save: async () => {
+    throw { response: { status: 422, data: { detail: [{ msg: '图纸参数无效' }] } } };
+  } });
+  await enter(h);
+  await h.page.handleSaveConfig();
+  assert.equal(h.page.pressureSaveBlocked.value, false);
+  assert.deepEqual(h.errors, ['图纸参数无效']);
+});
+
+test('V2 registration uses the module, arm and protocol ID rather than the database key or a descriptive string', () => {
+  const registered = rows => encoding.registeredPressureId(rows, 0, 21);
+  assert.equal(registered([pressureRow()]), 31);
+  assert.equal(registered([{ sensor_ID: 31, Module_ID: 0, Unit_ID: 21, Unit_address: 0 }]), 31);
+  assert.equal(registered([{ sensor_ID: 31, Unit_address: 0 }]), 31);
+  assert.equal(registered([
+    pressureRow({ Device_id: 1, Sensor_id: 31 }), pressureRow({ Module_id: 1 }),
+    pressureRow({ Arm_id: 22 }), pressureRow({ Device_id: 32 }), pressureRow({ Del_flag: true }),
+    pressureRow({ Device_id: 21 }), pressureRow({ Module_id: null }),
+    { Device_id: 31, Sensor_descript: '压力传感器' }, { sensor_ID: 31, Unit_ID: 22 },
+    { sensor_ID: 31, Module_ID: 8 }, { sensor_ID: 0 }, null,
+  ]), null);
+  assert.equal(encoding.registeredPressureId([pressureRow({ Module_id: 14, Arm_id: 25, Device_id: 35 })], 14, 25), 35);
+});
+
+test('missing pressure mode follows the existing ROS mode and real pressure does not require a reading', async t => {
+  const h = setup(t, { debug: true });
+  await enter(h);
+  assert.equal(h.page.pressureMode.value, 'real');
+  h.page.calibrateMode.value = true;
+  await h.page.handleSaveConfig();
+  const payload = h.calls.saves[0];
+  assert.equal(payload.calibrated, true);
+  assert.equal(payload.sensor_id, 31);
+  assert.equal(payload.devices[3].sensor_id, 31);
+  assert.equal(payload.devices[3].device_id, 31);
+  assert.equal(payload.devices[3].current, null);
+  assert.equal(payload.feedback_state.pressure.status, 'waiting');
+  assert.equal(payload.feedback_state.pressure.age_ms, null);
+  const legacyMock = setup(t, { debug: true, rosMode: 'mock', noSensors: true });
+  await enter(legacyMock);
+  assert.equal(legacyMock.page.pressureMode.value, 'mock');
+  assert.equal(legacyMock.page.fieldStatus('pressure'), 'simulated');
+});
+
+for (const [pressureMode, status, current] of [['off', 'off', null], ['mock', 'simulated', 0.5]]) {
+  test(`${pressureMode} pressure is local, isolated from live axes and cannot hide a vacuum alarm`, async t => {
+    const h = setup(t, { debug: true, pressureMode, noSensors: true });
+    await enter(h);
+    assert.equal(h.calls.sensorRequests, undefined);
+    assert.equal(h.page.pressureSaveBlocked.value, false);
+    assert.equal(h.page.fieldStatus('pressure'), status);
+    h.page.applyFeedback({ module_id: 0, device_id: 1, data_type: 'rotation_axis_encoder', position: 8 });
+    h.page.applyFeedback(pressureFrame({ position: 99 }));
+    h.page.applyFeedback(pressureFrame({ position: 7, simulated: true }));
+    assert.equal(h.page.feedbackSimulated.value, false);
+    assert.equal(h.page.fieldStatus('rotation'), 'current');
+    assert.equal(h.page.feedbackMarks.pressure.receivedAt, null);
+    h.page.applyFeedback({ data_type: 'vacuum_loss_event', module_id: 0, device_id: 31, pressure_raw: 0, loss_threshold: 1 });
+    assert.match(h.page.deviceFaults.value[0].text, /失压/);
+    h.calls.sockets[0].close();
+    h.advance(20000);
+    assert.equal(h.page.fieldStatus('pressure'), status);
+    h.page.calibrateMode.value = true;
+    await h.page.handleSaveConfig();
+    const saved = h.calls.saves[0];
+    assert.equal(saved.calibrated, true);
+    assert.equal(saved.sensor_id, null);
+    assert.equal(saved.devices[3].device_id, null);
+    assert.equal(saved.devices[3].sensor_id, null);
+    assert.equal(saved.devices[3].current, current);
+    assert.equal(saved.feedback_state.pressure.status, status);
+    assert.equal(saved.feedback_state.pressure.age_ms, null);
+    assert.equal(saved.devices[0].raw_current, 8);
+    assert.equal(h.calls.adjusts.length, 0);
+  });
+}
+
+test('only legacy unit numbers use arm-level pressure feedback with a separate registered number', async t => {
+  const h = setup(t, {
+    debug: true, pressureMode: 'real', units: [{ id: ARM1_ROW_ID, Unit_ID: 32 }],
+    sensors: () => ({ data: [{ sensor_ID: 49, Unit_ID: 32, Module_ID: 0, Unit_address: 0 }] }),
+  });
+  await enter(h);
+  h.page.applyFeedback(pressureFrame());
+  assert.equal(h.page.fieldStatus('pressure'), 'waiting');
+  h.page.applyFeedback(pressureFrame({ device_id: 21 }));
+  await h.page.handleSaveConfig();
+  assert.equal(h.calls.saves[0].sensor_id, 49);
+  assert.equal(h.calls.saves[0].devices[3].current, 1.2);
+});
+
+test('real pressure accepts a zero reading only from the matching live device and expires it across reconnects', async t => {
+  const h = setup(t, { debug: true, pressureMode: 'real', connectionRevision: 4 });
+  await enter(h);
+  for (const wrong of [
+    { module_id: 1 }, { device_id: 32 }, { device_id: 21 }, { module_id_space: 'business' },
+    { connection_revision: 3 }, { simulated: true }, { position_valid: false }, { position: null },
+    { position: 'NaN' }, { position: false }, { data_type: 'pressure_average' },
+  ]) h.page.applyFeedback(pressureFrame(wrong));
+  assert.equal(h.page.fieldStatus('pressure'), 'waiting');
+  assert.equal(h.page.feedbackSimulated.value, false);
+  h.page.applyFeedback(pressureFrame({ position: 0, connection_revision: 4 }));
+  await h.page.handleSaveConfig();
+  assert.equal(h.calls.saves[0].devices[3].current, 0);
+  assert.equal(h.calls.saves[0].feedback_state.pressure.status, 'current');
+  h.calls.sockets[0].close();
+  assert.equal(h.page.fieldStatus('pressure'), 'stale');
+  h.advance(1500);
+  h.flushTimeouts();
+  h.calls.sockets.at(-1).onopen();
+  assert.equal(h.page.fieldStatus('pressure'), 'history');
+  h.page.applyFeedback(pressureFrame());
+  h.advance(10001);
+  await h.page.handleSaveConfig();
+  assert.equal(h.calls.saves[1].feedback_state.pressure.status, 'stale');
+  assert.equal(h.calls.saves[1].devices[3].current, null);
+});
+
+test('registration errors are distinct from missing devices, and a late retry cannot change another arm', async t => {
+  const pending = deferred();
+  const h = setup(t, { debug: true, sensors: async () => { throw new Error('offline'); } });
+  await enter(h, [ARM1_ROW_ID, ARM2_ROW_ID]);
+  assert.equal(h.page.pressureRegistration.value, 'error');
+  assert.match(h.page.pressureNotice.value, /查询.*失败/);
+  assert.equal(h.page.isReady.value, true);
+  h.options.sensors = rowId => rowId === ARM1_ROW_ID ? pending.promise :
+    { data: [pressureRow({ Arm_id: 22, Device_id: 32 })] };
+  const retry = h.page.retryPressureRegistration();
+  assert.equal(h.page.pressureRegistration.value, 'loading');
+  await h.page.retryPressureRegistration();
+  await h.page.handleSaveConfig();
+  assert.equal(h.calls.sensorRequests.length, 2);
+  assert.equal(h.calls.saves.length, 0);
+  await h.page.handleArmSwitch(ARM2_ROW_ID);
+  pending.resolve({ data: [pressureRow()] });
+  await retry;
+  assert.equal(h.page.initConfig.sensorId, 32);
+  await h.page.handleSaveConfig();
+  assert.equal(h.calls.saves[0].sensor_id, 32);
+});
+
+test('pressure settings changes invalidate stale sensor results and never reissue a save', async t => {
+  const h = setup(t, { debug: true, pressureMode: 'real', noSensors: true, connectionRevision: 4 });
+  await enter(h);
+  const pending = deferred();
+  h.options.sensors = () => pending.promise;
+  const retry = h.page.retryPressureRegistration();
+  h.page.connectionChanged({ detail: { revision: 5, pressure_mode: 'off' } });
+  pending.resolve({ data: [pressureRow()] });
+  await retry;
+  assert.equal(h.page.fieldStatus('pressure'), 'off');
+  assert.equal(h.page.initConfig.sensorId, 0);
+  assert.equal(h.page.isReady.value, false);
+  assert.equal(h.calls.saves.length, 0);
 });
 
 test('the current mode is fixed on entry and changed settings apply to the next entry', async t => {
@@ -1900,7 +2111,7 @@ test('axis, pressure and each IMU component have independent validity and freshn
   h.page.applyFeedback({ module_id: 0, device_id: 1, data_type: 'rotation_axis_encoder', position: 12 });
   assert.equal(h.page.loading.value, false);
   assert.equal(h.page.fieldStatus('pressure'), 'waiting');
-  h.page.applyFeedback({ module_id: 0, device_id: 21, data_type: 'pressure_sensor', position: 0 });
+  h.page.applyFeedback(pressureFrame({ position: 0 }));
   h.page.applyFeedback({ module_id: 0, device_id: 21, data_type: 'imu_pose', x: 4, y: null, z: 'invalid', swing_angle: 0 });
   assert.equal(h.page.fieldStatus('x'), 'current');
   assert.equal(h.page.fieldStatus('y'), 'waiting');
@@ -2305,6 +2516,31 @@ const snapshotOf = (rowId = ARM1_ROW_ID) => ({
       pressureSensorId: 31, feedbackMarks: {}, pointCloudViews: [], showPointCloudViews: false, batch: null, ackEvents: [],
     },
   },
+});
+
+test('held sessions recheck cached pressure IDs and ignore readings from inactive modes', async t => {
+  for (const [pressureMode, cachedId, noSensors, expectedId, expectedStatus] of [
+    ['real', 0, false, 31, 'waiting'], ['real', 31, true, 0, 'waiting'],
+    ['off', 31, false, 0, 'off'], ['mock', 31, false, 0, 'simulated'],
+  ]) {
+    const session = heldSession({ seg: 0 });
+    const snapshot = snapshotOf();
+    snapshot.armProfiles[ARM1_ROW_ID].pressureSensorId = cachedId;
+    snapshot.armProfiles[ARM1_ROW_ID].feedbackMarks.pressure = { receivedAt: 99, historical: false };
+    const h = setup(t, {
+      debug: true, pressureMode, noSensors,
+      localStorage: memoryStorage(SESSION_SETTINGS),
+      sessionStorage: memoryStorage({ 'mes.finetuning.session.snapshot.session-1': JSON.stringify(snapshot) }),
+      sessionState: () => ({ session, latest: session, reason: null }),
+      resume: () => ({ valid: true, reason: null, session }),
+    });
+    await h.mount();
+    assert.equal(h.page.initConfig.sensorId, expectedId);
+    assert.equal(h.page.fieldStatus('pressure'), expectedStatus);
+    assert.equal(h.page.pressureSaveBlocked.value, noSensors);
+    assert.equal(h.page.armList.device[0].current, 12);
+    assert.equal(h.calls.confirms.length, 0);
+  }
 });
 
 test('valid held session resumes without sending module confirm', async t => {

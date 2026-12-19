@@ -1,6 +1,8 @@
 """V2 Excel contract and writes with SQLite foreign-key enforcement enabled."""
 import json
 import asyncio
+import re
+import runpy
 from datetime import datetime
 from pathlib import Path
 import unittest
@@ -34,13 +36,19 @@ class V2ContractTest(unittest.TestCase):
                     column = table.c[field]
                     expected = {'int': 'INTEGER', 'bool': 'BOOLEAN'}.get(sql_type.lower(), sql_type.upper())
                     self.assertEqual(expected, str(column.type))
-                    # 保留原 Excel 快照，单独验证 2026-12-14 批准的可空性变化。
+                    # 保留原 Excel 快照，单独验证获批的可空性变化。
                     if (name, field) == ("Tasks_tracing", "Workflow_id"):
                         self.assertEqual((row, nullable), (70, False))
                         self.assertTrue(column.nullable)
                         self.assertIsNone(column.default)
                         self.assertEqual([fk.target_fullname for fk in column.foreign_keys],
                                          ["Workflows.Workflow_id"])
+                    elif (name, field) == ("Fine_tuning_config", "Sensor_id"):
+                        self.assertEqual((row, nullable), (242, False))
+                        self.assertTrue(column.nullable)
+                        self.assertIsNone(column.default)
+                        self.assertEqual([fk.target_fullname for fk in column.foreign_keys],
+                                         ["Sensors.Sensor_id"])
                     else:
                         self.assertEqual(nullable, column.nullable)
                     self.assertEqual('主键' in key, column.primary_key)
@@ -102,6 +110,40 @@ class V2ForeignKeyWritesTest(unittest.TestCase):
         with self.engine.connect() as c:
             self.assertEqual(0, c.scalar(select(self.module.c.Module_id)))
             self.assertEqual([], c.exec_driver_sql('PRAGMA foreign_key_check').all())
+
+    def test_pressure_fk_migration_preserves_snapshots_keys_and_sequence(self):
+        # 只取脚本的建表 DDL，在内存中复现原表。保留旧数据，含已删除的最高主键。
+        script = Path(__file__).resolve().parents[3] / "sqlite_create_ros2.py"
+        ddl = dict(runpy.run_path(str(script))["TABLES"])["Fine_tuning_config"]
+        old_ddl, count = re.subn(r"\bSensor_id\s+INTEGER,", "Sensor_id INTEGER NOT NULL,", ddl)
+        self.assertEqual(1, count)
+        table = models.FineTuningConfig.__table__
+        with self.engine.begin() as c:
+            table.drop(c)
+            c.exec_driver_sql(old_ddl)
+            for key in (7, 12):
+                c.execute(table.insert().values(Fine_tuning_config_id=key, Module_id=0, Unit_id=200,
+                          Sensor_id=300, Config_json='{"sensor_id":31}', Notes="原记录", Creator_id=1))
+            c.execute(table.delete().where(table.c.Fine_tuning_config_id == 12))
+            before = c.execute(select(table)).all()
+            self.assertFalse(next(col["nullable"] for col in inspect(c).get_columns(table.name)
+                                  if col["name"] == "Sensor_id"))
+        for _ in range(2):
+            self.assertEqual({"missing_tables": [], "tables": []}, ensure_schema(self.engine))
+        with self.engine.begin() as c:
+            self.assertEqual(before, c.execute(select(table)).all())
+            fks = {(fk["constrained_columns"][0], fk["referred_table"], fk["referred_columns"][0])
+                   for fk in inspect(c).get_foreign_keys(table.name)}
+            self.assertEqual({("Module_id", "Module", "Module_id"), ("Unit_id", "Unit", "Unit_id"),
+                              ("Sensor_id", "Sensors", "Sensor_id"), ("Creator_id", "Users", "User_id")}, fks)
+            self.assertEqual({i.name for i in table.indexes},
+                             {i["name"] for i in inspect(c).get_indexes(table.name)})
+            insert = table.insert().values(Module_id=0, Unit_id=200, Config_json="{}", Creator_id=1)
+            saved = c.execute(insert.values(Sensor_id=None))
+            self.assertGreater(saved.inserted_primary_key[0], 12)
+            with self.assertRaises(IntegrityError):
+                c.execute(insert.values(Sensor_id=999))
+            self.assertEqual([], c.exec_driver_sql("PRAGMA foreign_key_check").all())
 
     def test_config_uses_database_row_ids_and_keeps_request_hardware_identity(self):
         config = FineTuningConfigCreate(module_id=0, unit_id=21, sensor_id=31, device_id=1, devices=[])

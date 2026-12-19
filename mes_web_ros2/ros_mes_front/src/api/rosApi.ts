@@ -79,7 +79,7 @@ export function saveFineTuningConfigApi(data: {
 	module_id?: number;
 	device_id?: number;
 	unit_id?: number;
-	sensor_id?: number;
+	sensor_id?: number | null;
 	drawing_id?: number | null;
 	drawing_source?: 'database' | 'builtin_mock';
 	connection_revision?: number;
@@ -100,6 +100,8 @@ export function saveFineTuningConfigApi(data: {
 	return request<any, ApiResponse<FineTuningConfigItem>>({
 		url: '/finetuning/config',
 		method: 'post',
+		// 微调页负责登记失效提示及其余保存错误，避免同一失败弹两次。
+		suppressErrorMessage: true,
 		data
 	});
 }
@@ -722,9 +724,10 @@ export function createSensorApi(data: { sensor_ID?: number; Module_ID?: number; 
 	});
 }
 
-export function getSensorsByUnitApi(unitId: number) {
+export function getSensorsByUnitApi(unitId: number, suppressErrorMessage = false) {
 	return request<any, ApiResponse<any[]>>({
 		url: `/sensors/by_unit/${unitId}`,
+		suppressErrorMessage,
 		method: 'get'
 	});
 }

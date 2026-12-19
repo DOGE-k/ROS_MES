@@ -1,7 +1,7 @@
 # app/ros/normalizer.py
 """ROS 反馈消息归一化：把 rosbridge 收到的原始消息转成前端反馈形状。
 
-按连接的协议版本识别失压传感器。反馈方向的原始消息保留在 `raw` 字段里。
+按连接的协议版本识别瞬时压力和失压事件。反馈方向的原始消息保留在 `raw` 字段里。
 """
 from __future__ import annotations
 
@@ -16,7 +16,6 @@ from app.ros2_contract import ContractError, arm_of, parse_feedback
 
 # V2.1 三轴 device_id → 反馈标签
 #   旋转=关节1：1,4,7,10,13；摆动=关节2：2,5,8,11,14；伸缩=关节3：3,6,9,12,15
-#   压力/IMU 同为臂级 21~25，按话题区分（见 normalize_feedback_message）
 def _build_feedback_labels() -> Dict[int, tuple]:
     labels: Dict[int, tuple] = {}
     type_by_joint = {
@@ -28,8 +27,6 @@ def _build_feedback_labels() -> Dict[int, tuple]:
         for joint, (data_type, name) in type_by_joint.items():
             axis = (arm - 1) * 3 + joint + 1      # 三轴ID布局（臂1=1/2/3 … 臂5=13/14/15）
             labels[axis] = (data_type, f"臂{arm}{name}")
-    for arm in range(1, 6):
-        labels[20 + arm] = ("pressure_sensor", f"臂{arm}压力传感器")
     return labels
 
 
@@ -123,6 +120,7 @@ def normalize_feedback_message(
     msg = msg if isinstance(msg, dict) else {}
     device_id = _int_value(msg.get("device_id"))
     module_id = _int_value(msg.get("module_id"))
+    position_value = msg.get("position")
     data_type, feedback_type = "unknown", "unknown feedback"
     module_id_space = "unknown"
     arm = device_id - 20 if device_id is not None and 21 <= device_id <= 25 else None
@@ -162,13 +160,20 @@ def normalize_feedback_message(
     elif topic == topics["feedback_can_fault"]:
         data_type, feedback_type = "can_fault", "CAN 连接故障"
         module_id_space = "system"
-    # 臂级 21~25：IMU 话题识别为陀螺仪，其余按压力传感器
     elif topic == topics["feedback_imu"] and arm is not None:
         data_type, feedback_type = IMU_FEEDBACK_LABEL[0], f"臂{arm}陀螺仪姿态"
         module_id_space = "seg"
-    elif topic == topics["feedback_sensor"] and arm is not None:
-        data_type, feedback_type = FEEDBACK_LABELS[device_id]
-        module_id_space = "seg"
+    elif topic == topics["feedback_sensor"]:
+        if (profile or get_active_profile()).name == "ros2":
+            # 上行 SensorCmd 使用 31～35。严格校验原始报文，失败不能回退到旧臂号。
+            try:
+                position_value = parse_feedback("SensorCmd", msg).values["position"]
+                arm = arm_of(device_id)
+            except ContractError:
+                arm = None
+        if arm is not None:
+            data_type, feedback_type = "pressure_sensor", f"臂{arm}压力传感器"
+            module_id_space = "seg"
     elif device_id is not None and 1 <= device_id <= 15:
         expected_topics = (topics["feedback_rotation"], topics["feedback_swing"], topics["feedback_telescope"])
         if topic == expected_topics[(device_id - 1) % 3]:
@@ -177,7 +182,7 @@ def normalize_feedback_message(
     header = msg.get("header") or {}
     stamp = header.get("stamp") if isinstance(header, dict) else None
 
-    position = _position_value(msg.get("position"))
+    position = _position_value(position_value)
     position_valid = position is not None and data_type not in ("unknown", "cmd_ack", "imu_pose", "vacuum_loss_event")
     normalized = {
         "time_id": time.time(),
