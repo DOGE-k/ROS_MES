@@ -98,8 +98,15 @@ def save_config(
     if config.drawing_source == "builtin_mock" and connection["drawing_mode"] != "mock":
         raise HTTPException(422, "内置模拟图纸不能作为真实图纸保存")
 
+    pressure_mode = connection.get("pressure_mode", "mock" if connection.get("ros_mode") == "mock" else "real")
+    # 从目标校验到校零及落库共用一个版本，期间禁止切换连接或压力来源。
+    with runtime_settings.operation(connection["revision"]):
+        return _save_config(config, db, pressure_mode)
+
+
+def _save_config(config: schemas.FineTuningConfigCreate, db: Session, pressure_mode: str):
     try:
-        crud.resolve_config_targets(db, config)
+        targets = crud.resolve_config_targets(db, config, pressure_mode=pressure_mode)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -128,6 +135,8 @@ def save_config(
         db=db,
         config=config,
         creater_id=1,
+        pressure_mode=pressure_mode,
+        targets=targets,
     )
 
     parsed_cfg = crud.parse_config(db_config)
@@ -144,7 +153,7 @@ def save_config(
         "id": db_config.Fine_tuning_config_id,
         "module_id": db_config.Module_id,
         "unit_id": config.unit_id,
-        "sensor_id": int(config.sensor_id),
+        "sensor_id": config.sensor_id if pressure_mode == "real" else None,
         "config": parsed_cfg,
         "creater_id": db_config.Creator_id,
         "create_time": str(db_config.Create_time),

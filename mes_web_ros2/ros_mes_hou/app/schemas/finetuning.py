@@ -136,18 +136,21 @@ class FineTuningConfigCreate(BaseModel):
     notes: Optional[str] = Field(default=None, max_length=1000)
 
     @model_validator(mode="after")
-    def normalize_sensor_id(self):
+    def validate_config(self):
         if self.drawing_source == "builtin_mock" and (self.is_debug or self.drawing_id is not None):
             raise ValueError("builtin mock drawing must not bind a business drawing or skip drawing")
         if self.is_debug and self.drawing_id is not None:
             raise ValueError("debug fine-tuning config must not bind a drawing")
-        if self.sensor_id is None and self.device_id is not None:
-            self.sensor_id = self.device_id
-        if self.sensor_id is None and self.devices:
-            first_device = self.devices[0]
-            self.sensor_id = first_device.sensor_id or first_device.device_id
-        if self.sensor_id is None:
-            raise ValueError("fine-tuning config requires sensor_id or device_id")
+        # 兼容旧快照中只标 sensor_id 的压力项。模块、首轴编号都不能替代压力编号。
+        pressure_items = [d for d in self.devices if d.parameter_name == "pressure" or d.sensor_id is not None]
+        if len(pressure_items) > 1:
+            raise ValueError("微调配置只能包含一条压力快照")
+        for item in pressure_items:
+            if item.parameter_name not in (None, "pressure") or item.sensor_id not in (None, self.sensor_id):
+                raise ValueError("压力项与配置的传感器编号不一致")
+            if item.unit_id not in (None, self.unit_id):
+                raise ValueError("压力项与配置的机械臂编号不一致")
+            item.parameter_name = "pressure"
         return self
 
 
@@ -155,7 +158,7 @@ class FineTuningConfigResponse(BaseModel):
     id: int
     module_id: int
     unit_id: int
-    sensor_id: int
+    sensor_id: Optional[int]
     config: Dict[str, Any]
     creater_id: int
     create_time: Optional[datetime] = None

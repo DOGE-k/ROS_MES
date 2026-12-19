@@ -19,7 +19,7 @@ function setup(t, options = {}) {
   let reads = 0;
   const module = { exports: {} }, scope = vue.effectScope();
   t.after(() => scope.stop());
-  scope.run(() => vm.runInNewContext(compile(descriptor.scriptSetup.content) + '\nObject.assign(module.exports, { config, draft, notice, applying, changeMode, changeAddress, changePreflightCheck });', {
+  scope.run(() => vm.runInNewContext(compile(descriptor.scriptSetup.content) + '\nObject.assign(module.exports, { config, draft, notice, applying, changeMode, changeAddress, changePreflightCheck, changePressureMode });', {
     module, exports: module.exports,
     defineEmits: () => () => {},
     window: { dispatchEvent: event => events.push(event) }, CustomEvent: class { constructor(type, value) { this.type = type; this.detail = value.detail; } },
@@ -49,14 +49,59 @@ function setup(t, options = {}) {
   return { page: module.exports, calls, events, messages, mount: () => mounted[0]() };
 }
 
-test('manual mode change applies one field and publishes the accepted configuration', async t => {
+test('switching to simulated ROS replaces real pressure in the same revision', async t => {
   const h = setup(t); await h.mount();
   await h.page.changeMode('ros_mode', 'mock');
   assert.equal(h.calls.length, 1);
   assert.equal(h.calls[0].changes.ros_mode, 'mock');
+  assert.equal(h.calls[0].changes.pressure_mode, 'mock');
   assert.equal(h.page.config.value.drawing_mode, 'real');
   assert.equal(h.page.config.value.revision, 1);
   assert.equal(h.events[0].type, 'ros-connection-changed');
+});
+
+test('pressure follows the old transport only when absent and never enables real ROS', async t => {
+  const h = setup(t, { config: { ros_mode: 'mock' } });
+  await h.mount();
+  assert.equal(h.page.config.value.pressure_mode, 'mock');
+  for (const invalid of ['real', 'mock', 'skip', true, null, 1]) await h.page.changePressureMode(invalid);
+  assert.equal(h.calls.length, 0);
+  await h.page.changePressureMode('off');
+  await h.page.changeMode('ros_mode', 'real');
+  await h.page.changeMode('ros_mode', 'mock');
+  assert.equal(h.page.config.value.pressure_mode, 'off');
+  assert.equal(h.calls.at(-1).changes.pressure_mode, undefined);
+});
+
+test('each pressure selection persists alone without touching real motion, emergency or preflight', async t => {
+  const h = setup(t); await h.mount();
+  assert.equal(h.page.config.value.pressure_mode, 'real');
+  assert.match(descriptor.template.content, /label="压力传感器反馈"/);
+  assert.match(descriptor.template.content, /@update:model-value="changePressureMode"/);
+  for (const mode of ['off', 'mock', 'real']) {
+    const revision = h.calls.length;
+    await h.page.changePressureMode(mode);
+    assert.equal(h.calls[revision].revision, revision);
+    assert.deepEqual(Object.keys(h.calls[revision].changes), ['pressure_mode']);
+    const accepted = h.events[revision].detail;
+    assert.equal(accepted.pressure_mode, mode);
+    assert.equal(accepted.ros_mode, 'real');
+    assert.equal(accepted.emergency_mode, 'real');
+    assert.equal(accepted.finetuning_preflight_enabled, true);
+    await h.mount();
+    assert.equal(h.page.config.value.pressure_mode, mode);
+  }
+  assert.equal(h.calls.length, 3);
+});
+
+test('rejected pressure selection reloads the accepted mode and does not clear other tabs', async t => {
+  const h = setup(t, { config: { pressure_mode: 'off' }, reject: true });
+  await h.mount();
+  await h.page.changePressureMode('mock');
+  assert.equal(h.page.config.value.pressure_mode, 'off');
+  assert.equal(h.page.config.value.revision, 5);
+  assert.equal(h.events.length, 0);
+  assert.equal(h.page.applying.value, false);
 });
 
 test('selecting real motion or drawing also selects real emergency control', async t => {

@@ -88,6 +88,56 @@ class RuntimeSettingsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(7, reloaded.snapshot()['revision'])
         self.assertIs(reloaded.snapshot()['finetuning_preflight_enabled'], True)
 
+    async def test_pressure_follows_legacy_transport_without_rewriting_stored_settings(self):
+        self.assertEqual('real', self.settings.snapshot()['pressure_mode'])
+        for transport in ('real', 'mock'):
+            payload = json.dumps({'ros_mode': transport})
+            with self.sessions() as db:
+                db.merge(models.RosDebugSettings(id=1, revision=7, config_json=payload))
+                db.commit()
+            self.settings.load()
+            self.assertEqual(transport, self.settings.snapshot()['pressure_mode'])
+            self.assertEqual(7, self.settings.snapshot()['revision'])
+            with self.sessions() as db:
+                self.assertEqual(payload, db.get(models.RosDebugSettings, 1).config_json)
+
+    async def test_pressure_is_independent_from_real_motion_and_emergency_and_persists(self):
+        for revision, mode in enumerate(('off', 'mock', 'real'), start=1):
+            result = self.update(pressure_mode=mode)
+            self.assertEqual(revision, result['revision'])
+            self.assertEqual(mode, result['pressure_mode'])
+            self.assertEqual('real', result['ros_mode'])
+            self.assertEqual('real', result['emergency_mode'])
+            self.assertIs(result['finetuning_preflight_enabled'], True)
+            reloaded = RuntimeSettings(self.sessions)
+            reloaded.load()
+            self.assertEqual(result, reloaded.snapshot())
+
+    async def test_mock_ros_never_claims_real_pressure_or_overwrites_off(self):
+        self.assertEqual('mock', self.update(ros_mode='mock')['pressure_mode'])
+        saved = self.settings.snapshot()
+        for mode in ('real', None, 'skip', '', 0, False):
+            with self.subTest(mode=mode), self.assertRaises(HTTPException) as caught:
+                self.update(pressure_mode=mode)
+            self.assertEqual(422, caught.exception.status_code)
+            self.assertEqual(saved, self.settings.snapshot())
+        self.update(pressure_mode='off')
+        self.assertEqual('off', self.update(ros_mode='real')['pressure_mode'])
+        self.assertEqual('off', self.update(ros_mode='mock')['pressure_mode'])
+
+    async def test_pressure_change_respects_operations_revision_and_session_invalidation(self):
+        with patch('app.ros.runtime_settings.session_manager.invalidate_all') as invalidate:
+            with self.settings.operation(0), self.assertRaises(HTTPException) as conflict:
+                self.update(pressure_mode='off')
+            self.assertEqual(409, conflict.exception.status_code)
+            invalidate.assert_not_called()
+            saved = self.update(pressure_mode='off')
+            with self.assertRaises(HTTPException) as conflict:
+                self.settings.update(SettingsChange(expected_revision=0, changes={'pressure_mode': 'mock'}))
+            self.assertEqual(409, conflict.exception.status_code)
+            invalidate.assert_called_once()
+            self.assertEqual(saved, self.settings.snapshot())
+
     async def test_preflight_setting_persists_false_and_accepts_only_boolean_values(self):
         saved = self.update(finetuning_preflight_enabled=False)
         reloaded = RuntimeSettings(self.sessions)
@@ -160,6 +210,8 @@ class RuntimeSettingsTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_unresolved_batch_prevents_connection_changes(self):
         job = await self.manager.start(self.request(), FakeClient(initial=False), 1)
+        with self.assertRaises(HTTPException) as rejected: self.update(pressure_mode='mock')
+        self.assertEqual(409, rejected.exception.status_code)
         with self.assertRaises(HTTPException) as caught: self.update(ros_mode='mock')
         self.assertEqual(409, caught.exception.status_code)
         await self.manager.tasks[job['id']]
@@ -553,6 +605,7 @@ class RuntimeSettingsTest(unittest.IsolatedAsyncioTestCase):
         code, body = await request(create_access_token({'sub': 'test'}))
         self.assertEqual(200, code)
         self.assertEqual('real', body['data']['ros_mode'])
+        self.assertEqual('real', body['data']['pressure_mode'])
 
 
 if __name__ == '__main__': unittest.main()

@@ -5,7 +5,7 @@
  *   0           系统级指令（急停/解除/模块停）
  *   1~15  轴级  3轴ID布局 × 5臂：每臂 关节1=旋转 / 关节2=摆动 / 关节3=伸缩
  *         臂1: 1/2/3   臂2: 4/5/6   臂3: 7/8/9   臂4: 10/11/12   臂5: 13/14/15
- *   21~25 ROS2 Arm_id（旧版压力、IMU 共用此段），31~35 ROS2 失压事件的压力传感器
+ *   21~25 ROS2 Arm_id（旧版压力、IMU 共用此段），31~35 ROS2 瞬时压力和失压事件
  */
 
 export const AXES_PER_ARM = 3;
@@ -51,7 +51,7 @@ export function axisDeviceId(armIndex: number, parameter: AxisParameterName): nu
   return (armIndex - 1) * AXES_PER_ARM + AXIS_OFFSETS[parameter];
 }
 
-/** 某臂臂级传感器（压力/IMU 共用）的 device_id，臂1 → 21 */
+/** 臂级编号，供 IMU 和旧协议压力使用。ROS2 压力另用 31～35。 */
 export function armLevelDeviceId(armIndex: number): number {
   return ARM_LEVEL_BASE + armIndex;
 }
@@ -83,6 +83,33 @@ export function sensorFields(row: Record<string, unknown>) {
     creater_id: row.Creator_id ?? row.creater_id,
     Createtime: row.Create_time ?? row.Createtime,
   };
+}
+
+/** 仅旧协议的 Unit_ID=32/64/… 用臂级 21~25；V2 瞬时压力帧一律用 31~35。 */
+export function pressureFeedbackDeviceId(unitId: number): number | null {
+  const arm = armIndexFromUnitId(unitId);
+  if (!arm) return null;
+  return unitId === arm * 32 ? armLevelDeviceId(arm) : 30 + arm;
+}
+
+/** V2 只认当前模块、臂下登记的协议编号。旧版按单元查询的响应可能省略归属字段。 */
+export function registeredPressureId(rows: unknown[], moduleId: number, unitId: number): number | null {
+  const arm = armIndexFromUnitId(unitId);
+  if (!arm || parseSeg(moduleId) === null) return null;
+  const expected = unitId === arm * 32 ? unitId + 17 : pressureFeedbackDeviceId(unitId);
+  for (const value of rows) {
+    if (!value || typeof value !== 'object') continue;
+    const row = value as Record<string, unknown>;
+    if (row.Del_flag || row.del_flag) continue;
+    const sensor = sensorFields(row);
+    if (sensor.sensor_ID !== expected) continue;
+    const v2 = 'Device_id' in row;
+    if ((v2 || 'Module_ID' in row || 'Module_id' in row || 'Device_ID' in row) && sensor.Device_ID !== moduleId) continue;
+    if ((v2 || 'Arm_id' in row || 'Unit_ID' in row) && sensor.Unit_ID !== unitId) continue;
+    if ((v2 || 'Unit_address' in row) && row.Unit_address !== 0) continue;
+    return expected;
+  }
+  return null;
 }
 
 export function gridAddress(x: number, y: number) {

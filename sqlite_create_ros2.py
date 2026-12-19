@@ -484,14 +484,14 @@ TABLES = [
 
     # ------------------------------------------------------------------
     # 17. Fine_tuning_config 微调配置表  row=237~247
-    #     三条单列外键：Module_id→Module.Module_id、Unit_id→Unit.Unit_id、Sensor_id→Sensors.Sensor_id
+    #     未接入或模拟压力时允许无登记，已有传感器仍引用 Sensors.Sensor_id
     # ------------------------------------------------------------------
     ("Fine_tuning_config", """
         CREATE TABLE IF NOT EXISTS Fine_tuning_config (
             Fine_tuning_config_id INTEGER PRIMARY KEY AUTOINCREMENT,  -- 配置ID
             Module_id             INTEGER NOT NULL,                  -- 所属模块 CAN SEG
             Unit_id               INTEGER NOT NULL,                  -- 机械臂库内主键
-            Sensor_id             INTEGER NOT NULL,                  -- 传感器库内主键
+            Sensor_id             INTEGER,                           -- 压力传感器库内主键，未登记时可空
             Config_json           TEXT    NOT NULL,                  -- 微调页面参数 json
             Creator_id            INTEGER NOT NULL,
             Create_time           DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,

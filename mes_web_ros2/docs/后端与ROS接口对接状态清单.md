@@ -1,10 +1,16 @@
 # 后端与 ROS 接口对接状态清单
 
-原现状核查日期 2026-11-13（2026-11-20 按最新 ROS 源码复核）；2026-11-19 的迁移对照、隔离范围及新增独立消息模块见第 7 节。第 7 节为当时的离线迁移快照，以下两项以 2026-12-12 更新为准。维护范围：前后端视角的接入状态、证据和缺口。本清单不是 ROS 协议定义，不替代根 `docs/` 的[三轴版 V2.1 共享契约](../../docs/ROS_MES_前后端ROS接口清单_三轴版_V2.1.md)。前后端任务入口见 [AGENTS.md](../AGENTS.md)，HTTP/WS 字段见[接口文档](ROS_MES_前后端接口字段文档.md)，最终验证结果由[改动记录](ROS_MES_前后端改动记录.md)按日期维护。
+原现状核查日期 2026-11-13（2026-11-20 按最新 ROS 源码复核）；2026-11-19 的迁移对照、隔离范围及新增独立消息模块见第 7 节。第 7 节为当时的离线迁移快照，压力反馈、失压与局部停以文首各专项更新为准。维护范围：前后端视角的接入状态、证据和缺口。本清单不是 ROS 协议定义，不替代根 `docs/` 的[三轴版 V2.1 共享契约](../../docs/ROS_MES_前后端ROS接口清单_三轴版_V2.1.md)。前后端任务入口见 [AGENTS.md](../AGENTS.md)，HTTP/WS 字段见[接口文档](ROS_MES_前后端接口字段文档.md)，最终验证结果由[改动记录](ROS_MES_前后端改动记录.md)按日期维护。
 
 ## 2026-12-14 设备管理边界复核
 
 设备树、详情和网格在 HTTP 侧区分模块 SEG 0~14、臂号 21~25、行主键和坐标地址，见[接口文档](ROS_MES_前后端接口字段文档.md)第 9.3 节。Chrome 与隔离库仅复验登记和归属。ROS 报文、寻址和反馈路径未改，现场绑定与真机验证仍待联调。
+
+## 2026-12-19 ROS2 压力反馈三档
+
+- [反馈节点](../../ros2_robot_control_backend/scripts/feedback_node.py) 将 `SensorCmd` 的 `position[0]` 转发至 `/hardware/sensor_feedback`。MES 按 [ROS2 消息校验](../ros_mes_hou/app/ros2_contract/feedback.py) 识别 SEG、压力硬件号 31～35 及单元素有限数值，原单位 N。压力所属臂为 1～5，数据库中的 `Arm_id` 为 21～25。ROS1 兼容模式保留原编号。
+- [调试设置](../ros_mes_front/src/components/Main/UserManage/RosConnectionSettings.vue) 的 `pressure_mode` 控制微调页瞬时压力来源与配置保存，见[接口说明 §2.6](ROS_MES_前后端接口字段文档.md)。未接入与模拟均不使用真实瞬时值。真实运动配模拟压力时，页面生成独立示例，轴反馈与真实控制通道保持原样。失压事件仍按 SEG 和对应臂处理，均值另行验证。
+- 现场需核对 [ROS 网关类型表](../../ros2_robot_control_backend/scripts/rosbridge_gateway.py) 中的 `SensorFeedback` 与发布端 `SensorCmd`，并确认消息到达率、量程和标定。上游转发对空数组有 0 占位处理，MES 无法据一个合法的零值还原原始帧是否为空。未改 ROS 节点或 CAN 配置。测试时分开检查无样本、合法 0 N、错臂、模拟、失压告警及重新绑定，不能用模拟结果代替现场验证。
 
 ## 2026-12-12 ROS2 局部停与失压接入更新
 
@@ -27,7 +33,7 @@
 
 | 接口/用途 | ROS 话题与消息 | ROS 源码实现状态 | 下位机支持 | 后端接入 | 前端使用 | 证据与缺口 | 优先级/后续条件 |
 |---|---|---|---|---|---|---|---|
-| GET/PATCH `/api/control/debug-settings`，页面选择连接 | 不新增 ROS 消息，仅配置后端传输 | ROS 节点未改 | 不适用 | 持久化模式/地址/版本及微调发送前检查开关，操作中拒绝切换；真实/模拟联锁分离 | 个人中心调试设置及急停遮罩共用面板，逐项自动保存，提供微调发送前检查开关及图纸 skip/mock/real 选择 | [运行配置](../ros_mes_hou/app/ros/runtime_settings.py)、[模拟适配](../ros_mes_hou/app/ros/mock_client.py)、[页面面板](../ros_mes_front/src/components/Main/UserManage/RosConnectionSettings.vue)；首次默认真实，不自动降级 | 已通过隔离验证，真实地址由现场填写 |
+| GET/PATCH `/api/control/debug-settings`，页面选择连接 | 不新增 ROS 消息，仅配置后端传输 | ROS 节点未改 | 不适用 | 持久化模式/地址/版本及微调发送前检查开关，操作中拒绝切换；真实/模拟联锁分离 | 个人中心调试设置及急停遮罩共用面板，逐项自动保存，提供微调发送前检查、压力 off/mock/real 和图纸 skip/mock/real 选择 | [运行配置](../ros_mes_hou/app/ros/runtime_settings.py)、[模拟适配](../ros_mes_hou/app/ros/mock_client.py)、[页面面板](../ros_mes_front/src/components/Main/UserManage/RosConnectionSettings.vue)；首次默认真实，不自动降级 | 已通过隔离验证，真实地址由现场填写 |
 | `POST /api/module/`，逐台确认机械臂 | `/control/module_cmd`、成功/失败回执，`IntCmd` | `module_confirme_node.py` 有 UID/组号/臂位双确认及可配置状态复核 | 当前固件会话绑定的实际支持待确认 | 构造显式 SEG/arm，逐项等待匹配回执，失败停止后续项；返回 `data.seg` | 微调初次配置使用，调试模式也必须确认 | [模块端点](../ros_mes_hou/app/api/endpoints/module.py)、[网关](../ros_mes_hou/app/ros/rosbridge.py)、[ROS 节点](../../robot_control_backend/scripts/module_confirme_node.py)；模拟握手不证明设备绑定 | P0；保留兼容；现场核对固件版本和绑定状态 |
 | `GET /api/control/session`、`POST /api/control/session/{id}/resume`、`{id}/close`，微调会话登记与续接 | 不新增 ROS 消息；续接**不发布** `/control/module_cmd` | 会话表 `(seg, arm) → uid56` 只在 `module_confirme_node` 内存中，节点重启或机械臂断电即失效，无对外查询入口 | 握手成功后登记，按连接版本、保持时长及新握手抢占作废；续接只读记录并滑动有效期 | 个人中心开关、模块管理页续接卡片、微调页“已续接会话 · 未重新握手”标识 | [会话管理](../ros_mes_hou/app/ros/control_session.py)、[控制端点](../ros_mes_hou/app/api/endpoints/control.py)、[微调页](../ros_mes_front/src/components/Main/ModulePage/FineTuningPage.vue)；续接**未经设备复核**，页面不写成绑定已确认 | P1；若 ROS 侧提供只读绑定查询，可把状态从“按记录恢复”升级为“已复核” |
 | `POST /api/control/stop`、`GET /api/control/stop/holds`，局部停（模块停/单轴停） | `/arm/cmd_vel` 直发：`position=[0x08, module_id]`（device_id=0）与 `[0x0C, 1]`（device_id=轴号） | `hardware_node.py` 已实现 `0x08` 模块停与 `0x0C` 单轴停的处理与 SEG 动态换算；`softstop_node.py` 无模块停订阅，故本侧直发同话题 | 固件对 `0x08`/`0x0C` 是否锁存、如何恢复**待确认**；协议只有全局 `0x04` 解除 | 落 `control_stop_holds` 按 scope 拦截下发，命中在途批次停止后续下发并转 `uncertain`；发送失败保留锁 | 微调页「停本模块」与每轴「停」、局部停横幅与清除入口；侧栏长按仍是全局急停 | [局部停管理](../ros_mes_hou/app/ros/stop_holds.py)、[下发通道](../ros_mes_hou/app/ros/rosbridge.py)、[控制端点](../ros_mes_hou/app/api/endpoints/control.py)、[微调页](../ros_mes_front/src/components/Main/ModulePage/FineTuningPage.vue)；清除记录**不发指令**，恢复运动需重新下发 | P0；需现场确认固件锁存行为与多模块并行时“只解除某模块”的可行性 |
@@ -53,7 +59,7 @@
 | `/hardware/rotation_feedback` / `RotationCmd` | 旋转角度，`module_id` 为 CAN SEG | `feedback_node.py` 换算 CAN 位置并透传 SEG | 待确认 | 已转发；本次补有效性标记 | 主微调页按 SEG/臂核验及逐项时效消费，原始反馈按图纸固定基准或动作起点换算相对量 | [反馈节点](../../robot_control_backend/scripts/feedback_node.py)；需与当前固件单位和现场版本核对 | P0；未归属或无效样本不更新实际值 |
 | `/hardware/swing_feedback` / `SwingCmd` | 摆动角度，CAN SEG | 同上 | 待确认 | 同上 | 同上 | 同上；不能按轴号单独跨模块匹配 | P0；同上 |
 | `/hardware/telescope_feedback` / `TelescopicCmd` | 实测长度 mm，CAN SEG | ROS 内部把 CAN 0.01mm 换算为 mm | 待确认 | 原样传 mm；本次补有效性标记 | 主微调页按 mm 消费并扣除该模式有效基准，显示相对移动量 | [伸缩消息](../../robot_control_backend/msg/TelescopicCmd.msg)、反馈节点；固件单位需同版本核实 | P0；保留明确单位与基准依赖 |
-| `/hardware/sensor_feedback` / `SensorCmd` | 瞬时压力，CAN SEG、臂级编号 | 反馈节点转换及发布 | 待确认 | 已转发 | 主微调页消费；本次改为独立等待/时效状态 | 不能因为轴已反馈就把默认压力 0 显示为实测 | P0；压力实际频率、标定单位待确认 |
+| `/hardware/sensor_feedback` / `SensorCmd` | 瞬时压力，CAN SEG、31～35 | 反馈节点转发 | 网关类型待确认 | 按压力档位过滤瞬时值 | 主微调页按模块、臂和登记号核对 | 独立维护反馈时效，不以轴回传推定压力 | P0，现场复核单位标定、有效频率和源端空值 |
 | `/hardware/imu_angles` / `TuoLuoYi` | 姿态/坐标分量，沿硬件链路透传 CAN SEG | `tuo_luo_yi.py` 分模块/臂维护并发布 | 待确认 | 已转发；本次分量独立有效性 | 主微调页消费；本次分量独立时效 | [IMU 节点](../../robot_control_backend/scripts/tuo_luo_yi.py)；缺失/非法分量不能补成零 | P0；现场标定、精度与坐标语义另行验证 |
 | `/hardware/pressure_avg` / `SensorCmd` | 采样窗口均值，`module_id` 来自触发上下文的业务编号 | `imu_average_calculator_node.py` 已发布，但存在异臂样本进入同一窗口的路径 | 待确认 | 已转发 `pressure_average`，不能一律当 SEG | **前端未展示** | [均值节点](../../robot_control_backend/scripts/imu_average_calculator_node.py)；只提示来源问题，本次不修改 ROS 或把界面接通当作均值正确 | P2；ROS 侧先核实采样归属、触发和窗口 |
 | `/hardware/vacuum_loss` / `VacuumLoss` | 失压事件，硬件 CAN SEG 与臂级编号 | 硬件节点有事件解析与发布 | 待确认 | 转发事件及压力/阈值字段；所属臂事件中止批次后续下发 | 通过批次待核实原因提示；未新增独立告警页 | [批次管理器](../ros_mes_hou/app/ros/finetuning_batch.py)；现场压力单位和防误报条件待核对 | P1；模拟中止路径已接入，设备保护效果未验证 |
@@ -224,7 +230,7 @@ CmdAck 同一话题混合不同编号空间，`header` 目前也没有可靠的�
 
 开发分支为 `codex/ros2-contract-offline`。新增 [app/ros2_contract](../ros_mes_hou/app/ros2_contract/__init__.py)，与旧 `app/ros/` 并列，避免导入旧适配器时加载运行配置等依赖。模块只使用 Python 标准库，不读取环境变量、业务数据库或设备，不导入 ROS 包，也没有发送、重试或线程入口。
 
-**接入现状（2026-12-14 复核）**：本包已不是纯离线——ROS2 运行路径已实际使用其中三处：`app/ros/normalizer.py` 用 `parse_feedback("VacuumLoss")`/`arm_of` 校验失压事件与臂归属，`app/ros/stop_holds.py` 用 `validate_seg` 校验局部停 SEG，`app/ros/finetuning_batch.py` 用 `EntityKind`/`device_id_for` 生成压力设备号 31~35。原有工厂、ROS1/ROS2 dispatcher 主体、HTTP/WS 响应字段、模拟器与前端仍未接入，设置 `ROS_VERSION=2` 时其余链路仍走原路径。
+**历史接入范围（2026-12-14 复核，瞬时压力后续接入见文首 12-19 更新）**：本包已不是纯离线——ROS2 运行路径已实际使用其中三处：`app/ros/normalizer.py` 用 `parse_feedback("VacuumLoss")`/`arm_of` 校验失压事件与臂归属，`app/ros/stop_holds.py` 用 `validate_seg` 校验局部停 SEG，`app/ros/finetuning_batch.py` 用 `EntityKind`/`device_id_for` 生成压力设备号 31~35。原有工厂、ROS1/ROS2 dispatcher 主体、HTTP/WS 响应字段、模拟器与前端仍未接入，设置 `ROS_VERSION=2` 时其余链路仍走原路径。
 
 | 新增模块 | 已实现范围 | 边界 |
 |---|---|---|

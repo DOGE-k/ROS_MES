@@ -2,7 +2,7 @@
   <div v-loading="loading || applying" class="connection-settings">
     <el-alert v-if="!config" title="连接设置尚未加载，请检查后端连接。" type="warning" :closable="false" />
     <template v-else>
-      <p class="settings-hint">逐项手动选择。选择后自动应用；地址修改后按回车或移出输入框生效，对当前服务生效。</p>
+      <p class="settings-hint">设置自动应用到当前服务的所有用户。修改地址后按回车或移出输入框生效。</p>
       <el-form label-position="top" :disabled="applying">
         <section>
           <el-form-item label="ROS 通信与微调">
@@ -23,6 +23,20 @@
             />
           </el-form-item>
           <p class="settings-hint">开启时等待实时轴状态和有效位置。关闭后可发送当前轴，系统继续等待运行、到位和空闲反馈。缺少回传时约 1 分钟转为待核实。切换此设置后需重新确认机械臂。</p>
+        </section>
+        <section>
+          <el-form-item label="压力传感器反馈">
+            <el-radio-group aria-label="压力传感器反馈" :model-value="config.pressure_mode" @update:model-value="changePressureMode">
+              <el-radio-button value="off">未接入</el-radio-button>
+              <el-radio-button value="mock">模拟</el-radio-button>
+              <el-radio-button value="real" :disabled="config.ros_mode === 'mock'">真实</el-radio-button>
+            </el-radio-group>
+          </el-form-item>
+          <p v-if="config.pressure_mode === 'off'" class="settings-hint">可直接保存三轴配置，压力值留空。未接入时无法判断吸附状态。</p>
+          <p v-else-if="config.pressure_mode === 'mock'" class="settings-hint pressure-demo">仅模拟压力，示例值固定为 0.5 N。保存时标记为模拟，不能用于判断吸附状态。</p>
+          <p v-else class="settings-hint">使用已登记的压力传感器。未收到读数时仍可保存三轴配置，压力值留空。</p>
+          <p v-if="config.ros_mode === 'mock'" class="settings-hint">接收真实压力需要先将 ROS 通信与微调设为真实。</p>
+          <p class="settings-hint">切换后需重新确认机械臂。此设置不改变轴控制、急停或失压告警。</p>
         </section>
         <section>
           <el-form-item label="图纸处理方式">
@@ -68,7 +82,11 @@ const draft = reactive({ ros_url: '', drawing_ros_url: '', emergency_ros_url: ''
 const loading = ref(true), applying = ref(false), notice = ref('');
 const emit = defineEmits<{ changed: [config: ConnectionSettings] }>();
 const accept = (value: ConnectionSettings) => {
-  const accepted = { ...value, finetuning_preflight_enabled: value.finetuning_preflight_enabled !== false };
+  const accepted = {
+    ...value,
+    pressure_mode: value.pressure_mode ?? value.ros_mode,
+    finetuning_preflight_enabled: value.finetuning_preflight_enabled !== false,
+  };
   config.value = accepted;
   for (const key of Object.keys(draft) as (keyof typeof draft)[]) draft[key] = value[key];
   return accepted;
@@ -84,7 +102,7 @@ const apply = async (changes: Partial<ConnectionSettings>) => {
   try {
     const value = (await changeConnectionSettings(config.value.revision, changes)).data;
     const accepted = accept(value);
-    notice.value = '设置已应用；新操作使用当前配置，未自动下发任何任务。';
+    notice.value = '设置已应用，请重新确认机械臂。未自动下发任何任务。';
     window.dispatchEvent(new CustomEvent('ros-connection-changed', { detail: accepted }));
     emit('changed', accepted);
   } catch (error: any) {
@@ -98,8 +116,17 @@ const changeMode = (key: 'ros_mode' | 'drawing_mode' | 'emergency_mode', value: 
   const changes: Partial<ConnectionSettings> = {};
   if (key === 'drawing_mode') changes.drawing_mode = value as ConnectionMode | 'skip';
   else changes[key] = value as ConnectionMode;
+  if (key === 'ros_mode' && value === 'mock' && config.value.pressure_mode === 'real') {
+    changes.pressure_mode = 'mock';
+  }
   if (key !== 'emergency_mode' && value === 'real') changes.emergency_mode = 'real';
   return apply(changes);
+};
+const changePressureMode = (value: unknown) => {
+  if (!config.value || config.value.pressure_mode === value) return;
+  if (value !== 'off' && value !== 'mock' && value !== 'real') return;
+  if (value === 'real' && config.value.ros_mode === 'mock') return;
+  return apply({ pressure_mode: value });
 };
 const changeAddress = (key: keyof typeof draft) => {
   if (config.value && draft[key].trim() !== config.value[key]) return apply({ [key]: draft[key].trim() });
@@ -115,5 +142,6 @@ onMounted(load);
 .connection-settings section { border-bottom: 1px solid #e5e9ef; margin-bottom: 20px; }
 .connection-settings :deep(.el-form-item) { margin-bottom: 16px; }
 .settings-hint { color: #606266; line-height: 1.7; font-size: 13px; }
+.pressure-demo { color: #915200; }
 .settings-notice { color: #327653; font-size: 13px; }
 </style>

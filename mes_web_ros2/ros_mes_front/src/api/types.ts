@@ -64,7 +64,7 @@ export interface FineTuningConfigItem {
 	id: number;
 	module_id: number;
 	unit_id: number;
-	sensor_id: number;
+	sensor_id: number | null;
 	config: Record<string, any>;
 	creater_id: number;
 	create_time?: string | null;

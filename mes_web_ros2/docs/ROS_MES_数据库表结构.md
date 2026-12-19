@@ -387,7 +387,7 @@ Unit_id / Sensor_id 存数据库行主键；兼容接口仍收发硬件臂号/�
 | `Fine_tuning_config_id` | INTEGER | 否 | 主键 |  | 配置ID |
 | `Module_id` | INTEGER | 否 | 外键→`Module.Module_id` |  | 模块ID，所属模块的 CAN SEG，引用 Module.Module_id |
 | `Unit_id` | INTEGER | 否 | 外键→`Unit.Unit_id` |  | 机械臂单元ID，机械臂的数据库主键，引用 Unit.Unit_id |
-| `Sensor_id` | INTEGER | 否 | 外键→`Sensors.Sensor_id` |  | 传感器ID，传感器的数据库主键，引用 Sensors.Sensor_id |
+| `Sensor_id` | INTEGER | 是 | 外键→`Sensors.Sensor_id` |  | 压力传感器的数据库主键，引用 Sensors.Sensor_id；未接入或模拟时允许无登记 |
 | `Config_json` | TEXT | 否 |  |  | 配置JSON，保存微调页面参数 |
 | `Creator_id` | INTEGER | 否 | 外键→`Users.User_id` |  | 创建者ID，外键：Users.User_id |
 | `Create_time` | DATETIME | 否 |  | 当前时间 | 创建时间 |
@@ -502,5 +502,5 @@ Safety_id=1 为真机，2 为模拟；不能视为固定单行。
 |---|---|---|---|---|---|
 | `Setting_id` | INTEGER | 否 | 主键 |  | 固定单行，Setting_id=1 |
 | `Revision` | INTEGER | 否 |  | 0 | 配置版本，每次保存递增，用于通知前端刷新并作废旧会话 |
-| `Config_json` | TEXT | 否 |  |  | 调试设置 JSON：rosbridge 地址、运动/图纸/急停执行模式、微调下发前检查开关（finetuning_preflight_enabled）等 |
+| `Config_json` | TEXT | 否 |  |  | 调试设置 JSON：rosbridge 地址、运动/图纸/急停模式、压力反馈（pressure_mode）、微调下发前检查（finetuning_preflight_enabled）等 |
 

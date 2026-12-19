@@ -141,12 +141,18 @@
                 @click="calibrateMode = !calibrateMode"
                 >校准</el-button
               >
-              <el-button type="success" :disabled="busy || !isReady" @click="handleSaveConfig"
+              <el-button type="success" :disabled="busy || !isReady || pressureSaveBlocked" @click="handleSaveConfig"
                 >保存当前配置</el-button
               >
             </div>
           </div>
         </template>
+        <el-alert v-if="isReady && pressureSaveBlocked" :title="pressureNotice" :closable="false"
+          :type="pressureRegistration === 'loading' ? 'info' : 'warning'" show-icon>
+          <el-button v-if="pressureRegistration !== 'loading'" type="primary" link :disabled="busy" @click="retryPressureRegistration">
+            重新查询登记
+          </el-button>
+        </el-alert>
         <el-alert
           v-if="!isDebugMode"
           :title="drawingBaselineLabel"
@@ -357,14 +363,22 @@
           </div>
 
           <div class="sensor-panel">
-            <div class="sensor-title">压力传感器实时反馈</div>
-            <div class="sensor-value-box" v-if="loading">
-              <span class="pressure-readout">{{ displayFeedback('pressure', armList.device[3].current) }}</span>
+            <div class="sensor-title">压力传感器反馈</div>
+            <div v-if="pressureMode === 'off'" class="sensor-value-box">
+              <span class="value-text">未接入</span>
+              <small>压力留空，无法判断吸附状态</small>
+            </div>
+            <div v-else-if="pressureMode === 'mock'" class="sensor-value-box pressure-example">
+              <span class="pressure-readout">{{ MOCK_PRESSURE_N.toFixed(2) }} N</span>
+              <small>模拟数据 · 不用于判断吸附状态</small>
+            </div>
+            <div v-else-if="loading" class="sensor-value-box">
+              <span class="pressure-readout">{{ displayFeedback('pressure', armList.device[3].current) }} N</span>
               <small>{{ fieldStatusLabel('pressure') }}</small>
             </div>
             <div class="sensor-value-box" v-else>
-              <span class="status-dot pulse"></span>
-              <span class="value-text">等待数据接入...</span>
+              <span class="value-text">{{ pressureSaveBlocked ? '暂无压力数据' : '等待真实压力反馈' }}</span>
+              <small>{{ pressureSaveBlocked ? '请核对传感器登记' : '未收到数据时保存为空' }}</small>
             </div>
           </div>
         </div>
@@ -457,7 +471,7 @@ import {
   saveFineTuningConfig,
 } from "@/api/rosApi";
 import { noRosDebug } from "@/api/noRosDebug";
-import { getConnectionSettings, type ConnectionSettings } from '@/api/connectionSettings';
+import { getConnectionSettings, type ConnectionSettings, type PressureMode } from '@/api/connectionSettings';
 import { emptyFeedbackMarks, feedbackTimeouts, feedbackStatus, finiteFeedbackNumber, FEEDBACK_FIELDS, FEEDBACK_STATUS_LABELS, type FeedbackField } from '@/api/feedbackState';
 import {
   createDrawingBaseline, observeDrawingPosition, observeDrawingRunning, confirmDrawingBaseline,
@@ -471,6 +485,8 @@ import {
   parseSeg,
   axisDeviceId,
   armLevelDeviceId,
+  pressureFeedbackDeviceId,
+  registeredPressureId,
   type AxisParameterName,
 } from "@/api/deviceEncoding";
 import {
@@ -492,6 +508,10 @@ import {
 const router = useRouter();
 // 每次建立会话前读取服务配置；模式变更后必须重新确认机械臂。
 const isDebugMode = ref(false);
+const pressureMode = ref<PressureMode>('real');
+const MOCK_PRESSURE_N = 0.5;
+const configuredPressureMode = (config: ConnectionSettings): PressureMode =>
+  config.pressure_mode ?? (noRosDebug || config.ros_mode === 'mock' ? 'mock' : 'real');
 const finetuningPreflightEnabled = ref(true);
 const drawingContextRevision = ref<number | null>(null);
 
@@ -610,11 +630,16 @@ const shouldRecordFault = (key: string, windowMs: number) => {
   faultDedup.set(key, now);
   return true;
 };
-const fieldStatus = (field: FeedbackField) => feedbackStatus(
-  feedbackMarks[field], feedbackClock.value,
-  field === 'pressure' ? timeouts.pressure : adjustmentKeys.includes(field as AxisParameterName) ? timeouts.axis : timeouts.imu,
-  feedbackConnected.value, noRosDebug || feedbackSimulated.value,
-);
+const fieldStatus = (field: FeedbackField) => {
+  if (field === 'pressure') {
+    if (pressureMode.value === 'off') return 'off';
+    if (pressureMode.value === 'mock') return 'simulated';
+    return feedbackStatus(feedbackMarks.pressure, feedbackClock.value, timeouts.pressure, feedbackConnected.value, false);
+  }
+  return feedbackStatus(feedbackMarks[field], feedbackClock.value,
+    adjustmentKeys.includes(field as AxisParameterName) ? timeouts.axis : timeouts.imu,
+    feedbackConnected.value, noRosDebug || feedbackSimulated.value);
+};
 const fieldStatusLabel = (field: FeedbackField) => FEEDBACK_STATUS_LABELS[fieldStatus(field)];
 const markReceived = (field: FeedbackField) => {
   feedbackClock.value = performance.now();
@@ -969,10 +994,18 @@ const markOutcome = async (step: FineTuningBatch['steps'][number], noMotion: boo
 const hasStepWarnings = computed(() => Boolean(batchState.value?.steps?.some(step => step.warning)));
 // 反馈 device_id → 轴下标映射：按选中机械臂的 V2 轴号动态构建，见 rebuildFeedbackIndex
 let feedbackDeviceIndex: Record<number, number> = {};
-// 当前选中机械臂的臂级传感器（压力/IMU 共用）device_id 与压力传感器 sensor_ID
+// 陀螺仪仍用臂号。真实压力只接受当前模块与机械臂已登记的协议编号。
 let armLevelId = 0;
 let lastLoadedUnitRowId = 0;
-const pressureSensorId = ref<number>(0);
+const pressureSensorId = computed(() => pressureMode.value === 'real' ? initConfig.sensorId || null : null);
+const pressureRegistration = ref<'idle' | 'loading' | 'missing' | 'error' | 'ready'>('idle');
+const pressureSaveBlocked = computed(() => pressureMode.value === 'real' && !pressureSensorId.value);
+const pressureNotice = computed(() => {
+  if (pressureRegistration.value === 'loading') return '正在核对压力传感器登记…';
+  if (pressureRegistration.value === 'error') return '查询压力传感器登记失败，暂时无法保存。请检查连接后重试。';
+  return '当前机械臂未找到有效的压力传感器登记。请在设备信息管理中核对后重新查询。若暂未接入，请在个人中心 → 调试设置选择“未接入”，再重新确认机械臂。';
+});
+let pressureQuery = 0;
 
 const cloneDevices = () => armList.device.map((item: any) => ({ ...item }));
 
@@ -1024,7 +1057,8 @@ const resetControlState = (preserveBatch = false) => {
   });
   calibrateMode.value = false;
   Object.assign(imuFeedback, { swingAngle: 0, rotationAngle: 0, x: 0, y: 0, z: 0 });
-  pressureSensorId.value = 0;
+  pressureQuery++;
+  pressureRegistration.value = 'idle';
   initConfig.sensorId = 0;
   pointCloudViews.value = [];
   showPointCloudViews.value = false;
@@ -1056,8 +1090,6 @@ const restoreArmProfile = (profile: any) => {
     };
   }));
   Object.assign(imuFeedback, profile.imu || {});
-  pressureSensorId.value = Number(profile.pressureSensorId || 0);
-  initConfig.sensorId = pressureSensorId.value;
   pointCloudViews.value = (profile.pointCloudViews || []).map((item: any) => ({ ...item }));
   showPointCloudViews.value = Boolean(profile.showPointCloudViews);
   applyAxisEncoding(initConfig.unitId);
@@ -1071,17 +1103,17 @@ const restoreArmProfile = (profile: any) => {
     }
   }
   feedbackClock.value = performance.now();
-  loading.value = feedbackMarks.pressure.receivedAt !== null;
   syncActiveDrawingSamples();
   if (batchState.value) void refreshLegacyBatch(batchState.value);
+  return loadSensorsForUnit(initConfig.unitRowId, profile.pressureSensorId);
 };
 
-// 依据机械臂 Unit_ID（32/64/96 → 臂1/2/3）计算 V2 轴号，填充三轴与臂级 deviceId
+// 压力编号需另查登记，不能用机械臂编号代替。
 const applyAxisEncoding = (unitId: number) => {
   const armIndex = armIndexFromUnitId(unitId);
   const axisIds = adjustmentKeys.map((key) => axisDeviceId(armIndex, key));
   armList.device.forEach((item: any, index: number) => {
-    item.deviceId = index < 3 ? axisIds[index] : armLevelDeviceId(armIndex);
+    item.deviceId = index < 3 ? axisIds[index] : 0;
   });
   armLevelId = armLevelDeviceId(armIndex);
   rebuildFeedbackIndex();
@@ -1096,28 +1128,58 @@ const rebuildFeedbackIndex = () => {
   });
 };
 
-// 拉取选中机械臂的传感器列表，取压力传感器的 sensor_ID 供配置保存使用
-const loadSensorsForUnit = async (unitRowId: number) => {
-  const generation = configurationGeneration;
-  pressureSensorId.value = 0;
+const clearPressureReading = () => {
+  initConfig.sensorId = 0;
+  armList.device[3].deviceId = 0;
+  armList.device[3].current = pressureMode.value === 'mock' ? MOCK_PRESSURE_N : 0;
+  feedbackMarks.pressure = { receivedAt: null, historical: false };
+  loading.value = pressureMode.value === 'mock';
+};
+
+// 恢复会话也要重查，避免缓存中的 0 永久阻断保存。模拟值没有设备编号或采样时间。
+const loadSensorsForUnit = async (unitRowId: number, previousId?: number) => {
+  const query = ++pressureQuery;
+  const module = moduleId.value;
+  const unit = initConfig.unitId;
+  const revision = confirmedConnectionRevision.value;
+  const isCurrent = () => isPageAlive() && query === pressureQuery && module === moduleId.value &&
+    unit === initConfig.unitId && unitRowId === initConfig.unitRowId && revision === confirmedConnectionRevision.value;
+  const previousMark = feedbackMarks.pressure;
+  const previousValue = armList.device[3].current;
+  clearPressureReading();
+  pressureRegistration.value = 'idle';
+  if (pressureMode.value !== 'real' || module === null) return;
+  pressureRegistration.value = 'loading';
   try {
-    const res: any = await getSensorsByUnitApi(unitRowId);
-    if (generation !== configurationGeneration || Number(initConfig.unitRowId) !== Number(unitRowId)) return;
-    const sensors: any[] = Array.isArray(res)
-      ? res
-      : Array.isArray(res?.data)
-        ? res.data
-        : [];
-    const pressure =
-      sensors.find((s) => String(s.sensordescript || "").includes("压力")) ||
-      sensors.find((s) => Number(s.Unit_address) === 0);
-    if (pressure) {
-      pressureSensorId.value = Number(pressure.sensor_ID || 0);
+    const res = await getSensorsByUnitApi(unitRowId, true);
+    if (!isCurrent()) return;
+    const rows = Array.isArray(res) ? res : res?.data;
+    if (!Array.isArray(rows) || (res?.code !== undefined && res.code !== 200)) {
+      pressureRegistration.value = 'error';
+      return;
     }
-  } catch (err) {
-    console.warn("获取传感器列表失败：", err);
+    const id = registeredPressureId(rows, module, unit);
+    if (!id) {
+      pressureRegistration.value = 'missing';
+      return;
+    }
+    initConfig.sensorId = id;
+    armList.device[3].deviceId = id;
+    pressureRegistration.value = 'ready';
+    if (id === previousId && previousMark.historical && Number.isFinite(previousValue)) {
+      armList.device[3].current = previousValue;
+      feedbackMarks.pressure = previousMark;
+      loading.value = true;
+    }
+  } catch {
+    if (isCurrent()) pressureRegistration.value = 'error';
   }
-  initConfig.sensorId = pressureSensorId.value;
+};
+
+const retryPressureRegistration = async () => {
+  if (!isPageAlive() || busy.value || !isReady.value || !pressureSaveBlocked.value ||
+      pressureRegistration.value === 'loading') return;
+  await loadSensorsForUnit(initConfig.unitRowId);
 };
 
 const togglePointCloudViews = () => {
@@ -1479,6 +1541,24 @@ const applyFeedback = (feedback: any) => {
   if (finiteFeedbackNumber(feedback.module_id) !== confirmedSeg.value) return;
   if (feedback.connection_revision !== undefined && confirmedConnectionRevision.value !== null &&
       finiteFeedbackNumber(feedback.connection_revision) !== confirmedConnectionRevision.value) return;
+  // 只消费本臂的瞬时实测值。压力显示不改变轴、IMU 或全局连接的模拟标记。
+  if (feedback.data_type === 'pressure_sensor') {
+    const revision = confirmedConnectionRevision.value ?? drawingContextRevision.value;
+    const expectedDevice = pressureFeedbackDeviceId(initConfig.unitId);
+    if (pressureMode.value !== 'real' || feedback.simulated === true || !pressureSensorId.value ||
+        (expectedDevice === pressureSensorId.value && confirmedSeg.value !== moduleId.value) ||
+        (feedback.connection_revision !== undefined && revision !== null && feedback.connection_revision !== revision) ||
+        !confirmedUnitIds.value.includes(initConfig.unitId) || feedback.device_id !== expectedDevice ||
+        feedback.position_valid === false) return;
+    const pressure = finiteFeedbackNumber(feedback.position);
+    if (pressure === null) return;
+    armList.device[3].current = pressure;
+    markReceived('pressure');
+    loading.value = true;
+    feedbackConnected.value = true;
+    return;
+  }
+  if (feedback.data_type === 'pressure_average') return;
   observeDrawingFeedback(feedback);
   if (!confirmedUnitIds.value.includes(Number(initConfig.unitId))) return;
   feedbackSimulated.value = feedback.simulated === true;
@@ -1509,20 +1589,6 @@ const applyFeedback = (feedback: any) => {
       applyAxisPositionFeedback(index, position, finiteFeedbackNumber(feedback.time_id), true);
       feedbackConnected.value = true;
     }
-    return;
-  }
-
-  if (feedback.data_type === "pressure_sensor") {
-    if (Number(feedback.device_id) !== Number(armLevelId)) {
-      return;
-    }
-    if (position === null || feedback.position_valid === false) {
-      return;
-    }
-    armList.device[3].current = position;
-    markReceived('pressure');
-    loading.value = true;
-    feedbackConnected.value = true;
     return;
   }
 
@@ -1561,9 +1627,6 @@ const connectFeedbackSocket = () => {
   // 无 ROS 调试模式：不连接真实反馈 WebSocket，方便只调页面跳转和微调交互。
   if (noRosDebug) {
     feedbackConnected.value = false;
-    loading.value = true;
-    armList.device[3].current = 0.5;
-    markReceived('pressure');
     applyMockInitialFeedback();
     applyImuFeedback({ swing_angle: 1.25, rotation_angle: -2.5, x: 12.3, y: 4.56, z: 7.89 });
     return;
@@ -1584,6 +1647,8 @@ const connectFeedbackSocket = () => {
       socket.close();
       return;
     }
+    // 新连接要等一帧新的压力实测，旧连接的读数只能作为历史显示。
+    if (feedbackMarks.pressure.receivedAt !== null) feedbackMarks.pressure.historical = true;
     feedbackConnected.value = true;
     feedbackReconnectDelay = 1000;
   };
@@ -1644,8 +1709,9 @@ const handleArmSwitch = async (rowId: number) => {
   saveActiveProfile();
   const profile = armProfiles[String(rowId)];
   selectedArmRowId.value = Number(rowId);
-  if (profile?.configured) {
-    restoreArmProfile(profile);
+  if (profile?.configured && Number(profile.unitId) === Number(target.Unit_ID)) {
+    await restoreArmProfile(profile);
+    if (!isPageAlive() || initConfig.unitRowId !== Number(rowId) || !isReady.value) return;
     syncTabWorkflowFromFineTuning(3);
     return;
   }
@@ -2072,13 +2138,17 @@ const restoreBatch = async (unit: any, batch: FineTuningBatch) => {
   applyBatch(batch);
   startBatchPolling();
   connectFeedbackSocket();
+  await loadSensorsForUnit(initConfig.unitRowId);
 };
 
+let connectionRead = 0;
 const readConnectionContext = async () => {
   const opEpoch = mountedAuthEpoch;
+  const read = ++connectionRead;
   const value = (await getConnectionSettings()).data;
-  if (!isPageAlive(opEpoch)) return;
+  if (!isPageAlive(opEpoch) || read !== connectionRead) return;
   isDebugMode.value = value.drawing_mode === 'skip';
+  pressureMode.value = configuredPressureMode(value);
   finetuningPreflightEnabled.value = value.finetuning_preflight_enabled !== false;
   drawingContextRevision.value = value.revision;
 };
@@ -2231,10 +2301,7 @@ const handleSaveConfig = async () => {
     ElMessage.warning(isDebugMode.value ? "请先完成机械臂确认" : "请先确认机械臂并完成图纸下发");
     return;
   }
-  if (!noRosDebug && !pressureSensorId.value) {
-    ElMessage.warning("当前机械臂缺少已登记的压力传感器，请检查设备信息后重新进入");
-    return;
-  }
+  if (pressureSaveBlocked.value) return;
 
   const opEpoch = mountedAuthEpoch;
   const opGeneration = configurationGeneration;
@@ -2246,7 +2313,7 @@ const handleSaveConfig = async () => {
       module_id: Number(moduleId.value),
       device_id: Number(initConfig.deviceId),
       unit_id: Number(initConfig.unitId),
-      sensor_id: Number(pressureSensorId.value),
+      sensor_id: pressureSensorId.value,
       is_debug: isDebugMode.value,
       drawing_id: isDebugMode.value || initConfig.drawingSource === 'builtin_mock' ? null : Number(initConfig.drawingId),
       drawing_source: initConfig.drawingSource,
@@ -2263,18 +2330,24 @@ const handleSaveConfig = async () => {
       notes: calibrateMode.value ? buildCalibrationNote() : null,
       devices: armList.device.map((item: any, index: number) => {
         const reference = index < 3 ? axisReferencePosition(index) : null;
-        const rawCurrent = feedbackMarks[index === 3 ? 'pressure' : adjustmentKeys[index]].receivedAt === null
-          ? null : Number(item.current);
+        if (index === 3) {
+          return {
+            device_id: pressureSensorId.value, sensor_id: pressureSensorId.value,
+            unit_id: Number(initConfig.unitId), parameter_name: 'pressure',
+            label: '压力传感器', initial: null,
+            current: pressureMode.value === 'mock' ? MOCK_PRESSURE_N :
+              fieldStatus('pressure') === 'current' ? Number(item.current) : null,
+          };
+        }
+        const rawCurrent = feedbackMarks[adjustmentKeys[index]].receivedAt === null ? null : Number(item.current);
         const base = {
           device_id: Number(item.deviceId || 0),
           unit_id: Number(initConfig.unitId),
-          parameter_name: index === 3 ? "pressure" : adjustmentKeys[index],
-          label: item.label || "压力传感器",
+          parameter_name: adjustmentKeys[index],
+          label: item.label,
           initial: isDebugMode.value && index < 3 ? 0 : reference,
           current: rawCurrent,
         };
-        // 轴的 device_id 与传感器的 sensor_id 是两套编码：仅臂级压力项携带 sensor_id
-        if (index === 3) return { ...base, sensor_id: pressureSensorId.value || undefined };
         return {
           ...base, current: relativeAxisValue(index), position_mode: 'relative',
           requested_delta: item.requestedDelta,
@@ -2303,12 +2376,18 @@ const handleSaveConfig = async () => {
     }
   } catch (err: any) {
     if (!isPageAlive(opEpoch) || configurationGeneration !== opGeneration) return;
-    console.error("配置保存失败：", err.response?.data || err);
-    ElMessage.error(
-      err.response?.data?.detail ||
-        err.response?.data?.message ||
-        "配置保存失败，请检查后端服务"
-    );
+    if (err.response?.status === 401) return; // 登录失效由请求层统一处理
+    const detail = err.response?.data?.detail;
+    if (pressureMode.value === 'real' && err.response?.status === 422 &&
+        typeof detail === 'string' && detail.includes('压力传感器未登记')) {
+      // 登记可能在页面打开后被移除。只允许手动重查，不重发保存或校零。
+      pressureQuery++;
+      clearPressureReading();
+      pressureRegistration.value = 'missing';
+      return;
+    }
+    const cause = Array.isArray(detail) ? detail.map(item => item?.msg).filter(Boolean).join('，') : detail;
+    ElMessage.error((typeof cause === 'string' && cause) || err.response?.data?.message || '配置保存失败，请检查后端服务');
   } finally {
     if (!isComponentUnmounted) busy.value = false;
   }
@@ -2609,7 +2688,8 @@ const restoreSessionContext = async (session: ControlSession, expectedModuleId: 
     Number(unit.id) === rowId && Number(unit.Unit_ID) === Number(profile.unitId) && confirmedUnitIds.value.includes(Number(unit.Unit_ID)));
   if (profileUsable) {
     selectedArmRowId.value = rowId;
-    restoreArmProfile(profile);
+    await restoreArmProfile(profile);
+    if (!isRestoreCurrent()) return false;
   } else {
     // 跨端或快照丢失：按会话绑定重建最小可用状态（图纸需重新下发，不自动继承）
     resetControlState();
@@ -2810,7 +2890,8 @@ const switchToBoundArm = async (binding: ControlSessionBinding, targetUnitId: nu
     selectedArmRowId.value = Number(targetUnit.id);
     const profile = armProfiles[String(targetUnit.id)];
     if (profile?.configured && Number(profile.unitId) === Number(targetUnit.Unit_ID)) {
-      restoreArmProfile(profile);
+      await restoreArmProfile(profile);
+      if (!isPageAlive(opEpoch) || configurationGeneration !== switchGeneration) return;
     } else {
       resetControlState();
       initConfig.unitRowId = Number(targetUnit.id);
@@ -3088,6 +3169,8 @@ const connectionChanged = (event?: Event) => {
       // 同 revision 重复事件：绝不误清空当前微调现场与会话
       return;
     }
+    connectionRead++;
+    pressureMode.value = configuredPressureMode(config);
     finetuningPreflightEnabled.value = config.finetuning_preflight_enabled !== false;
     if (incomingRev !== null) drawingContextRevision.value = incomingRev;
   } else {
@@ -3791,33 +3874,6 @@ onBeforeUnmount(() => {
   letter-spacing: 1px;
 }
 
-/* 呼吸灯效果 */
-.status-dot {
-  width: 8px;
-  height: 8px;
-  background-color: #f56c6c;
-  border-radius: 50%;
-}
-
-.pulse {
-  animation: pulse-red 2s infinite;
-}
-
-@keyframes pulse-red {
-  0% {
-    transform: scale(0.95);
-    box-shadow: 0 0 0 0 rgba(245, 108, 108, 0.7);
-  }
-  70% {
-    transform: scale(1);
-    box-shadow: 0 0 0 6px rgba(245, 108, 108, 0);
-  }
-  100% {
-    transform: scale(0.95);
-    box-shadow: 0 0 0 0 rgba(245, 108, 108, 0);
-  }
-}
-
 .batch-bar {
   margin-top: 30px;
   display: flex;
@@ -4211,6 +4267,11 @@ onBeforeUnmount(() => {
   background: rgba(255, 255, 255, 0.12);
   color: #cbd5e1;
   font-size: 12px;
+}
+
+.telemetry-row .sensor-panel .pressure-example small {
+  color: #fde68a;
+  background: rgba(217, 119, 6, 0.2);
 }
 
 .pressure-readout {

@@ -195,7 +195,7 @@
 
 **接口 7/8 字段**：
 - POST `/finetuning/`：`module_id`(✔)、`unit_id`(✔)、`device_id/Device_ID`?、`position/new_value`(至少其一)、`parameter_name`?（缺省自动生成 `module_<m>_unit_<u>_position`）、`old_value`?（缺省取最近一次 new_value）→ 返回 `FineTuningResponse[]`（GET 列表：`id, module_id, unit_id, module_address?, module_descript?, parameter_name, old_value?, new_value?(可空，存应到值), requested_delta?, observed_position?, observed_delta?, deviation?, position_error?, outcome?, outcome_by?, outcome_at?, creater_id, create_time?, notes?, del_flag`）
-- POST `/finetuning/config`：`module_id`(✔)、`unit_id`(✔)、`sensor_id`(可由 `device_id`/`devices[0]` 兜底)、`device_id?`、`is_debug=false`、`drawing_id=null`（传值时须为正整数）、`drawing_source="database"`、`connection_revision?`（非负版本号）、`x/y/z=0`（可传 null 表示尚无有效值）、`feedback_state={}`（逐字段状态及 `age_ms`）、`devices:[{device_id?, sensor_id?, unit_id?, parameter_name?, label?, initial=0或null或图纸固定基准, current=0或null, position_mode="raw", requested_delta=null, reference_position=null, raw_current=null, reference_source="command_start"}]`、`calibrated=false`、`notes=null`（≤1000 字，写入 `notes` 列）→ 整份 JSON 存 `config_json`，随保存响应 `data.config` 返回。`is_debug=true` 时 `drawing_id` 必须为空；内置示例保存为 `is_debug=false/drawing_source="builtin_mock"/drawing_id=null`，且只允许当前图纸模式为 mock，不能与跳过图纸同时使用。版本不一致返回 409，来源或组合非法返回 422。旧客户端省略新字段仍兼容；新元数据不增加业务表列。
+- POST `/finetuning/config`：`module_id`(✔)、`unit_id`(✔)、`sensor_id`(真实压力填当前臂已登记的硬件编号，未接入或模拟传 null，禁止从模块号或首轴推断)、`device_id?`、`is_debug=false`、`drawing_id=null`（传值时须为正整数）、`drawing_source="database"`、`connection_revision?`（非负版本号）、`x/y/z=0`（可传 null 表示尚无有效值）、`feedback_state={}`（逐字段状态及 `age_ms`）、`devices:[{device_id?, sensor_id?, unit_id?, parameter_name?, label?, initial=0或null或图纸固定基准, current=0或null, position_mode="raw", requested_delta=null, reference_position=null, raw_current=null, reference_source="command_start"}]`、`calibrated=false`、`notes=null`（≤1000 字，写入 `notes` 列）→ 整份 JSON 存 `config_json`，随保存响应 `data.config` 返回。`is_debug=true` 时 `drawing_id` 必须为空；内置示例保存为 `is_debug=false/drawing_source="builtin_mock"/drawing_id=null`，且只允许当前图纸模式为 mock，不能与跳过图纸同时使用。版本不一致返回 409，来源或组合非法返回 422。压力值和编号按 2.6 节处理。
 - GET `/finetuning/`：query `skip=0, limit=100, module_id?, unit_id?`
 
 ---
@@ -429,13 +429,13 @@ POST `/control/emergency_stop/manual_release` 请求为 `{"operator_confirmed":t
 
 状态查询返回 `data:{state,generation,simulated,connection_revision}`。`state` 为 `clear`（无联锁记录、模拟解除成功或人工确认清除）、`stop_requested`（请求急停）、`stop_sent`（急停已发送）、`stop_unknown`（发送结果不明）、`release_sent`（真实解除已发送，设备状态仍待确认）。`generation` 是 MES 联锁版本，变化会中止相应控制环境批次的后续下发。侧栏每秒查询，发送及人工解除期间防重复点击，旧查询结果由页面操作版本核验。急停/解除响应也包含 `simulated`。模拟解除成功或人工确认清除成功可关闭遮罩，真实解除指令发送成功继续显示待确认提示。
 
-### 2.6 页面调试连接配置（2026-11-07）
+### 2.6 页面调试连接配置（2026-12-19）
 
 图纸处理合并为 `drawing_mode=skip/mock/real` 三选，不再叠加独立跳过开关；mock 可使用后端内置示例，空正式图纸表也能测试。历史急停记录通过持续提示呈现，轮询/刷新/切换环境不主动打开全屏、不发送控制；真实联锁继续保留。完整自测结果见最新改动记录。
 
-在现有“个人中心 → 调试设置”中逐项手动选择：ROS 通信/微调为模拟或真实，图纸处理为不使用图纸、模拟下发或真实下发，急停及解除为模拟或真实。真实模式填写 ROS WebSocket 地址、图纸 ROS 地址、三视图 HTTP 地址及急停 ROS 地址，默认共用 ROS 地址，可分别配置。选择后自动应用，地址在回车或移出输入框后应用；不添加全部模拟/全部真实、测试连接、保存并应用按钮。
+在现有“个人中心 → 调试设置”中逐项手动选择：ROS 通信/微调为模拟或真实，压力反馈为未接入、模拟或真实，图纸处理为不使用图纸、模拟下发或真实下发，急停及解除为模拟或真实。真实模式填写 ROS WebSocket 地址、图纸 ROS 地址、三视图 HTTP 地址及急停 ROS 地址，默认共用 ROS 地址，可分别配置。选择后自动应用，地址在回车或移出输入框后应用；不添加全部模拟/全部真实、测试连接、保存并应用按钮。
 
-模拟在后端适配层执行，前端继续使用真实业务 API、数据库、批次和反馈流，不再由 `VITE_DEBUG_NO_ROS` 截走业务请求。模拟急停/解除返回明确的模拟成功，解除后关闭遮罩；真实发送成功仍不是设备状态确认，不自动降级模拟。真实微调或图纸下发要求真实急停，急停与解除始终共用模式和目标。
+模拟运动在后端适配层执行，前端继续使用真实业务 API、数据库、批次和反馈流，不再由 `VITE_DEBUG_NO_ROS` 截走业务请求。模拟急停/解除返回明确的模拟成功，解除后关闭遮罩；真实发送成功仍不是设备状态确认，不自动降级模拟。真实微调或图纸下发要求真实急停，急停与解除始终共用模式和目标。
 
 连接配置由后端统一维护，页面刷新后重新读取；编辑后自动保存。执行中或待核实批次存在时拒绝切换；一个动作/批次固定使用启动时的配置，不在执行中换地址。模拟批次/遥测带来源标记，模拟和真实的控制联锁、目标锁分开保存；模拟解除不能清除真实急停记录。急停遮罩提供进入同一调试配置面板的入口，以便在无 ROS 环境切到模拟，无需发送真实解除来打开设置。
 
@@ -448,6 +448,7 @@ GET 返回 `{"code":200,"message":"...","data":{...}}`；PATCH 请求为 `{"expe
 | `revision` | 后端配置版本，更新成功递增；前端用 `expected_revision` 防止覆盖其他窗口 |
 | `ros_mode` | `real/mock`，控制模块确认、微调及反馈来源；首次无保存配置时为 real |
 | `finetuning_preflight_enabled` | 布尔值，默认 true，旧保存配置缺少此字段时补 true。控制微调发送前的订阅就绪及实时轴状态/位置准备检查，进入批次连接快照 |
+| `pressure_mode` | 非空字符串 `off`、`mock` 或 `real`，只控制瞬时压力反馈。默认 `real`，旧配置缺此键时跟随原 `ros_mode`。写入 `Ros_debug_settings.Config_json` |
 | `drawing_mode` | `skip` 不使用图纸、`mock` 模拟下发、`real` 真实下发；首次为 real |
 | `emergency_mode` | 急停与解除共同使用的 `real/mock`，首次为 real；任一真实运动/图纸下发要求此项 real |
 | `ros_url` | ROS WebSocket 地址，首次继承 `ROSBRIDGE_URL` |
@@ -461,7 +462,21 @@ GET 返回 `{"code":200,"message":"...","data":{...}}`；PATCH 请求为 `{"expe
 
 “微调下发前检查”开关位于“个人中心 → 调试设置 → ROS 通信与微调”，使用 `finetuning_preflight_enabled`。切换后自动保存到后端持久化配置，刷新及后端重启后重新读取。开关变更沿用配置版本校验与会话失效流程，需要重新确认机械臂。发送前检查与发送后完成确认的处理见 2.4.1 节。
 
-ROS 模拟时，串口/硬件检查和大屏底层工具不拉起 ROS/串口脚本，返回带 `simulated` 的模拟结果；ROS 测试通道也不发布真实消息。模拟遥测和批次均带来源标记，当前模拟覆盖轴状态/位置、到位及压力，未生成的 IMU 分量仍显示等待，不冒充真实测量。
+#### 压力传感器反馈
+
+入口在“微调下发前检查”下方。现场尚无回传时选择“未接入”。切换使用同一 PATCH 和版本校验，例如 `{"expected_revision":0,"changes":{"pressure_mode":"off"}}`。必须传当前服务版本。变更对全服务生效，成功后重新确认机械臂。已有操作或待核实批次会阻止切换。失败不自动重试，也不重发运动或校零。
+
+| 档位 | 微调页读数 | 保存时的压力状态、数值和关联 |
+|---|---|---|
+| 未接入 `off` | 显示未接入，可直接保存 | `status=off`，`current=null`，无需登记，压力编号和外键为空 |
+| 模拟 `mock` | 固定示例 0.5 N，明确标记模拟，独立于真实轴 | `status=simulated`，`current=0.5`，无需登记，压力编号和外键为空 |
+| 真实 `real` | 显示当前臂实测。查不到登记或请求失败时在页内提示并可重查 | 要求同模块同臂已登记。有效读数保存为 `current`，含 0 N。等待、历史和过期分别保留 `waiting`、`history` 和 `stale`，这三种状态的读数均保存为 null |
+
+ROS 通信设为模拟时没有真实反馈通道，真实压力选项禁用。原先为真实压力时，切入模拟 ROS 会同步改为模拟压力，未接入保持不变。显式请求模拟 ROS 和真实压力返回 422。切回真实 ROS 后仍保留已选档位，可单独开启真实压力。模式切换不改变轴反馈判定、急停、故障或真实失压处理。未接入和模拟值不能用来确认吸附成功。
+
+后端按当前服务配置校正 `feedback_state.pressure.status` 及压力项 `devices[].current`。未接入、模拟与等待首帧的 `age_ms` 均为 null。真实档按 `Unit.Unit_id` 请求 `GET /sensors/by_unit/{unit_id}`，区分 `Device_id`（硬件编号）与 `Sensor_id`（行主键）。保存接口的顶层 `sensor_id`、压力项 `sensor_id` 和 `device_id` 在真实档使用 31～35，其余两档置空。响应返回硬件编号或 null。显式错号、错臂或未登记的真实编号在校零前拒绝。切换档位不回写历史配置。
+
+ROS 模拟时，串口/硬件检查和大屏底层工具不拉起 ROS/串口脚本，返回带 `simulated` 的模拟结果；ROS 测试通道也不发布真实消息。模拟遥测和批次均带来源标记，当前模拟覆盖轴状态/位置、到位及按上述档位选择的压力，未生成的 IMU 分量仍显示等待，不冒充真实测量。
 
 ### 2.7 不使用图纸与内置模拟图纸（2026-11-07）
 
@@ -471,11 +486,11 @@ ROS 模拟时，串口/硬件检查和大屏底层工具不拉起 ROS/串口脚�
 
 微调选择图纸时使用 GET `/drawing/?for_tuning=true`。正式图纸附加 `drawingSource="database"`；仅在 mock 模式，列表首项为 `drawingId=null/drawingSource="builtin_mock"/simulated=true` 的“内置模拟图纸（无需导入）”。此项是后端提供的选择描述，不写入正式图纸表；普通图纸管理 GET `/drawing/` 仍只列正式记录，空库仍显示零条。真实模式不提供内置示例，空库提示先导入图纸。
 
-三种配置通过现有 POST `/finetuning/config` 保存：不使用图纸为 `is_debug=true/drawing_source="database"/drawing_id=null`；内置模拟图纸为 `is_debug=false/drawing_source="builtin_mock"/drawing_id=null`；正式图纸为 `is_debug=false/drawing_source="database"/drawing_id=<实际图纸编号>`。页面带 `connection_revision` 核验会话版本。当前前端使用所选臂真实登记的压力传感器业务号，恢复缓存时同步恢复该编号；缺少登记的压力传感器会提示补齐，不用模块设备号代替。保存、确认及微调请求期间禁止切换机械臂或重复操作。
+三种配置通过现有 POST `/finetuning/config` 保存：不使用图纸为 `is_debug=true/drawing_source="database"/drawing_id=null`；内置模拟图纸为 `is_debug=false/drawing_source="builtin_mock"/drawing_id=null`；正式图纸为 `is_debug=false/drawing_source="database"/drawing_id=<实际图纸编号>`。页面带 `connection_revision` 核验会话版本。真实压力档恢复缓存时重新核对登记。保存不依赖压力已回传，三档规则见 2.6 节。保存、确认及微调请求期间禁止切换机械臂或重复操作。
 
 不使用图纸不改变通信模式。通信来源由上方 ROS 连接配置决定，业务 API 和配置保存统一经过后端；历史 `VITE_DEBUG_NO_ROS` 编译开关不再截走请求。调试功能的变更及既有验证记录统一见[改动记录](ROS_MES_前后端改动记录.md)。
 
-保存配置的 `feedback_state` 记录每个实测字段的 `status` 和 `age_ms`。无有效样本的原始读数和 IMU x/y/z 使用 null，三轴 `reference_position` 按 `reference_source` 保存图纸固定基准或动作起点，`initial` 分别保存图纸固定基准或无图纸调试模式的相对起点 0。缺少有效原始读数或对应基准的 `current` 为 null。历史或过期值连同其状态保存，基准及相对字段含义见 2.4.3 节。新元数据进入已有 `config_json`，不改表结构；旧客户端省略字段仍兼容。
+保存配置的 `feedback_state` 记录每个实测字段的 `status` 和 `age_ms`。无有效样本的原始读数和 IMU x/y/z 使用 null，三轴 `reference_position` 按 `reference_source` 保存图纸固定基准或动作起点，`initial` 分别保存图纸固定基准或无图纸调试模式的相对起点 0。缺少有效原始读数或对应基准的 `current` 为 null。三轴和 IMU 的历史或过期值连同其状态保存，基准及相对字段含义见 2.4.3 节。压力的历史或过期读数只保留状态与 `age_ms`，数值写 null。压力档位复用以上状态字段，`Fine_tuning_config.Sensor_id` 允许为空，其他关联不变。
 
 #### 2.7.1 图纸管理离线预览（2026-12-14）
 
@@ -559,7 +574,7 @@ ROS2 的 `module_id` 直接取 CAN SEG 整数 0～14，0 是默认模块，15 �
 | `data_type` | 本侧消费范围 |
 |---|---|
 | `rotation_axis_encoder`、`swing_axis_encoder`、`telescope_axis_encoder` | 三轴实际值；旋转/摆动为度，伸缩反馈为 mm |
-| `pressure_sensor` | 瞬时压力，独立于轴的接收状态 |
+| `pressure_sensor` | ROS2 瞬时压力使用同 SEG 的 31～35，对应臂 21～25。真实值单位 N，独立于各轴。失压事件另行处理 |
 | `imu_pose` | `swing_angle/rotation_angle/x/y/z`，每个分量独立更新 |
 | `cmd_ack` | 回执事件提示，见下文 |
 | `axis_status`、`arrive_notification` | 后端批次消费者核验运行/目标到位/空闲；前端通过批次查询显示执行状态，另将到位事件 `angle`（0.01°/0.01mm）换算后补全该轴实测值，并在「到位 / 停止事件」卡片显示原始字段。事件不替代位置帧，也不单独改变批次判定 |
@@ -733,7 +748,7 @@ ROS2 的 `app/db/models.py` 已按用户提供的《数据库设计V2.0（统一
 | 模块 | `Module.Module_row_id` 自增 | `Module.Module_id` 为唯一 CAN SEG 0~14；旧响应 `Module_ID/Device_ID` 均表示 SEG |
 | 机械臂 | `Unit.Unit_id` 自增 | `Arm_id` 为21~25；旧 CRUD 的 `Unit_ID`、微调接口的 `unit_id` 仍传硬件臂号 |
 | 传感器 | `Sensors.Sensor_id` 自增 | `Device_id` 为硬件编号；旧 CRUD 的 `sensor_ID`、配置接口的 `sensor_id` 仍传硬件编号 |
-| 配置 | `Fine_tuning_config.Fine_tuning_config_id` | `Unit_id/Sensor_id` 外键存行主键，由后端按模块和硬件编号解析；请求 JSON 及响应的兼容编号不变 |
+| 配置 | `Fine_tuning_config.Fine_tuning_config_id` | `Unit_id` 为必填行主键，真实档 `Sensor_id` 为对应传感器行主键，未接入或模拟为空。请求及响应的 `sensor_id` 为硬件编号或 null |
 | 会话 | `Control_sessions.Session_id` | `Module_id` 即 SEG；`Module_row_id` 从模块记录解析，不使用坐标地址代替行主键 |
 
 `POST /device/` 在原字段外必须提供 `Module_id: integer`（0~14）；缺少或越界返回422，SEG已登记返回409，不自动分配 SEG。示例：`{"Module_id":0,"Model_ID":1,"DeviceAddress":17,"Devicedescript":"模块一"}`。`HardWorkPage.vue` 已于 2026-12-14 补齐新增模块弹窗的 `Module_id`（0~14）录入、唯一性校验与提交（保留 `DeviceAddress` 与既有响应字段不变，模块详情页以只读方式展示 `Module_ID`，避免误改外键目标）。
